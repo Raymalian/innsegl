@@ -179,7 +179,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_IMAGE` | verify-commit | [`innsegl:local`] |
 | `REPO` | up-here, innsegl-init | `host/org/name`, default from `origin`; for innsegl-init a host path |
 | `INNSEGL_MCP_ADMIN_LISTEN` | up-here | [empty: the identity lifecycle is served on no listener, ADR-0083] |
-| `INNSEGL_MCP_ALSO` | up-here | empty keeps the compose default |
+| `INNSEGL_CORE_ALSO` | up-here | empty keeps the compose default |
 | `INNSEGL_REBASE_BRANCH`, `INNSEGL_REBASE_REPOS` | up-here | both or neither |
 | `INNSEGL_WRITES_LOG_DIR`, `INNSEGL_WRITES_REPOS` | up-here | [`/harness-log`, empty] |
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |

@@ -434,8 +434,8 @@ reconciler were still two containers of their own:
 
 | | containers | why they are there |
 |---|---|---|
-| **separate loops** | **14** | `--profile separate` with `INNSEGL_MCP_ALSO=reap` runs the sealer and the reconciler as their own containers. For doc 05 §2's replicated MCP, where one process per replica would run a sealer per replica. The reconciler's SPIRE pass is off in this shape (ADR-0056). |
-| the full stack | 12 | the default: the sealer and the reconciler run inside the MCP (`INNSEGL_MCP_ALSO` defaults to `seal,reconcile,reap,gateway`) |
+| **separate loops** | **14** | `--profile separate` with `INNSEGL_CORE_ALSO=reap` runs the sealer and the reconciler as their own containers. For doc 05 §2's replicated MCP, where one process per replica would run a sealer per replica. The reconciler's SPIRE pass is off in this shape (ADR-0056). |
+| the full stack | 12 | the default: the sealer and the reconciler run inside the MCP (`INNSEGL_CORE_ALSO` defaults to `seal,reconcile,reap,gateway`) |
 | **without the UI** | **11** | `innsegl-api` serves the web view (one container since #475). Signing and verifying never touch it. |
 | **public Rekor** | **~4** | ADR-0042. `rekor` and the three Trillian containers exist only because the log is ours. Rekor's search index is a table in `trillian-db` since #451. |
 
@@ -592,7 +592,7 @@ Three settings control it:
 | Variable | Default | Meaning |
 |---|---|---|
 | `INNSEGL_IDENTITY_MODE` | `pseudonymous` | `pseudonymous` puts `HMAC-SHA256(secret, "<field>:" ‖ value)`, truncated to 8 hex characters, in `{agent_type}` and `{task_id}`. `literal` puts the caller's own values in. |
-| `INNSEGL_IDENTITY_SECRET_FILE` | set by the stack | the file holding the deployment secret. This is what the compose stack uses, because compose can mount a volume and cannot read one into an environment variable — the `INNSEGL_MCP_SVID_FILE` convention. |
+| `INNSEGL_IDENTITY_SECRET_FILE` | set by the stack | the file holding the deployment secret. This is what the compose stack uses, because compose can mount a volume and cannot read one into an environment variable — the `INNSEGL_CORE_SVID_FILE` convention. |
 | `INNSEGL_IDENTITY_SECRET` | — | the secret as a value, for an invocation that has one to hand. At least 16 bytes. **Setting both this and `INNSEGL_IDENTITY_SECRET_FILE` is refused**, rather than resolved in favour of one: a configuration that quietly picks between two disagreeing sources is how #124 shipped. |
 
 To supply your own instead of the generated one — from a secret store, say:
@@ -634,7 +634,7 @@ Four things worth knowing before you choose:
 | compose refuses, naming `INNSEGL_SPIRE_JWT_ISSUER` | the export was skipped. This refusal is deliberate; see above |
 | `innsegl serve` refuses, naming `-identity-mode / -identity-secret / -identity-secret-file` | the deployment secret is unset, under 16 bytes, or supplied twice. In the shipped stack `innsegl-identity-init` writes it, so check that one-shot's logs first. See "What an agent's identity says about it" |
 | `register: FAIL: no attested agent yet` | the SPIRE agent has not finished attesting. Re-run `register.sh`; it is idempotent |
-| ports 28443, 5555, 23000, 28080, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_MCP_PORT`, `INNSEGL_MCP_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
+| ports 28443, 5555, 23000, 28080, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_MCP_PORT`, `INNSEGL_CORE_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
 | `all predefined address pools have been fully subnetted` | Docker is out of network address space, at roughly the twenty-ninth network. The three stacks hold twelve between them. `docker network prune` |
 | compose refuses, naming `INNSEGL_SPIRE_PARENT_ID` | `register.sh` has not run since this stack booted. It writes `deploy/compose/.env`; re-run it |
 | `innsegl-core` restarts, logging that the Workload API gave it no SVID | its registration entry is missing or names an older build of `innsegl:local`. Re-run `register.sh` — it detects a stale entry and replaces it |

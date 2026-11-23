@@ -79,7 +79,7 @@ SPIFFE ID for a run id SPIRE already holds an entry for.
 
 The path is read from a file rather than a value because compose can mount a
 volume and cannot read one into an environment variable; that is
-`INNSEGL_MCP_SVID_FILE`'s convention, joined rather than re-invented. Supplying
+`INNSEGL_CORE_SVID_FILE`'s convention, joined rather than re-invented. Supplying
 both `INNSEGL_IDENTITY_SECRET` and `INNSEGL_IDENTITY_SECRET_FILE` is refused
 rather than resolved in favour of one.
 

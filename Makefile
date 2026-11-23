@@ -577,9 +577,9 @@ INNSEGL_MCP_ADMIN_LISTEN ?=
 # reaper to get wrong.
 #
 # It runs inside the MCP, with the sealer and the reconciler: compose's own
-# default for INNSEGL_MCP_ALSO is seal,reconcile,reap,gateway (ADR-0056, ADR-0060), and empty
+# default for INNSEGL_CORE_ALSO is seal,reconcile,reap,gateway (ADR-0056, ADR-0060), and empty
 # here leaves that default alone. Set it only for the separate topology.
-INNSEGL_MCP_ALSO ?=
+INNSEGL_CORE_ALSO ?=
 
 # ADR-0047 decision 4, and the reason it is on here.
 #
@@ -689,7 +689,7 @@ innsegl-here-services: innsegl-trust-volumes innsegl-images
 	  INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' \
 	  INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' \
 	  INNSEGL_MCP_ADMIN_LISTEN='$(INNSEGL_MCP_ADMIN_LISTEN)' \
-	  INNSEGL_MCP_ALSO='$(INNSEGL_MCP_ALSO)' \
+	  INNSEGL_CORE_ALSO='$(INNSEGL_CORE_ALSO)' \
 	  INNSEGL_REBASE_BRANCH='$(INNSEGL_REBASE_BRANCH)' \
 	  INNSEGL_REBASE_REPOS='$(INNSEGL_REBASE_REPOS)' \
 	  INNSEGL_WRITES_LOG_DIR='$(INNSEGL_WRITES_LOG_DIR)' \

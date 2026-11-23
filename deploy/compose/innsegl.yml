@@ -350,7 +350,7 @@ x-parent-id: &parent-id ${INNSEGL_SPIRE_PARENT_ID:?run deploy/compose/spire/regi
 # DECLARED ONCE, AS AN ANCHOR, for sigstore.yml's stated reason: it is used by
 # a writer and a reader, and two copies of a default is how they come to
 # disagree. It is also the variable NAME `innsegl serve` reads the path from
-# (`INNSEGL_IDENTITY_SECRET_FILE`, joining `INNSEGL_MCP_SVID_FILE` and its two
+# (`INNSEGL_IDENTITY_SECRET_FILE`, joining `INNSEGL_CORE_SVID_FILE` and its two
 # siblings), because compose cannot inject a file's contents into an
 # environment variable and a secret does not belong on a command line the
 # process table can read.
@@ -1035,7 +1035,7 @@ services:
       INNSEGL_SPIRE_JWT_ISSUER: *jwt-issuer
 
       INNSEGL_MCP_LISTEN: 0.0.0.0:8080
-      INNSEGL_MCP_HEALTH_LISTEN: 0.0.0.0:8081
+      INNSEGL_CORE_HEALTH_LISTEN: 0.0.0.0:8081
       # #170, ADR-0083. 8080 always serves only the tools that need a run_id
       # someone else issued. Empty, the default, serves the identity lifecycle
       # (register_agent, retire_agent, the recording tools) on NO listener: the
@@ -1135,7 +1135,8 @@ services:
       # request on the machine at it, and measured 2026-10-01 a plain
       # install started the stack without it, because this default named
       # only the other three.
-      INNSEGL_MCP_ALSO: ${INNSEGL_MCP_ALSO:-seal,reconcile,reap,gateway}
+      INNSEGL_CORE_ALSO: ${INNSEGL_CORE_ALSO:-${INNSEGL_MCP_ALSO:-seal,reconcile,reap,gateway}}
+      INNSEGL_MCP_ALSO: ${INNSEGL_MCP_ALSO:-}
 
       # A companion reads this process's environment, so everything `seal` and
       # `reconcile` read is set here with the SAME expression their own
@@ -1214,7 +1215,7 @@ services:
       # brief or a reply's own keyed digest without ever holding the
       # identity secret above (E19, #395-#397). Written idempotently on
       # every start by configureGatewayAgentMessages; never logged.
-      INNSEGL_MCP_MESSAGE_KEY_DIR: /message-key
+      INNSEGL_CORE_MESSAGE_KEY_DIR: /message-key
 
       # WHERE `observe_tool_call` AND THE GATEWAY KEEP THE BODIES. The same
       # directory innsegl-api reads (and innsegl-reconciler, as /harness-log):
@@ -1222,7 +1223,7 @@ services:
       # chain. The LEDGER never holds one (doc 02 §3, IP E4): a body carries
       # file contents and commands, so it stays on the operator's own disk.
       # Unset, the tool refuses every call by name (#211).
-      INNSEGL_MCP_LOG_DIR: /agentlog
+      INNSEGL_CORE_LOG_DIR: /agentlog
 
       # The working trees the `sign_commit` MCP tool and demo-agent use. A
       # repository reader on the core reads the mirror above, never this.
@@ -1319,7 +1320,7 @@ services:
       # innsegl-reconciler mount it read-only. It holds evidence; size and
       # back it up as such.
       - innsegl-mirror:/mirror
-      # The bodies (INNSEGL_MCP_LOG_DIR above). READ-WRITE, and the ONLY
+      # The bodies (INNSEGL_CORE_LOG_DIR above). READ-WRITE, and the ONLY
       # read-write mount of this directory: retention belongs to whoever
       # writes the bodies, and a read path that could delete would be one
       # misconfiguration away from pruning on another schedule.
@@ -1373,7 +1374,7 @@ services:
       # same number to something else mid-bring-up — the race RM-092 (#143)
       # measured and fixed on the test side.
       - "127.0.0.1:${INNSEGL_MCP_PORT:-28080}:8080"
-      - "127.0.0.1:${INNSEGL_MCP_HEALTH_PORT:-28081}:8081"
+      - "127.0.0.1:${INNSEGL_CORE_HEALTH_PORT:-${INNSEGL_MCP_HEALTH_PORT:-28081}}:8081"
       # The gateway (ADR-0060): a fifth companion of this same process, not a
       # service of its own. Loopback by default (INNSEGL_BIND moves it; the
       # process refuses a non-loopback bind without client auth) — the
@@ -1516,10 +1517,10 @@ services:
   # does. None of that is done here while the identity question stands.
   # --------------------------------------------------------------------------
   # THE `separate` PROFILE (ADR-0056, #339). By default the reconcile loop
-  # runs inside innsegl-core (see INNSEGL_MCP_ALSO there), and this container is
+  # runs inside innsegl-core (see INNSEGL_CORE_ALSO there), and this container is
   # not started. The multi-replica topology (doc 05 §2) runs it on its own:
   #
-  #   INNSEGL_MCP_ALSO=reap docker compose -f innsegl.yml --profile separate up -d
+  #   INNSEGL_CORE_ALSO=reap docker compose -f innsegl.yml --profile separate up -d
   #
   # Separate, the reconciler's SPIRE pass is off: SPIRE admits one admin
   # identity and it is the MCP's.
@@ -1874,7 +1875,7 @@ services:
 
   # THE `separate` PROFILE, as for innsegl-reconciler above: by default the
   # seal loop runs inside innsegl-core and this container is not started.
-  # `--profile separate` with INNSEGL_MCP_ALSO=reap runs it on its own.
+  # `--profile separate` with INNSEGL_CORE_ALSO=reap runs it on its own.
   innsegl-sealer:
     <<: *innsegl-build
     profiles: ["separate"]

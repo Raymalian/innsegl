@@ -64,8 +64,8 @@ the one-time code for the first passkey (see [dashboard-api.md](dashboard-api.md
 | `-admin-listen` | `INNSEGL_MCP_ADMIN_LISTEN` | identity lifecycle listener; empty serves the lifecycle on no listener (ADR-0083) |
 | `-lifecycle-on-agent-listener` | `INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER` | serves the lifecycle on `-listen` with no credential; tests and `make innsegl-demo` only; refused with `-admin-listen`; warns at start |
 | `-admin-jwks` | `INNSEGL_MCP_ADMIN_JWKS_FILE` | public key set; required with `-admin-listen` |
-| `-health-listen` | `INNSEGL_MCP_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
-| `-also` | `INNSEGL_MCP_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
+| `-health-listen` | `INNSEGL_CORE_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
+| `-also` | `INNSEGL_CORE_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
 | `-dsn` | `INNSEGL_LEDGER_DSN` | the appending ledger credential |
 | `-require-append-only-role` | `INNSEGL_REQUIRE_APPEND_ONLY_ROLE` | refuse a role that can UPDATE, DELETE or TRUNCATE |
 | `-migrate` | `INNSEGL_MIGRATE` | apply ledger migrations before serving |
@@ -77,16 +77,16 @@ the one-time code for the first passkey (see [dashboard-api.md](dashboard-api.md
 | `-register-rate-calls`, `-register-rate-window` | `INNSEGL_REGISTER_RATE_CALLS`, `INNSEGL_REGISTER_RATE_WINDOW` | register_agent rate limit [`60` per `1m`] |
 | `-spire-address`, `-spire-server-id`, `-trust-domain`, `-parent-id` | `INNSEGL_SPIRE_ADDRESS`, `INNSEGL_SPIRE_SERVER_ID`, `INNSEGL_TRUST_DOMAIN`, `INNSEGL_SPIRE_PARENT_ID` | SPIRE admin API |
 | `-workload-api` | `INNSEGL_WORKLOAD_API_ADDRESS` | [`unix:///run/spire/agent-sockets/api.sock`] |
-| `-svid`, `-key`, `-bundle` | `INNSEGL_MCP_SVID_FILE`, `INNSEGL_MCP_KEY_FILE`, `INNSEGL_MCP_BUNDLE_FILE` | admin SVID from files |
+| `-svid`, `-key`, `-bundle` | `INNSEGL_CORE_SVID_FILE`, `INNSEGL_CORE_KEY_FILE`, `INNSEGL_CORE_BUNDLE_FILE` | admin SVID from files |
 | `-timeout` | `INNSEGL_SPIRE_TIMEOUT` | one SPIRE RPC [`15s`] |
 | `-oidc-issuer` | `INNSEGL_SPIRE_JWT_ISSUER` | the issuer SPIRE stamps and Fulcio believes |
 | `-fulcio-url`, `-rekor-url` | `INNSEGL_FULCIO_URL`, `INNSEGL_REKOR_URL` | probed by `/readyz` |
 | `-gitsign` | `INNSEGL_GITSIGN` | gitsign binary; empty is a PATH lookup |
 | `-workspace` | `INNSEGL_WORKSPACE` | root the `sign_commit` tool signs in; empty leaves the tool unconfigured. The commit path signs without it |
-| `-observe-body-dir` | `INNSEGL_MCP_LOG_DIR` | where tool-call bodies are kept |
+| `-observe-body-dir` | `INNSEGL_CORE_LOG_DIR` | where tool-call bodies are kept |
 | `-sign-author-name`, `-sign-author-email`, `-sign-author-operators`, `-sign-author-allow-unlinked` | `INNSEGL_SIGN_AUTHOR_*` | commit author and the I6 gate |
 | `-idempotency-lease` | `INNSEGL_IDEMPOTENCY_LEASE` | [`1m`] |
-| `-session-timeout`, `-shutdown-timeout` | `INNSEGL_MCP_SESSION_TIMEOUT`, `INNSEGL_MCP_SHUTDOWN_TIMEOUT` | [`0`, `15s`] |
+| `-session-timeout`, `-shutdown-timeout` | `INNSEGL_MCP_SESSION_TIMEOUT`, `INNSEGL_CORE_SHUTDOWN_TIMEOUT` | [`0`, `15s`] |
 | `-clock-skew-bound`, `-health-timeout` | `INNSEGL_CLOCK_SKEW_BOUND`, `INNSEGL_HEALTH_TIMEOUT` | [`0`, `5s`] |
 | `-trusted-origins` | `INNSEGL_TRUSTED_ORIGINS` | browser origins allowed to change state |
 | `-addr-file` | `INNSEGL_MCP_ADDR_FILE` | publish the bound address |
