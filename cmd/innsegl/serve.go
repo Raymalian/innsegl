@@ -76,17 +76,17 @@ const (
 // two names for one setting is a deployment that can set the wrong one.
 const (
 	envParentID              = "INNSEGL_SPIRE_PARENT_ID"
-	envMCPSVIDFile           = "INNSEGL_MCP_SVID_FILE"
-	envMCPKeyFile            = "INNSEGL_MCP_KEY_FILE"
-	envMCPBundleFile         = "INNSEGL_MCP_BUNDLE_FILE"
+	envCoreSVIDFile          = "INNSEGL_CORE_SVID_FILE"
+	envCoreKeyFile           = "INNSEGL_CORE_KEY_FILE"
+	envCoreBundleFile        = "INNSEGL_CORE_BUNDLE_FILE"
 	envFulcioURL             = "INNSEGL_FULCIO_URL"
 	envRekorURL              = "INNSEGL_REKOR_URL"
 	envMCPListen             = "INNSEGL_MCP_LISTEN"
 	envMCPAdminListen        = "INNSEGL_MCP_ADMIN_LISTEN"
 	envMCPAdminJWKSFile      = "INNSEGL_MCP_ADMIN_JWKS_FILE"
 	envMCPLifecycleOnAgent   = "INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER"
-	envMCPAlso               = "INNSEGL_MCP_ALSO"
-	envMCPHealthListen       = "INNSEGL_MCP_HEALTH_LISTEN"
+	envCoreAlso              = "INNSEGL_CORE_ALSO"
+	envCoreHealthListen      = "INNSEGL_CORE_HEALTH_LISTEN"
 	envMCPAddrFile           = "INNSEGL_MCP_ADDR_FILE"
 	envRunTTL                = "INNSEGL_RUN_TTL"
 	envIdempotencyLease      = "INNSEGL_IDEMPOTENCY_LEASE"
@@ -96,7 +96,7 @@ const (
 	envClockSkewBound        = "INNSEGL_CLOCK_SKEW_BOUND"
 	envTrustedOrigins        = "INNSEGL_TRUSTED_ORIGINS"
 	envMCPSessionTimeout     = "INNSEGL_MCP_SESSION_TIMEOUT"
-	envMCPShutdownTimeout    = "INNSEGL_MCP_SHUTDOWN_TIMEOUT"
+	envCoreShutdownTimeout   = "INNSEGL_CORE_SHUTDOWN_TIMEOUT"
 	envHealthTimeout         = "INNSEGL_HEALTH_TIMEOUT"
 	envRequireAppendOnlyRole = "INNSEGL_REQUIRE_APPEND_ONLY_ROLE"
 	envMigrate               = "INNSEGL_MIGRATE"
@@ -132,7 +132,7 @@ const (
 	// Compose can mount a volume and it cannot read one into an environment
 	// variable, so a stack that generates its own secret — which is the only
 	// way each deployment gets a different one — has nothing to put in
-	// $INNSEGL_IDENTITY_SECRET. This is `INNSEGL_MCP_SVID_FILE`'s convention,
+	// $INNSEGL_IDENTITY_SECRET. This is `INNSEGL_CORE_SVID_FILE`'s convention,
 	// joined rather than re-invented.
 	envIdentitySecretFile = "INNSEGL_IDENTITY_SECRET_FILE" //nolint:gosec // the NAME of the variable, not a secret
 
@@ -163,7 +163,7 @@ const (
 	// inventing a family: all three name the SAME host directory, mounted once
 	// per service, and this is the only one of the three that is mounted
 	// read-write — the MCP writes the bodies the other two read.
-	envObserveBodyDir = "INNSEGL_MCP_LOG_DIR"
+	envObserveBodyDir = "INNSEGL_CORE_LOG_DIR"
 )
 
 // Defaults that are this command's own rather than a package's.
@@ -786,12 +786,12 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"attested node every run entry hangs off ($"+envParentID+")")
 		workloadAPI = fs.String("workload-api", envOr(envWorkloadAPI, spire.DefaultWorkloadAPIAddress),
 			"Workload API socket this process fetches its own admin SVID from ($"+envWorkloadAPI+")")
-		svidFile = fs.String("svid", os.Getenv(envMCPSVIDFile),
-			"PEM file holding the admin X509-SVID, instead of the Workload API ($"+envMCPSVIDFile+")")
-		keyFile = fs.String("key", os.Getenv(envMCPKeyFile),
-			"PEM file holding the admin SVID's private key ($"+envMCPKeyFile+")")
-		bundleFile = fs.String("bundle", os.Getenv(envMCPBundleFile),
-			"PEM file holding the trust bundle ($"+envMCPBundleFile+")")
+		svidFile = fs.String("svid", coreEnv(envCoreSVIDFile),
+			"PEM file holding the admin X509-SVID, instead of the Workload API ($"+envCoreSVIDFile+")")
+		keyFile = fs.String("key", coreEnv(envCoreKeyFile),
+			"PEM file holding the admin SVID's private key ($"+envCoreKeyFile+")")
+		bundleFile = fs.String("bundle", coreEnv(envCoreBundleFile),
+			"PEM file holding the trust bundle ($"+envCoreBundleFile+")")
 		fulcioURL = fs.String("fulcio-url", os.Getenv(envFulcioURL),
 			"base URL of the configured Fulcio, probed by "+mcp.ReadyPath+" ($"+envFulcioURL+")")
 		rekorURL = fs.String("rekor-url", os.Getenv(envRekorURL),
@@ -819,16 +819,16 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 				"example.com and the rest) ($"+envSignAllowUnlinked+")")
 		gitsignPath = fs.String("gitsign", os.Getenv(envGitsignPath),
 			"the gitsign binary. Empty is a PATH lookup ($"+envGitsignPath+")")
-		observeBodyDir = fs.String("observe-body-dir", os.Getenv(envObserveBodyDir),
+		observeBodyDir = fs.String("observe-body-dir", coreEnv(envObserveBodyDir),
 			"the local volume observe_tool_call writes tool-call bodies to. They carry file "+
 				"contents and commands and are sent nowhere else, ever (doc 05). Empty leaves "+
 				"observe_tool_call unconfigured ($"+envObserveBodyDir+")")
 		listen = fs.String("listen", envOr(envMCPListen, defaultMCPListen),
 			"address the MCP transport listens on ($"+envMCPListen+")")
-		also = fs.String("also", os.Getenv(envMCPAlso),
+		also = fs.String("also", coreEnv(envCoreAlso),
 			"companion subcommands to run in THIS process, comma separated: seal, "+
 				"reconcile, reap, gateway. Empty runs none, which is one container per service as before. "+
-				"They are subcommand names, not container names ($"+envMCPAlso+")")
+				"They are subcommand names, not container names ($"+envCoreAlso+")")
 		adminJWKS = fs.String("admin-jwks", os.Getenv(envMCPAdminJWKSFile),
 			"file holding the PUBLIC keys whose repository-scoped credentials the identity "+
 				"lifecycle admits, as a JWK set. Read ONCE at start-up and never fetched, so "+
@@ -844,8 +844,8 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"serve the identity lifecycle on -listen with NO credential, as before ADR-0083: any "+
 				"process that reaches it can mint a run. For tests and the demo profile only; "+
 				"refused beside -admin-listen ($"+envMCPLifecycleOnAgent+")")
-		healthListen = fs.String("health-listen", envOr(envMCPHealthListen, defaultHealthListen),
-			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envMCPHealthListen+")")
+		healthListen = fs.String("health-listen", envOrDefault(coreEnv, envCoreHealthListen, defaultHealthListen),
+			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envCoreHealthListen+")")
 		addrFile = fs.String("addr-file", os.Getenv(envMCPAddrFile),
 			"file to publish the bound MCP address to, written by rename ($"+envMCPAddrFile+")")
 		spireTimeout = fs.Duration("timeout", envDuration(envSPIRETimeout, spire.DefaultTimeout),
@@ -867,8 +867,8 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"comma-separated browser origins allowed to make state-changing requests ($"+envTrustedOrigins+")")
 		sessionTimeout = fs.Duration("session-timeout", envDuration(envMCPSessionTimeout, 0),
 			"close MCP sessions idle this long; 0 never closes them ($"+envMCPSessionTimeout+")")
-		shutdownTimeout = fs.Duration("shutdown-timeout", envDuration(envMCPShutdownTimeout, defaultShutdownTimeout),
-			"bound on the orderly shutdown after SIGINT or SIGTERM ($"+envMCPShutdownTimeout+")")
+		shutdownTimeout = fs.Duration("shutdown-timeout", durationOr(coreEnv(envCoreShutdownTimeout), defaultShutdownTimeout),
+			"bound on the orderly shutdown after SIGINT or SIGTERM ($"+envCoreShutdownTimeout+")")
 		healthTimeout = fs.Duration("health-timeout", envDuration(envHealthTimeout, mcp.DefaultHealthTimeout),
 			"bound on one readiness probe ($"+envHealthTimeout+")")
 		requireRole = fs.Bool("require-append-only-role", envBool(envRequireAppendOnlyRole, false),
@@ -1008,6 +1008,8 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		fprintf(stderr, "innsegl serve: %s\n", problem)
 		return serveOptions{}, exitUsage, false
 	}
+	warnLegacyCoreEnv(stderr, envCoreSVIDFile, envCoreKeyFile, envCoreBundleFile, envObserveBodyDir,
+		envCoreAlso, envCoreHealthListen, envCoreShutdownTimeout)
 	return o, exitOK, true
 }
 
@@ -1082,7 +1084,7 @@ func (o serveOptions) validate() string {
 			"listener and to nothing else; in single-listener mode the tools serve on -listen " +
 			"and this file would be read and never used, which reads as a control that is on"
 	case o.healthListen == "":
-		return "-health-listen (or $" + envMCPHealthListen + ") is required: IP §6.6 requires " +
+		return "-health-listen (or $" + envCoreHealthListen + ") is required: IP §6.6 requires " +
 			"the health endpoints, and a replica with none cannot be taken out of rotation"
 	case o.rateCalls < 0:
 		return fmt.Sprintf("-register-rate-calls %d is negative; 0 serves register_agent "+

@@ -287,7 +287,7 @@ func TestOPS172TheCoreReportsTheScheduledCanary(t *testing.T) {
 		}
 	}))
 	t.Cleanup(ready.Close)
-	t.Setenv(envMCPHealthListen, strings.TrimPrefix(ready.URL, "http://"))
+	t.Setenv(envCoreHealthListen, strings.TrimPrefix(ready.URL, "http://"))
 	components := coreReadiness(t.Context())
 	if len(components) != 2 || components[1].Name != canaryComponent || components[1].Up {
 		t.Fatalf("components = %+v", components)

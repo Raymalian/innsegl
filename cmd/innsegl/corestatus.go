@@ -166,7 +166,7 @@ const repoModeComponent = "repository names"
 // process. When they cannot be read, that is itself the answer.
 func coreReadiness(ctx context.Context) []coreComponent {
 	unknown := []coreComponent{{Name: "core checks", Up: false, Detail: "the core's readiness could not be read"}}
-	host, port, err := net.SplitHostPort(os.Getenv(envMCPHealthListen))
+	host, port, err := net.SplitHostPort(coreEnv(envCoreHealthListen))
 	if err != nil {
 		return unknown
 	}
@@ -177,11 +177,11 @@ func coreReadiness(ctx context.Context) []coreComponent {
 	defer cancel()
 	// The address is the deployment's own health listener, from its own
 	// environment; nothing a caller sends reaches it.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody) //nolint:gosec // G704: see above
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody)
 	if err != nil {
 		return unknown
 	}
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: the deployment's own health listener
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return unknown
 	}
