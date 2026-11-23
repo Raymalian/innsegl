@@ -82,8 +82,6 @@ const (
 	envFulcioURL             = "INNSEGL_FULCIO_URL"
 	envRekorURL              = "INNSEGL_REKOR_URL"
 	envMCPListen             = "INNSEGL_MCP_LISTEN"
-	envMCPAdminListen        = "INNSEGL_MCP_ADMIN_LISTEN"
-	envMCPAdminJWKSFile      = "INNSEGL_MCP_ADMIN_JWKS_FILE"
 	envMCPLifecycleOnAgent   = "INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER"
 	envCoreAlso              = "INNSEGL_CORE_ALSO"
 	envCoreHealthListen      = "INNSEGL_CORE_HEALTH_LISTEN"
@@ -217,9 +215,7 @@ type serveOptions struct {
 	signAllowUnlinked   bool
 	gitsignPath         string
 
-	listen      string
-	adminListen string
-	adminJWKS   string
+	listen string
 	// ADR-0083: serve the identity lifecycle on the agent listener with no
 	// credential, the behaviour before the split was always on.
 	lifecycleOnAgentListener bool
@@ -829,21 +825,10 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"companion subcommands to run in THIS process, comma separated: seal, "+
 				"reconcile, reap, gateway. Empty runs none, which is one container per service as before. "+
 				"They are subcommand names, not container names ($"+envCoreAlso+")")
-		adminJWKS = fs.String("admin-jwks", os.Getenv(envMCPAdminJWKSFile),
-			"file holding the PUBLIC keys whose repository-scoped credentials the identity "+
-				"lifecycle admits, as a JWK set. Read ONCE at start-up and never fetched, so "+
-				"nothing here depends on whatever issues them being reachable. REQUIRED "+
-				"whenever -admin-listen is set: a listener that believes it is authenticated "+
-				"and is not is worse than one that knows it is open. Mint the keys with "+
-				"`innsegl admin-credential keygen` ($"+envMCPAdminJWKSFile+")")
-		adminListen = fs.String("admin-listen", os.Getenv(envMCPAdminListen),
-			"address the identity lifecycle (register_agent, retire_agent and the recording tools) "+
-				"listens on, behind -admin-jwks. Empty serves them on NO listener: -listen always "+
-				"serves only the tools that need a run_id that already exists (ADR-0083) ($"+envMCPAdminListen+")")
 		lifecycleOnAgentListener = fs.Bool("lifecycle-on-agent-listener", envBool(envMCPLifecycleOnAgent, false),
 			"serve the identity lifecycle on -listen with NO credential, as before ADR-0083: any "+
 				"process that reaches it can mint a run. For tests and the demo profile only; "+
-				"refused beside -admin-listen ($"+envMCPLifecycleOnAgent+")")
+				"($"+envMCPLifecycleOnAgent+")")
 		healthListen = fs.String("health-listen", envOrDefault(coreEnv, envCoreHealthListen, defaultHealthListen),
 			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envCoreHealthListen+")")
 		addrFile = fs.String("addr-file", os.Getenv(envMCPAddrFile),
@@ -976,7 +961,7 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		signAuthorOperators: operators,
 		signAllowUnlinked:   *signAllowUnlinked,
 		gitsignPath:         *gitsignPath,
-		listen:              *listen, adminListen: *adminListen, adminJWKS: *adminJWKS, also: alsoRun,
+		listen:              *listen, also: alsoRun,
 		lifecycleOnAgentListener: *lifecycleOnAgentListener,
 		healthListen:             *healthListen, addrFile: *addrFile,
 		spireTimeout: *spireTimeout, runTTL: *runTTL, lease: *lease, writerLeaseTTL: *writerLeaseTTL,
@@ -1062,27 +1047,6 @@ func (o serveOptions) validate() string {
 			" reports Sigstore reachability and there is no default pair to fall back to (ADR-0010)"
 	case o.listen == "":
 		return "-listen (or $" + envMCPListen + ") is required"
-	// #264. The listener that CREATES and DESTROYS identities was published
-	// with no caller authentication at all, which is doc 04's AB-13 and AB-15.
-	// Turning the split on without the material to authenticate anyone is the
-	// state that gap lived in, so it is refused here — before anything binds —
-	// rather than served open with a warning nobody reads.
-	case o.adminListen != "" && o.adminJWKS == "":
-		return "-admin-jwks (or $" + envMCPAdminJWKSFile + ") is required when -admin-listen " +
-			"(or $" + envMCPAdminListen + ") is set: the identity lifecycle creates and " +
-			"destroys identities, and a listener serving it with nothing to authenticate a " +
-			"caller lets any process that can reach it mint a run. Generate the keys with " +
-			"`innsegl admin-credential keygen`"
-	case o.lifecycleOnAgentListener && o.adminListen != "":
-		return "-lifecycle-on-agent-listener (or $" + envMCPLifecycleOnAgent + ") is set beside " +
-			"-admin-listen (or $" + envMCPAdminListen + "). The flag serves the identity " +
-			"lifecycle on -listen with no credential, which undoes the listener that guards it. " +
-			"Set one or the other"
-	case o.adminJWKS != "" && o.adminListen == "":
-		return "-admin-jwks (or $" + envMCPAdminJWKSFile + ") is set without -admin-listen " +
-			"(or $" + envMCPAdminListen + "). The credential belongs to the identity-lifecycle " +
-			"listener and to nothing else; in single-listener mode the tools serve on -listen " +
-			"and this file would be read and never used, which reads as a control that is on"
 	case o.healthListen == "":
 		return "-health-listen (or $" + envCoreHealthListen + ") is required: IP §6.6 requires " +
 			"the health endpoints, and a replica with none cannot be taken out of rotation"

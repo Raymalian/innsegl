@@ -552,7 +552,6 @@ REPO      ?= $(shell git remote get-url origin 2>/dev/null | sed -e 's|^git@||' 
 # gateway registers and records in process and `innsegl retire` runs on the core
 # (ADR-0077). With it off the identity lifecycle is served on no listener at
 # all. Setting it is an operator's opt-in, reachable on the compose network only.
-INNSEGL_MCP_ADMIN_LISTEN ?=
 
 # THE REAPER IS BACK ON (#180 fixed, 2026-09-09).
 #
@@ -688,7 +687,6 @@ innsegl-here-services: innsegl-trust-volumes innsegl-images
 	  INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' \
 	  INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' \
 	  INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' \
-	  INNSEGL_MCP_ADMIN_LISTEN='$(INNSEGL_MCP_ADMIN_LISTEN)' \
 	  INNSEGL_CORE_ALSO='$(INNSEGL_CORE_ALSO)' \
 	  INNSEGL_REBASE_BRANCH='$(INNSEGL_REBASE_BRANCH)' \
 	  INNSEGL_REBASE_REPOS='$(INNSEGL_REBASE_REPOS)' \

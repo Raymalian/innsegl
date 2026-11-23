@@ -16,9 +16,6 @@ admin credential.
 innsegl serve [flags]
 docker exec innsegl-core innsegl retire <run_id>   # on the core host
 make innsegl-retire RUN=<run_id>                  # the same, from the checkout
-innsegl admin-credential keygen -key FILE -jwks FILE [-force]
-innsegl admin-credential mint -key FILE -repo host/org/name [-ttl D]
-innsegl admin-credential verify -jwks FILE [-token TOKEN]
 innsegl admin-credential enrol-code -dsn <auth-writer DSN> [-ttl D]
 ```
 
@@ -27,21 +24,9 @@ wire surface is deprecated (ADR-0077): every description begins with the
 same notice, the tools keep working, and the binding is removed at the next
 major release.
 
-The main listener serves only `get_credential` and `sign_commit`. The other
-six are the identity lifecycle: served on `-admin-listen` when it is set, and
-on no listener when it is not, which is the default for `make start` and
-`make update` (ADR-0083). The gateway and `innsegl retire` call the engine
-in process, so neither needs a listener.
-
-| Tool | Listener | Note |
-|---|---|---|
-| `register_agent` | admin (`-admin-listen`) if set, else none | creates the run and its SPIRE entry |
-| `retire_agent` | admin if set, else none | records `run_retired`, then deletes the entry |
-| `record_event` | admin if set, else none | appends an event |
-| `observe_tool_call` | admin if set, else none | stores a body locally, appends the tool call |
-| `describe_workspace`, `observe_session` | admin if set, else none | deprecated (ADR-0071); bound, refuse every call |
-| `get_credential` | main (`-listen`) | a JWT-SVID for one audience |
-| `sign_commit` | main | signs in `-workspace` |
+The main listener serves `get_credential` and `sign_commit` by default.
+The gateway calls the identity lifecycle in process. The legacy demo and
+smoke harness can still opt into the wider tool set during the transition.
 
 `innsegl retire` runs on the core, inside the `innsegl-core` container, and
 calls the retirement engine the gateway uses, in process, under the core's
@@ -49,10 +34,8 @@ own SPIRE admin identity and ledger credential. It needs no listener and no
 admin credential. Use it when a run is known to be over; a quiet run is the
 reaper's job. Run anywhere else, it has no SPIRE admin identity and exits 21.
 
-`admin-credential`: `keygen` adds a public key to the key set (rotation is an
-overlap); `mint` prints one credential for one repository (max TTL 15m);
-`verify` explains locally why a credential is refused; `enrol-code` mints
-the one-time code for the first passkey (see [dashboard-api.md](dashboard-api.md)).
+`admin-credential enrol-code` mints the one-time code for the first dashboard
+passkey. See [dashboard-api.md](dashboard-api.md).
 
 ## Settings
 
@@ -61,9 +44,7 @@ the one-time code for the first passkey (see [dashboard-api.md](dashboard-api.md
 | Flag | Variable | Meaning |
 |---|---|---|
 | `-listen` | `INNSEGL_MCP_LISTEN` | MCP transport [`127.0.0.1:8080`] |
-| `-admin-listen` | `INNSEGL_MCP_ADMIN_LISTEN` | identity lifecycle listener; empty serves the lifecycle on no listener (ADR-0083) |
-| `-lifecycle-on-agent-listener` | `INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER` | serves the lifecycle on `-listen` with no credential; tests and `make innsegl-demo` only; refused with `-admin-listen`; warns at start |
-| `-admin-jwks` | `INNSEGL_MCP_ADMIN_JWKS_FILE` | public key set; required with `-admin-listen` |
+| `-lifecycle-on-agent-listener` | `INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER` | serves the lifecycle on `-listen` with no credential; tests and `make innsegl-demo` only; warns at start |
 | `-health-listen` | `INNSEGL_CORE_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
 | `-also` | `INNSEGL_CORE_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
 | `-dsn` | `INNSEGL_LEDGER_DSN` | the appending ledger credential |
@@ -110,10 +91,8 @@ Fulcio and Rekor answer, not that the CA can sign.
 
 | Item | Holds |
 |---|---|
-| `innsegl-core` container | `innsegl serve`; host ports `127.0.0.1:28080` (MCP), `28081` (health); no host port for the admin listener (ADR-0083) |
-| `innsegl-admin-credential-init` | mints the admin key set at bring-up |
+| `innsegl-core` container | `innsegl serve`; host ports `127.0.0.1:28080` (MCP), `28081` (health) |
 | `innsegl-identity-init` | generates the identity secret |
-| volumes `innsegl-admin-jwks`, `innsegl-admin-key` | public key set, private signing key |
 | trust volume `<prefix>-identity-secret` | the pseudonymisation secret |
 | `innsegl-spire-server`, `innsegl-spire-agent`, `innsegl-spire-oidc` | SPIRE (`deploy/compose/spire.yml`) |
 

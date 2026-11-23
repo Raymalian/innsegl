@@ -627,42 +627,6 @@ func TestMCP089ObserveToolCallAnswersARunInAnotherRepositoryAsAbsent(t *testing.
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Health reports whether the check is enforced — on the health listener only.
-// ---------------------------------------------------------------------------
-
-// TestReadinessReportsWhetherTheAdminCredentialIsEnforced.
-//
-// A control whose state nobody can see is one nobody can audit, and the one
-// state an operator must not have to infer is the OPEN one — so the field is
-// always present rather than omitted when absent.
-//
-// It is never a reason to be unready: a deployment that has not split its
-// listeners requires no credential and is perfectly ready.
-func TestReadinessReportsWhetherTheAdminCredentialIsEnforced(t *testing.T) {
-	for _, tc := range []struct {
-		enforced bool
-		want     string
-	}{{true, "enforced"}, {false, "absent"}} {
-		h := healthWithFakes(t, HealthConfig{AdminCredentialEnforced: tc.enforced})
-		ready := h.Ready(t.Context())
-		if !ready.Ready {
-			t.Fatalf("three succeeding probes did not produce ready")
-		}
-		body, err := json.Marshal(ready)
-		if err != nil {
-			t.Fatalf("marshalling readiness: %v", err)
-		}
-		var wire map[string]any
-		if err := json.Unmarshal(body, &wire); err != nil {
-			t.Fatalf("unmarshalling readiness: %v", err)
-		}
-		if wire["admin_credential"] != tc.want {
-			t.Errorf("admin_credential = %v, want %q", wire["admin_credential"], tc.want)
-		}
-	}
-}
-
 // TestTheMCPTransportReportsNothingAboutTheCredential. doc 05 gives this
 // process three listeners and the health one is the operator's. "This listener
 // is open", published where a stranger can reach it, is an invitation.
@@ -682,7 +646,7 @@ func TestTheMCPTransportReportsNothingAboutTheCredential(t *testing.T) {
 
 	// And the liveness endpoint, which some deployments publish beside the
 	// transport, says nothing about it either.
-	live := healthWithFakes(t, HealthConfig{AdminCredentialEnforced: true}).Live()
+	live := healthWithFakes(t, HealthConfig{}).Live()
 	liveBody, err := json.Marshal(live)
 	if err != nil {
 		t.Fatalf("marshalling liveness: %v", err)

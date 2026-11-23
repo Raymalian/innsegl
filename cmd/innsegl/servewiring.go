@@ -175,10 +175,7 @@ func (w *toolWiring) undecided(advertised []mcp.ToolName) []mcp.ToolName {
 
 // requireDecided is the start-up refusal.
 //
-// It is checked per SURFACE rather than once for the process because #170
-// splits the tools across two listeners, and a deployment that moved the
-// identity lifecycle to its own listener must not be refused for tools the
-// other one serves.
+// It checks only the tools advertised by the remaining listener.
 func (w *toolWiring) requireDecided(surface string, advertised []mcp.ToolName) error {
 	undecided := w.undecided(advertised)
 	if len(undecided) == 0 {
@@ -212,12 +209,6 @@ type runningServer struct {
 	mcpLn     net.Listener
 	healthLn  net.Listener
 
-	// admin and adminLn are #170's identity-lifecycle listener. Both nil when
-	// -admin-listen is unset, which is the single-listener shape every
-	// deployment had before it.
-	admin   *http.Server
-	adminLn net.Listener
-
 	server          *mcp.Server
 	shutdownTimeout time.Duration
 
@@ -248,13 +239,6 @@ func (s *runningServer) Serve(ctx context.Context) error {
 	running := []listening{
 		{"the MCP transport", s.transport, s.mcpLn},
 		{"the health endpoint", s.health, s.healthLn},
-	}
-	if s.admin != nil {
-		// #170's listener is watched on the same terms as the other two. A
-		// deployment that split the surface and then silently lost the half
-		// that issues identities would look healthy while nothing could
-		// register a run.
-		running = append(running, listening{"the identity-lifecycle listener", s.admin, s.adminLn})
 	}
 
 	failed := make(chan error, len(running))
@@ -677,19 +661,13 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 
 	// ---- the transport ----------------------------------------------------
 	//
-	// #170, ADR-0083: the main listener serves only the tools that need a
-	// run_id that already exists. The identity lifecycle — register_agent,
-	// retire_agent and the recording tools — is served on -admin-listen when
-	// one is set, behind a credential, and otherwise on no listener at all.
-	// Nothing shipped needs it on the wire: the gateway and `innsegl retire`
-	// call the engine in process (ADR-0077).
 	mainTools := agentListenerTools(o)
 	if o.lifecycleOnAgentListener {
 		log.warn("-lifecycle-on-agent-listener is set: " +
 			strings.Join(toolStrings(mcp.AdminTools()), ", ") + " are served on " + o.listen +
 			" with NO credential. Any process that reaches it can mint or retire a run " +
 			"(doc 04 AB-13, AB-15). This is for tests and the demo profile, never a deployment (ADR-0083).")
-	} else if o.adminListen == "" {
+	} else {
 		log.info("the identity lifecycle is served on no listener (ADR-0083): " +
 			strings.Join(toolStrings(mcp.AdminTools()), ", ") + " run in process only, " +
 			"through the gateway and `innsegl retire` on the core")
@@ -704,72 +682,8 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 		return fail("build the MCP server: %w", err)
 	}
 
-	// #264. The identity-lifecycle listener requires a repository-scoped
-	// credential, verified OFFLINE from a file this deployment mounts. The
-	// material is read here, once, before anything listens: a key set that is
-	// absent, unreadable, empty or unusable fails the process, because a
-	// deployment that believes it is authenticated and is not is worse than one
-	// that knows it is open.
-	//
-	// Nothing fetches it. Whatever issues these credentials may be down or not
-	// yet built without this process noticing — an already-minted credential
-	// keeps working and signing is untouched — which is the whole reason the
-	// verification material is a file and not an endpoint.
-	//
-	// The verifier is handed to the ADMIN server only. On the agent listener a
-	// repository-scoped credential would become credential-fetch authority over
-	// every run in that repository, which is wider than the gap it closes; that
-	// listener keeps the per-run token, which is narrower by construction.
-	var adminCred *mcp.AdminCredentialVerifier
-	if o.adminListen != "" {
-		adminCred, err = mcp.NewAdminCredentialVerifier(mcp.AdminCredentialConfig{
-			KeySetFile: o.adminJWKS,
-		})
-		if err != nil {
-			return fail("the identity-lifecycle listener cannot authenticate callers: %w", err)
-		}
-	}
-
-	var adminServer *mcp.Server
-	if o.adminListen != "" {
-		adminServer, err = mcp.New(mcp.Config{
-			Logger:          log.logger,
-			TrustedOrigins:  o.trustedOrigins,
-			SessionTimeout:  o.sessionTimeout,
-			Tools:           mcp.AdminTools(),
-			AdminCredential: adminCred,
-		})
-		if err != nil {
-			return fail("build the identity-lifecycle server: %w", err)
-		}
-	}
-
-	// ---- the start-up refusal ---------------------------------------------
-	//
-	// EVERY TOOL EITHER LISTENER ADVERTISES HAS BEEN DECIDED ABOUT. This is the
-	// check #211 exists for: three tools reached a shipped surface with no
-	// wiring at all, and nothing anywhere reported it — `MissingTools()` calls
-	// a bound tool present, both health endpoints agree, and the only symptom
-	// is one INVARIANT_VIOLATION per call, at a harness, later.
-	//
-	// It is made here, before any listener opens, so an operator who added a
-	// tool and forgot this file is told by the process that will not start
-	// rather than by the agent whose work was not recorded. A tool deliberately
-	// left unconfigured passes: that is a decision, it is in the log above, and
-	// the tool says so itself on every call.
-	for _, surface := range []struct {
-		name   string
-		server *mcp.Server
-	}{
-		{"the MCP transport", server},
-		{"the identity-lifecycle listener", adminServer},
-	} {
-		if surface.server == nil {
-			continue
-		}
-		if derr := tools.requireDecided(surface.name, surface.server.BoundTools()); derr != nil {
-			return fail("%w", derr)
-		}
+	if derr := tools.requireDecided("the MCP transport", server.BoundTools()); derr != nil {
+		return fail("%w", derr)
 	}
 
 	// ---- health -----------------------------------------------------------
@@ -782,11 +696,6 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 		ClockSkewBound: o.clockSkewBound,
 		RepoMode:       string(repos.Mode()),
 		Logger:         log.logger,
-		// #264, and ON THE HEALTH LISTENER ONLY. Whether the identity
-		// lifecycle is authenticated is an operator's fact: doc 05 gives this
-		// process a third listener for exactly these, and "this listener is
-		// open" published where a stranger can read it is an invitation.
-		AdminCredentialEnforced: adminCred != nil,
 		// doc 05 §2: the scheduled WORM canary's last run, from the file the
 		// sealer records it in; and the signing probe's (RM-339). Reports,
 		// never a reason to be unready.
@@ -813,37 +722,7 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 	}
 	closers = append(closers, func() { _ = healthLn.Close() })
 
-	var (
-		adminLn        net.Listener
-		adminTransport *http.Server
-	)
-	if adminServer != nil {
-		adminLn, err = lc.Listen(boot, "tcp", o.adminListen)
-		if err != nil {
-			return fail("listen on %s for the identity lifecycle: %w", o.adminListen, err)
-		}
-		closers = append(closers, func() { _ = adminLn.Close() })
-		adminTransport = &http.Server{
-			Handler:           adminServer.Handler(),
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		log.info("the identity lifecycle requires a repository-scoped credential (#264)",
-			"key_set", adminCred.KeySetFile(),
-			"key_ids", strings.Join(adminCred.KeyIDs(), ","),
-			"keys", len(adminCred.KeyIDs()),
-			// The credential VALUE is never logged, anywhere. A key id names a
-			// public verification key and says nothing about who holds the
-			// private half, which is why it is the one part that is reportable.
-			"note", "verified offline from the file above, read once at start-up and never fetched")
-		log.warn("the identity lifecycle is on a separate listener: " +
-			strings.Join(toolStrings(mcp.AdminTools()), ", ") + " are served on " +
-			adminLn.Addr().String() + " and NOT on the MCP transport. A client pointed only at " +
-			"the transport cannot register or retire a run (#170).")
-	}
-
 	return &runningServer{
-		admin:   adminTransport,
-		adminLn: adminLn,
 		transport: &http.Server{
 			Handler: server.Handler(),
 			// IP §6.3 forbids indefinite hangs. These bound the TRANSPORT;
@@ -1326,11 +1205,7 @@ func (r runRestorer) RestoreRun(ctx context.Context, run spire.RunRef) error {
 	return err
 }
 
-// agentListenerTools is what -listen serves (ADR-0083). The split always
-// holds: the agent tools only, whether or not an admin listener is set. With
-// no admin listener the identity lifecycle is served nowhere on the wire; the
-// gateway and `innsegl retire` call the engine in process (ADR-0077). Nil, all
-// eight on -listen, is only for -lifecycle-on-agent-listener.
+// agentListenerTools keeps the lifecycle in process by default.
 func agentListenerTools(o serveOptions) []mcp.ToolName {
 	if o.lifecycleOnAgentListener {
 		return nil

@@ -361,35 +361,6 @@ x-identity-secret-file: &identity-secret-file /run/innsegl/identity/secret
 x-repo-key-file: &repo-key-file /run/innsegl/identity/repo-key
 
 # ----------------------------------------------------------------------------
-# #264 — THE IDENTITY LIFECYCLE'S CREDENTIAL. Two paths, never the key.
-#
-# WHAT WAS WRONG. The listener split below moves the six tools that CREATE and
-# DESTROY identities onto their own port, and nothing authenticated a caller on
-# it: any process that could reach it could mint a run, which is doc 04's AB-13
-# and AB-15. The note above INNSEGL_MCP_ADMIN_LISTEN said "Do NOT turn this on
-# until something is arranged to do the registering" — and it was on.
-#
-# WHAT CLOSES IT. A repository-scoped credential, verified OFFLINE against the
-# public key set below. `innsegl serve` now REFUSES TO START when the listener
-# is on and the key set is absent, so this stack mints one on its first `up`.
-#
-# TWO VOLUMES, NOT ONE, and that separation is E8. The MCP mounts the PUBLIC
-# key set and never the private half; nothing in this stack but the one-shot
-# that writes it, and an operator running `innsegl admin-credential mint`, can
-# reach the signing key at all.
-#
-# EMPTY UNLESS THE SPLIT IS ON. Both expand to nothing when
-# INNSEGL_MCP_ADMIN_LISTEN is unset, which is this file's default and every
-# deployment before it: `serve` refuses a key set with no listener to protect,
-# because a file that is read and never used reads as a control that is on.
-# The paths are written out inside the expansion rather than anchored a second
-# time because compose cannot interpolate a YAML anchor into one — these two
-# lines are the single spelling of each, and everything else references them.
-# ----------------------------------------------------------------------------
-x-admin-jwks-file: &admin-jwks-file ${INNSEGL_MCP_ADMIN_LISTEN:+/run/innsegl/admin/jwks.json}
-x-admin-key-file: &admin-key-file ${INNSEGL_MCP_ADMIN_LISTEN:+/run/innsegl/admin-key/signing.key}
-
-# ----------------------------------------------------------------------------
 # RM-246 (#391) — the gateway's own TLS certificate authority.
 #
 # THE PRIVATE KEY NEVER TOUCHES THE HOST. It lives only in the named volume
@@ -897,51 +868,6 @@ services:
       - innsegl-identity-secret:/run/innsegl/identity
 
   # --------------------------------------------------------------------------
-  # innsegl-admin-credential-init — #264's issuing side, as a one-shot.
-  #
-  # innsegl-identity-init's shape and for its reasons: it produces key material,
-  # it needs to reach nothing to do that, so it reaches nothing
-  # (`network_mode: none`), and it is the only container that mounts either of
-  # these volumes read-write.
-  #
-  # IDEMPOTENT, AND ONE-DIRECTIONALLY SO. An existing signing key is LEFT
-  # ALONE — regenerating one on every boot would refuse every credential an
-  # operator had already minted, and `docker compose down -v` is the only way to
-  # rotate it, exactly as for the pseudonymisation secret. Rotating deliberately
-  # is `innsegl admin-credential keygen`, which ADDS a key to the set so both
-  # verify during the overlap.
-  #
-  # IT RUNS EVEN WHEN THE SPLIT IS OFF, and does nothing: the two paths above
-  # expand to nothing, and the script says so and exits. A conditional service
-  # would be a second place the split's state is decided.
-  # --------------------------------------------------------------------------
-  innsegl-admin-credential-init:
-    <<: *innsegl-build
-    container_name: innsegl-admin-credential-init
-    network_mode: none
-    entrypoint: ["/bin/sh"]
-    command: ["/admin-credential-init.sh"]
-    restart: "no"
-    read_only: true
-    # root, so the key set can be chowned to the uid innsegl-core runs as. The
-    # volume is created root-owned by Docker and the MCP must be able to read
-    # it without this stack running the MCP as root.
-    user: "0:0"
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      # The paths it writes. innsegl-core reads the first from the same anchor.
-      INNSEGL_MCP_ADMIN_JWKS_FILE: *admin-jwks-file
-      INNSEGL_ADMIN_CREDENTIAL_KEY_FILE: *admin-key-file
-    volumes:
-      - ./innsegl/admin-credential-init.sh:/admin-credential-init.sh:ro
-      # THE ONLY rw MOUNTS OF EITHER VOLUME ANYWHERE IN THE STACK.
-      - innsegl-admin-jwks:/run/innsegl/admin
-      - innsegl-admin-key:/run/innsegl/admin-key
-
-  # --------------------------------------------------------------------------
   # innsegl-core — doc 05 §1's "The MCP server (register/credential/event/sign/
   # retire). Only service holding SPIRE admin credential."
   #
@@ -980,11 +906,6 @@ services:
       # then crashloops. Gating on the one-shot's completion is what makes a
       # clean `docker compose up` need no manual step.
       innsegl-identity-init:
-        condition: service_completed_successfully
-      # #264: with the identity lifecycle on its own listener this process
-      # REFUSES TO START without the key set that authenticates a caller on it.
-      # Gating on the one-shot is what makes a clean `up` need no manual step.
-      innsegl-admin-credential-init:
         condition: service_completed_successfully
       # The sealer runs in here by default (ADR-0056), and it writes into the
       # bucket this one-shot creates with object lock on.
@@ -1036,28 +957,8 @@ services:
 
       INNSEGL_MCP_LISTEN: 0.0.0.0:8080
       INNSEGL_CORE_HEALTH_LISTEN: 0.0.0.0:8081
-      # #170, ADR-0083. 8080 always serves only the tools that need a run_id
-      # someone else issued. Empty, the default, serves the identity lifecycle
-      # (register_agent, retire_agent, the recording tools) on NO listener: the
-      # gateway registers and records in process and `innsegl retire` runs in
-      # this container (ADR-0077). Set it to 0.0.0.0:8090 to serve them there,
-      # behind #264's credential, on the compose network only; no host port is
-      # published for it.
-      INNSEGL_MCP_ADMIN_LISTEN: ${INNSEGL_MCP_ADMIN_LISTEN:-}
-      # ADR-0083: the behaviour before the split always held — the lifecycle on
-      # 8080 with no credential. For the demo profile and tests only; serve
-      # refuses it beside an admin listener and warns at every start.
+      # The demo and legacy smoke harness still opt in to the lifecycle tools.
       INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER: ${INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER:-}
-      # #264. The PUBLIC key set whose repository-scoped credentials the
-      # identity lifecycle admits — the path, and never a key. Read once at
-      # start-up and never fetched, so this deployment gains no dependency on
-      # whatever issues them: an already-minted credential keeps working and
-      # signing is unaffected if the issuing side is gone.
-      #
-      # Empty exactly when the listener above is, and `serve` refuses either one
-      # without the other. See the anchor.
-      INNSEGL_MCP_ADMIN_JWKS_FILE: *admin-jwks-file
-
       # RM-246 (#391) — the gateway's own TLS certificate authority. The
       # PRIVATE key's directory (the named volume below, mounted into no
       # other service) and the PUBLIC certificate's directory (the host bind
@@ -1298,10 +1199,6 @@ services:
       # innsegl-identity-init's rw one. One writer, one reader — the control the
       # Fulcio CA key and the Rekor log key have.
       - innsegl-identity-secret:/run/innsegl/identity:ro
-      # READ-ONLY, and PUBLIC halves only (E8). The signing key lives on a
-      # volume this service does not mount at all: a process that could read it
-      # could mint its own admission to the listener it is being protected by.
-      - innsegl-admin-jwks:/run/innsegl/admin:ro
       # RM-246 (#391) — the gateway's own TLS certificate authority.
       # READ-WRITE, and MOUNTED BY NO OTHER SERVICE: this is the CA's
       # private key, created here on first start and kept across restarts by
@@ -1338,9 +1235,7 @@ services:
       # off the host filesystem, the same way ~/innsegl-backups is a host
       # folder rather than a volume for the reader on the OTHER side of that
       # boundary. See *gateway-ca-host-dir's own comment, above -- spelled
-      # out again here rather than referenced, the same reason
-      # x-admin-jwks-file's own comment gives: compose cannot interpolate a
-      # YAML alias into a mapping key the way ${...} nests here.
+      # out again here because Compose cannot interpolate a YAML anchor.
       - ${INNSEGL_GATEWAY_CA_HOST_DIR:-${HOME}/.innsegl/ca}:/run/innsegl/gateway-ca
       # READ-WRITE, and the only read-write mount: the trust history
       # (ADR-0073). innsegl-api mounts it read-only.
@@ -2388,46 +2283,6 @@ volumes:
   # not the caller's). No repository reader on the core reads it.
   # MOUNTED BY: innsegl-core (rw), demo-agent (rw).
   innsegl-workspace:
-
-  # #264's PUBLIC key set: the keys whose repository-scoped credentials the
-  # identity-lifecycle listener admits.
-  # MOUNTED BY: innsegl-admin-credential-init (rw), innsegl-core (ro).
-  innsegl-admin-jwks:
-
-  # #264's PRIVATE signing key. MOUNTED BY: innsegl-admin-credential-init (rw)
-  # and by NO SERVICE, ever — E8 keeps the MCP to public halves, and a service
-  # that could read this could mint its own admission to the listener this key
-  # exists to protect.
-  #
-  # #266 — WHO READS IT, AND HOW. No shipped command does any more:
-  # `innsegl retire` runs inside innsegl-core under the core's own SPIRE admin
-  # identity (ADR-0077), and the admin listener this key guards is
-  # deprecated with the rest of the MCP wire surface. A caller that reaches
-  # the identity lifecycle from the host mints its own
-  # credential by running the shipped command in a THROWAWAY
-  # container that mounts this volume read-only, has no network, no writable
-  # root filesystem and no privilege escalation, and exits:
-  #
-  #   docker run --rm --network none --read-only --user 0:0 \
-  #     --security-opt no-new-privileges \
-  #     -v <project>_innsegl-admin-key:/k:ro <image> \
-  #     admin-credential mint -key /k/signing.key -repo host/org/name
-  #
-  # `--user 0:0` because the one-shot leaves the key 0400 and root-owned, which
-  # is the point: the image's own 1000:1000 cannot read it. A container rather
-  # than a service is deliberate — a long-lived minter would be a standing mint
-  # oracle for anything that could reach it, while one that exists for a fifth
-  # of a second is reachable only through the Docker API, which already carried
-  # the privilege to mount this volume. Nothing copies the key onto the host,
-  # and the only value that crosses the boundary is the credential, on a pipe.
-  #
-  # The callers mint LAZILY, on a 401 and on nothing else, so a deployment with
-  # INNSEGL_MCP_ADMIN_LISTEN unset never runs any of the above.
-  #
-  # Losing it costs the ability to issue NEW credentials and nothing else: the
-  # public half stays in the key set, already-issued credentials keep verifying
-  # until they expire, and a replacement is one `keygen` away.
-  innsegl-admin-key:
 
   # RM-246 (#391) — the gateway's own TLS certificate authority's PRIVATE
   # key. MOUNTED BY: innsegl-core, read-write, and no other running service —

@@ -221,7 +221,7 @@ to remove a trust volume.
 Containers (live names; dev adds `-dev`): SPIRE `innsegl-spire-*`; Sigstore
 `innsegl-sigstore-*`; innsegl `innsegl-postgres`, `innsegl-db-init`,
 `innsegl-s3`, `innsegl-s3-identities`, `innsegl-object-init`,
-`innsegl-identity-init`, `innsegl-admin-credential-init`, `innsegl-core`,
+`innsegl-identity-init`, `innsegl-core`,
 `innsegl-api`, `innsegl-backup`; by profile `innsegl-init` (`init`),
 `innsegl-reconciler` and `innsegl-sealer` (`separate`),
 `innsegl-trust-backup` (`trust-backup`), `innsegl-demo-agent` (`demo`),

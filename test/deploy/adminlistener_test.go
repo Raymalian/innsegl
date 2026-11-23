@@ -79,3 +79,26 @@ func TestOPS215DemoDryRunRunsNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestENG013ComposeIgnoresRetiredAdminListener(t *testing.T) {
+	ctx := t.Context()
+	if err := deploytest.ComposeUsable(ctx); err != nil {
+		t.Skipf("skipping ENG-013: %v", err)
+	}
+	t.Setenv("INNSEGL_MCP_ADMIN_LISTEN", "127.0.0.1:8090")
+	t.Setenv("INNSEGL_MCP_ADMIN_JWKS_FILE", "/unused.json")
+	cfg := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", []string{"demo", "separate"}, "deploy/compose/innsegl.yml")
+	if _, ok := cfg.Services["innsegl-admin-credential-init"]; ok {
+		t.Error("retired credentials initializer is still in the stack")
+	}
+	for _, name := range []string{"INNSEGL_MCP_ADMIN_LISTEN", "INNSEGL_MCP_ADMIN_JWKS_FILE"} {
+		if _, ok := cfg.Env("innsegl-core", name); ok {
+			t.Errorf("the core still receives %s", name)
+		}
+	}
+	for _, port := range cfg.Service(t, "innsegl-core").Ports {
+		if port.Target == 8090 {
+			t.Errorf("retired admin listener is still published: %+v", port)
+		}
+	}
+}
