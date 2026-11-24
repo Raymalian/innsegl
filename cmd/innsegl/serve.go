@@ -82,7 +82,6 @@ const (
 	envFulcioURL             = "INNSEGL_FULCIO_URL"
 	envRekorURL              = "INNSEGL_REKOR_URL"
 	envMCPListen             = "INNSEGL_MCP_LISTEN"
-	envMCPLifecycleOnAgent   = "INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER"
 	envCoreAlso              = "INNSEGL_CORE_ALSO"
 	envCoreHealthListen      = "INNSEGL_CORE_HEALTH_LISTEN"
 	envMCPAddrFile           = "INNSEGL_MCP_ADDR_FILE"
@@ -494,7 +493,7 @@ func (l *serveLog) error(msg string, args ...any) { l.logger.Error(msg, args...)
 // SPIRE; openServer is the production implementation, and what it wires to
 // what is asserted end to end against real dependencies.
 type servedMCP interface {
-	// Addr is the bound MCP transport address, after listening.
+	// Addr is the bound health address, or the opted-in legacy transport address.
 	Addr() string
 	// HealthAddr is the bound health address.
 	HealthAddr() string
@@ -629,7 +628,7 @@ func runServe(parent context.Context, args []string, stdout, stderr io.Writer, d
 
 	srv, err := deps.opener()(ctx, o, log)
 	if err != nil {
-		log.error("the MCP server did not start", "err", err)
+		log.error("the core did not start", "err", err)
 		fprintf(stderr, "innsegl serve: UNAVAILABLE - nothing is being served\n")
 		return exitServeUnavailable
 	}
@@ -644,13 +643,11 @@ func runServe(parent context.Context, args []string, stdout, stderr io.Writer, d
 
 	// The bound address on STDOUT, one line, nothing else. The structured log
 	// is on stderr; a shell that wants to know where the server came up reads
-	// this without parsing log lines, and `innsegl serve -listen 127.0.0.1:0`
-	// is then usable from a script without an address file.
+	// the health listener address without parsing log lines.
 	fprintf(stdout, "%s\n", srv.Addr())
 
 	reportToolSurface(log, srv)
 	log.info("serving",
-		"mcp", srv.Addr(),
 		"health", srv.HealthAddr(),
 		"live_path", mcp.LivePath,
 		"ready_path", mcp.ReadyPath,
@@ -680,7 +677,7 @@ func runServe(parent context.Context, args []string, stdout, stderr io.Writer, d
 	select {
 	case err := <-served:
 		if err != nil {
-			log.error("the MCP server stopped serving", "err", err)
+			log.error("the core stopped serving", "err", err)
 			return exitServeFailed
 		}
 	case <-companionFailed:
@@ -820,19 +817,17 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 				"contents and commands and are sent nowhere else, ever (doc 05). Empty leaves "+
 				"observe_tool_call unconfigured ($"+envObserveBodyDir+")")
 		listen = fs.String("listen", envOr(envMCPListen, defaultMCPListen),
-			"address the MCP transport listens on ($"+envMCPListen+")")
+			"address for the explicitly enabled legacy MCP test listener ($"+envMCPListen+")")
 		also = fs.String("also", coreEnv(envCoreAlso),
 			"companion subcommands to run in THIS process, comma separated: seal, "+
 				"reconcile, reap, gateway. Empty runs none, which is one container per service as before. "+
 				"They are subcommand names, not container names ($"+envCoreAlso+")")
-		lifecycleOnAgentListener = fs.Bool("lifecycle-on-agent-listener", envBool(envMCPLifecycleOnAgent, false),
-			"serve the identity lifecycle on -listen with NO credential, as before ADR-0083: any "+
-				"process that reaches it can mint a run. For tests and the demo profile only; "+
-				"($"+envMCPLifecycleOnAgent+")")
+		lifecycleOnAgentListener = fs.Bool("lifecycle-on-agent-listener", false,
+			"enable the deprecated MCP listener for the legacy test harnesses")
 		healthListen = fs.String("health-listen", envOrDefault(coreEnv, envCoreHealthListen, defaultHealthListen),
 			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envCoreHealthListen+")")
 		addrFile = fs.String("addr-file", os.Getenv(envMCPAddrFile),
-			"file to publish the bound MCP address to, written by rename ($"+envMCPAddrFile+")")
+			"file to publish the bound address to, written by rename ($"+envMCPAddrFile+")")
 		spireTimeout = fs.Duration("timeout", envDuration(envSPIRETimeout, spire.DefaultTimeout),
 			"bound on one SPIRE admin RPC ($"+envSPIRETimeout+")")
 		runTTL = fs.Duration("run-ttl", envDuration(envRunTTL, 0),
@@ -903,10 +898,9 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 	)
 
 	fs.Usage = func() {
-		fprintf(stderr, "innsegl serve - run the innsegl MCP server (IP §1, §4)\n\n")
+		fprintf(stderr, "innsegl serve - run the Innsegl core\n\n")
 		fprintf(stderr, "Usage:\n  innsegl serve [flags]\n\n")
-		fprintf(stderr, "Serves the IP §4 tool surface over the MCP HTTP transport, and "+
-			mcp.LivePath+" / "+mcp.ReadyPath+" on a separate address.\n")
+		fprintf(stderr, "Serves "+mcp.LivePath+" and "+mcp.ReadyPath+" and runs the configured companions.\n")
 		fprintf(stderr, "This process is the only component holding the SPIRE admin credential "+
 			"(IP §1, doc 05 §1); run it under a database role that can append and not delete.\n\n")
 		fprintf(stderr, "Exit status:\n")
@@ -974,6 +968,9 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		runTokenSecret:     *runTokenSecret,
 		abandonAfter:       *abandonAfter,
 		repoMode:           *repoMode, repoKeyFile: *repoKeyFile,
+	}
+	if !o.lifecycleOnAgentListener {
+		o.listen = ""
 	}
 	if problem := o.resolveRepoKey(); problem != "" {
 		fprintf(stderr, "innsegl serve: %s\n", problem)
@@ -1045,7 +1042,7 @@ func (o serveOptions) validate() string {
 	case o.rekorURL == "":
 		return "-rekor-url (or $" + envRekorURL + ") is required: " + mcp.ReadyPath +
 			" reports Sigstore reachability and there is no default pair to fall back to (ADR-0010)"
-	case o.listen == "":
+	case o.lifecycleOnAgentListener && o.listen == "":
 		return "-listen (or $" + envMCPListen + ") is required"
 	case o.healthListen == "":
 		return "-health-listen (or $" + envCoreHealthListen + ") is required: IP §6.6 requires " +

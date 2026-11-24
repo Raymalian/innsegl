@@ -217,19 +217,30 @@ type runningServer struct {
 	log     *serveLog
 }
 
-func (s *runningServer) Addr() string       { return s.mcpLn.Addr().String() }
+func (s *runningServer) Addr() string {
+	if s.mcpLn != nil {
+		return s.mcpLn.Addr().String()
+	}
+	return s.HealthAddr()
+}
 func (s *runningServer) HealthAddr() string { return s.healthLn.Addr().String() }
 
-func (s *runningServer) BoundTools() []mcp.ToolName   { return s.server.BoundTools() }
-func (s *runningServer) MissingTools() []mcp.ToolName { return s.server.MissingTools() }
+func (s *runningServer) BoundTools() []mcp.ToolName {
+	if s.server == nil {
+		return nil
+	}
+	return s.server.BoundTools()
+}
 
-// Serve runs both listeners until ctx is done or one of them fails, then stops
-// the other in an orderly way.
-//
-// Both are watched rather than only the MCP one. A replica whose health
-// listener died would keep serving traffic while its orchestrator lost the
-// only signal it has for taking the replica out of rotation, which turns one
-// failure into an outage nobody is told about.
+func (s *runningServer) MissingTools() []mcp.ToolName {
+	if s.server == nil {
+		return nil
+	}
+	return s.server.MissingTools()
+}
+
+// Serve watches health and the optional legacy transport until ctx is done
+// or a listener fails, then drains the listeners that were started.
 func (s *runningServer) Serve(ctx context.Context) error {
 	type listening struct {
 		name string
@@ -237,8 +248,11 @@ func (s *runningServer) Serve(ctx context.Context) error {
 		ln   net.Listener
 	}
 	running := []listening{
-		{"the MCP transport", s.transport, s.mcpLn},
 		{"the health endpoint", s.health, s.healthLn},
+	}
+
+	if s.transport != nil {
+		running = append(running, listening{"the legacy MCP transport", s.transport, s.mcpLn})
 	}
 
 	failed := make(chan error, len(running))
@@ -659,31 +673,22 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 			"so the tool refuses rather than appending one.")
 	}
 
-	// ---- the transport ----------------------------------------------------
-	//
-	mainTools := agentListenerTools(o)
+	var (
+		server         *mcp.Server
+		toolsForHealth mcp.HealthToolSurface
+	)
 	if o.lifecycleOnAgentListener {
-		log.warn("-lifecycle-on-agent-listener is set: " +
-			strings.Join(toolStrings(mcp.AdminTools()), ", ") + " are served on " + o.listen +
-			" with NO credential. Any process that reaches it can mint or retire a run " +
-			"(doc 04 AB-13, AB-15). This is for tests and the demo profile, never a deployment (ADR-0083).")
-	} else {
-		log.info("the identity lifecycle is served on no listener (ADR-0083): " +
-			strings.Join(toolStrings(mcp.AdminTools()), ", ") + " run in process only, " +
-			"through the gateway and `innsegl retire` on the core")
-	}
-	server, err := mcp.New(mcp.Config{
-		Logger:         log.logger,
-		TrustedOrigins: o.trustedOrigins,
-		SessionTimeout: o.sessionTimeout,
-		Tools:          mainTools,
-	})
-	if err != nil {
-		return fail("build the MCP server: %w", err)
-	}
-
-	if derr := tools.requireDecided("the MCP transport", server.BoundTools()); derr != nil {
-		return fail("%w", derr)
+		log.warn("the deprecated MCP listener is enabled for legacy tests", "listen", o.listen)
+		server, err = mcp.New(mcp.Config{
+			Logger: log.logger, TrustedOrigins: o.trustedOrigins, SessionTimeout: o.sessionTimeout,
+		})
+		if err != nil {
+			return fail("build the legacy MCP server: %w", err)
+		}
+		if err := tools.requireDecided("the legacy MCP transport", server.BoundTools()); err != nil {
+			return fail("%w", err)
+		}
+		toolsForHealth = server
 	}
 
 	// ---- health -----------------------------------------------------------
@@ -691,7 +696,7 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 		Identities:     admin,
 		Ledger:         store,
 		Sigstore:       sigstore,
-		Tools:          server,
+		Tools:          toolsForHealth,
 		Timeout:        o.healthTimeout,
 		ClockSkewBound: o.clockSkewBound,
 		RepoMode:       string(repos.Mode()),
@@ -709,11 +714,21 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 
 	// ---- listeners --------------------------------------------------------
 	var lc net.ListenConfig
-	mcpLn, err := lc.Listen(boot, "tcp", o.listen)
-	if err != nil {
-		return fail("listen on %s: %w", o.listen, err)
+	var (
+		mcpLn     net.Listener
+		transport *http.Server
+	)
+	if server != nil {
+		mcpLn, err = lc.Listen(boot, "tcp", o.listen)
+		if err != nil {
+			return fail("listen on %s: %w", o.listen, err)
+		}
+		closers = append(closers, func() { _ = mcpLn.Close() })
+		transport = &http.Server{
+			Handler:           server.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
 	}
-	closers = append(closers, func() { _ = mcpLn.Close() })
 
 	healthLn, err := lc.Listen(boot, "tcp", o.healthListen)
 	if err != nil {
@@ -723,15 +738,7 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 	closers = append(closers, func() { _ = healthLn.Close() })
 
 	return &runningServer{
-		transport: &http.Server{
-			Handler: server.Handler(),
-			// IP §6.3 forbids indefinite hangs. These bound the TRANSPORT;
-			// nothing here bounds a tool call, which carries the caller's own
-			// context — a write timeout would cut a legitimately slow SPIRE
-			// round trip and report it as something it is not.
-			ReadHeaderTimeout: 10 * time.Second,
-			ErrorLog:          nil,
-		},
+		transport: transport,
 		health: &http.Server{
 			Handler:           health.Handler(),
 			ReadHeaderTimeout: 5 * time.Second,
@@ -1203,12 +1210,4 @@ func (r runRestorer) RestoreRun(ctx context.Context, run spire.RunRef) error {
 		return nil
 	}
 	return err
-}
-
-// agentListenerTools keeps the lifecycle in process by default.
-func agentListenerTools(o serveOptions) []mcp.ToolName {
-	if o.lifecycleOnAgentListener {
-		return nil
-	}
-	return mcp.AgentTools()
 }

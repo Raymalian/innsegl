@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/signing"
 	"innsegl.dev/innsegl/internal/verify"
@@ -54,6 +55,10 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 
 	// ---- 1. the stack an adopter's `docker compose up` produced ------------
 	s.reportReadiness(t)
+	if _, err := dockertest.Docker(t.Context(), "exec", coreContainer, "sh", "-ec",
+		`if nc -z -w 2 127.0.0.1 8080; then echo 'unexpected MCP listener on :8080' >&2; exit 1; fi`); err != nil {
+		t.Fatalf("checking that the core has no MCP listener: %v", err)
+	}
 
 	// ---- 2. the gateway session ------------------------------------------------
 	run := s.gatewaySession(t)

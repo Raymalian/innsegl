@@ -212,5 +212,4 @@ listed and work again if the origin goes back.
 | gap | what to do instead |
 |---|---|
 | No recovery code and a changed origin: an enrolment code is refused once an account exists | Hold a code before step 1 (step 0). |
-| `make innsegl-demo` predates the admin credential (#264) and the run token, so it cannot sign on a current stack | Verify with a real pre-move commit (step 6). |
 | A fresh `innsegl-gateway-ca-key` volume is root-owned and the gateway cannot use it. A moved one keeps its owner. | Not a cutover problem; affects a first start. |

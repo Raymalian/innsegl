@@ -212,7 +212,7 @@ func TestValidateRefusesEveryUnusableCombination(t *testing.T) {
 		patch func(*serveOptions)
 		want  string
 	}{
-		{"no listen address", func(o *serveOptions) { o.listen = "" }, "-listen"},
+		{"no listen address", func(o *serveOptions) { o.lifecycleOnAgentListener = true; o.listen = "" }, "-listen"},
 		{"no health address", func(o *serveOptions) { o.healthListen = "" }, "-health-listen"},
 		{"a negative rate limit", func(o *serveOptions) { o.rateCalls = -1 }, "-register-rate-calls"},
 		{"a limit over no time", func(o *serveOptions) { o.rateWindow = 0 }, "-register-rate-window"},

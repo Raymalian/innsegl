@@ -48,7 +48,7 @@ var commands = map[string]command{
 		exec:    apiCommand,
 	},
 	"serve": {
-		summary: "run the innsegl MCP server",
+		summary: "run the Innsegl core",
 		exec:    serveCommand,
 	},
 	// The reconciler is IP §6.5's required background component: it expires

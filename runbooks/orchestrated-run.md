@@ -53,34 +53,25 @@ what the agents did.
 
 ---
 
-## 2. The whole sequence, already scripted
+## 2. Run a gateway session
 
-```sh
-make innsegl-demo
-```
+Use the [client setup](../README.md) to connect an agent and link its
+repository. Start a session in that repository and have the agent make a Git
+commit. The gateway registers the run, records the tool calls, and signs the
+commit through the Git hook. The agent's session end provides the gateway
+with a retirement signal.
 
-That runs a demo agent through all four calls. Its output on 2026-09-05:
-
-```
-demo-agent: signed commit fafd1c410133265dd38df67d9a26015d50b4708d
-demo-agent:   rekor entry 08ac2bed26125cc2…07c2 at log index 0
-demo-agent:   trailer Agent-Identity: spiffe://innsegl.dev/agent/fbbcd8eb/d0834c31/run-dd41951f222496a135241a77d1430237
-demo-agent:   trailer Agent-Run: run-dd41951f222496a135241a77d1430237
-demo-agent:   trailer Agent-Task: d0834c31
-demo-agent: retired run-dd41951f222496a135241a77d1430237 at 2026-09-05T17:51:55.888Z
-demo-agent: get_credential after retirement is refused: RUN_ALREADY_RETIRED
-```
-
-**Read that as the specification for your own orchestrator.** The rest of this
-runbook is the same four calls made by hand, because an orchestrator that is
-not `demo-agent` has to make them itself.
+`make smoke` exercises the same lifecycle on an isolated Docker host. The
+following historical examples describe the deprecated wire surface.
 
 ---
 
 ## 3. The four calls
 
-The MCP server speaks streamable HTTP on `127.0.0.1:28080`, at `/` — not
-`/mcp`. Override with `INNSEGL_MCP_PORT`. Open a session first; every later call carries its id.
+These examples require an older deployment that publishes the legacy MCP
+listener on `127.0.0.1:28080`. The current Compose stack publishes the HTTPS
+gateway instead. On the legacy listener, open a session first and send its
+id with later calls.
 
 ```sh
 curl -sD /tmp/h -X POST http://127.0.0.1:28080/ \
@@ -240,7 +231,6 @@ The `innsegl-backup` service takes and verifies backups on a schedule, and
 
 | gap | what to do instead |
 |---|---|
-| No `.mcp.json` ships, so an MCP client has nothing to point at. | Write one against `http://127.0.0.1:28080/`. It is a dotfile and `.gitignore` covers it. |
 | `register_agent` takes `task_id`; `sign_commit` takes `task_ref`. | Pass the same value under both names. |
 | The MCP workspace is empty on a fresh stack. | Place the repository under `/work/<host>/<org>/<name>` in the `innsegl-workspace` volume before calling `sign_commit`. |
 | `innsegl init` cannot reach the SPIRE admin API in the shipped deployment (#156). | Not needed for this runbook — only `innsegl init` needs it. Three ways to give it one are in `runbooks/spire-admin-access.md`; `make innsegl-init REPO=...` (option 2 there) is the recommended one. |

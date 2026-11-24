@@ -43,8 +43,8 @@ passkey. See [dashboard-api.md](dashboard-api.md).
 
 | Flag | Variable | Meaning |
 |---|---|---|
-| `-listen` | `INNSEGL_MCP_LISTEN` | MCP transport [`127.0.0.1:8080`] |
-| `-lifecycle-on-agent-listener` | `INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER` | serves the lifecycle on `-listen` with no credential; tests and `make innsegl-demo` only; warns at start |
+| `-listen` | `INNSEGL_MCP_LISTEN` | legacy test listener address when explicitly enabled [`127.0.0.1:8080`] |
+| `-lifecycle-on-agent-listener` | — | explicitly enables the legacy listener for the remaining wire test harnesses |
 | `-health-listen` | `INNSEGL_CORE_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
 | `-also` | `INNSEGL_CORE_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
 | `-dsn` | `INNSEGL_LEDGER_DSN` | the appending ledger credential |
@@ -91,7 +91,7 @@ Fulcio and Rekor answer, not that the CA can sign.
 
 | Item | Holds |
 |---|---|
-| `innsegl-core` container | `innsegl serve`; host ports `127.0.0.1:28080` (MCP), `28081` (health) |
+| `innsegl-core` container | `innsegl serve`; host ports `127.0.0.1:28095` (gateway), `28081` (health) |
 | `innsegl-identity-init` | generates the identity secret |
 | trust volume `<prefix>-identity-secret` | the pseudonymisation secret |
 | `innsegl-spire-server`, `innsegl-spire-agent`, `innsegl-spire-oidc` | SPIRE (`deploy/compose/spire.yml`) |

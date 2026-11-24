@@ -29,9 +29,6 @@
 #                                  #475: innsegl-api serves the UI, the query
 #                                  API and the proof BFF, and holds the
 #                                  read-only role
-#   demo-agent          built      Scripted agent that registers, makes a
-#                                  scratch-repo commit, retires. This is the
-#                                  OPS-004 smoke test body
 #
 # and one requirement about how they are wired:
 #
@@ -955,10 +952,7 @@ services:
       INNSEGL_REKOR_URL: *rekor-url
       INNSEGL_SPIRE_JWT_ISSUER: *jwt-issuer
 
-      INNSEGL_MCP_LISTEN: 0.0.0.0:8080
       INNSEGL_CORE_HEALTH_LISTEN: 0.0.0.0:8081
-      # The demo and legacy smoke harness still opt in to the lifecycle tools.
-      INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER: ${INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER:-}
       # RM-246 (#391) — the gateway's own TLS certificate authority. The
       # PRIVATE key's directory (the named volume below, mounted into no
       # other service) and the PUBLIC certificate's directory (the host bind
@@ -1126,7 +1120,7 @@ services:
       # Unset, the tool refuses every call by name (#211).
       INNSEGL_CORE_LOG_DIR: /agentlog
 
-      # The working trees the `sign_commit` MCP tool and demo-agent use. A
+      # The working trees the legacy `sign_commit` tool uses. A
       # repository reader on the core reads the mirror above, never this.
       INNSEGL_WORKSPACE: /work
       # THE AUTHOR NAMES THE DEPLOYMENT, NOT THE AGENT.
@@ -1192,8 +1186,7 @@ services:
       # a Unix socket is connected to, not read.
       - spire-agent-socket:/run/spire/agent-sockets
       # The working trees the `sign_commit` MCP tool resolves `repo` under,
-      # shared with demo-agent (which stages into them). Nothing that reads a
-      # repository on the core's behalf reads it: they read the mirror.
+      # separate from the mirror that holds connected clients' repositories.
       - innsegl-workspace:/work
       # READ-ONLY, and the only other mount of this volume is
       # innsegl-identity-init's rw one. One writer, one reader — the control the
@@ -1256,19 +1249,6 @@ services:
       # only the gateway and the dashboard. Every other line here stays on
       # loopback.
       #
-      # 28080 and not 8080 on the HOST side. The container keeps 8080 — inside
-      # its own network nothing else is there — but a published 8080 is a
-      # default that collides with almost every development server there is,
-      # and the failure it produces is a bind error during bring-up that names
-      # a port rather than a cause. This deployment has already been bitten by
-      # exactly that on 3000 (#131): a foreign container answered a probe and
-      # the harness read the reply as a fault in our own Rekor.
-      #
-      # 28080/28081 keep the mnemonic and sit below both Linux's ephemeral
-      # range (32768+) and macOS's (49152+), so the kernel will not hand the
-      # same number to something else mid-bring-up — the race RM-092 (#143)
-      # measured and fixed on the test side.
-      - "127.0.0.1:${INNSEGL_MCP_PORT:-28080}:8080"
       - "127.0.0.1:${INNSEGL_CORE_HEALTH_PORT:-${INNSEGL_MCP_HEALTH_PORT:-28081}}:8081"
       # The gateway (ADR-0060): a fifth companion of this same process, not a
       # service of its own. Loopback by default (INNSEGL_BIND moves it; the
@@ -1278,10 +1258,6 @@ services:
       # and this publish line is the entire host-reachability guarantee for
       # it (guarded by GW-005).
       - "${INNSEGL_BIND:-127.0.0.1}:${INNSEGL_GATEWAY_PORT:-28095}:8095"
-      # NO HOST PORT FOR THE IDENTITY LIFECYCLE (ADR-0083). Its listener is off
-      # by default, and a host publish (it was 127.0.0.1:28090) was reachable by
-      # anything on this host, including a model holding a shell. An operator
-      # who opts in reaches it on the compose network.
     healthcheck:
       # /readyz and not a TCP dial: ADR-0024's rule, that a readiness probe
       # must fetch something it can parse. An unexamined 200 passes against any
@@ -1299,7 +1275,7 @@ services:
   # --------------------------------------------------------------------------
   # innsegl-init — RM-097 (#156), option 2 of that issue: run `innsegl init`
   # AS the deployment, on innsegl-spire-admin, instead of reaching it from the
-  # host. NOT A DOC 05 §1 ROW — a job, the same shape as demo-agent and
+  # host. NOT A DOC 05 §1 ROW — a one-shot job, like
   # innsegl-canary above: it runs once, under a profile, and exits.
   #
   # REUSES innsegl-core's image, uid and dev.innsegl.component LABEL ON
@@ -2036,53 +2012,6 @@ services:
       - ALL
 
   # --------------------------------------------------------------------------
-  # demo-agent — doc 05 §1's "Scripted agent that registers, makes a
-  # scratch-repo commit, retires."
-  #
-  # UNDER A PROFILE, because it is a job and not a service: it runs to
-  # completion and exits, the way spire.yml's spire-verify-workload does. A
-  # long-lived container that finished thirty seconds after `up` and shows as
-  # `exited (0)` for the rest of the day is a worse first-run experience than a
-  # command an operator runs when they want to watch it happen.
-  #
-  #   docker compose -f deploy/compose/innsegl.yml --profile demo run --rm demo-agent
-  #
-  # It holds NOTHING. No SPIRE socket, no database credential, no object store
-  # key: one network with one other member, and an MCP address. Everything it
-  # can do, it does by calling the four IP §4 tools by their published names —
-  # which is the property that makes it a demonstration rather than a fixture.
-  # --------------------------------------------------------------------------
-  demo-agent:
-    profiles: ["demo"]
-    image: ${INNSEGL_DEMO_AGENT_IMAGE:-innsegl-demo-agent:local}
-    build:
-      context: ../..
-      dockerfile: deploy/docker/demo-agent.Dockerfile
-    container_name: innsegl-demo-agent
-    depends_on:
-      innsegl-core:
-        condition: service_healthy
-    networks:
-      - innsegl-mcp-clients
-    labels:
-      dev.innsegl.component: demo-agent
-    # The same uid as the MCP. Both write into one shared working tree, and two
-    # uids on one tree is git's "dubious ownership" — which the signer cannot
-    # work around, because it builds its child environment as a whitelist and
-    # there is no safe.directory to inject.
-    user: "1000:1000"
-    environment:
-      INNSEGL_MCP_URL: http://innsegl-core:8080
-      INNSEGL_WORKSPACE: /work
-      INNSEGL_DEMO_REPO: ${INNSEGL_DEMO_REPO:-github.com/innsegl-demo/scratch}
-    volumes:
-      - innsegl-workspace:/work
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-
-  # --------------------------------------------------------------------------
   # innsegl-canary — SEG-005's deletion canary, ON DEMAND, under a profile.
   #
   # The SCHEDULED run doc 05 §2 requires is not this service: it runs from the
@@ -2178,7 +2107,7 @@ networks:
   # The agents' network, and the MCP's only non-internal one — a container on
   # internal networks alone CANNOT have a port published (measured, see
   # sigstore.yml), and the MCP is the service agents have to reach.
-  # MEMBERS: innsegl-core, demo-agent, and whatever terminates TLS in front.
+  # MEMBERS: innsegl-core and whatever terminates TLS in front.
   innsegl-mcp-clients:
     name: innsegl-mcp-clients
 
@@ -2281,7 +2210,7 @@ volumes:
   # The working trees the `sign_commit` MCP tool resolves `repo` under (doc 02
   # §5: `repo` is an identifier, and the tree it names is the DEPLOYMENT's,
   # not the caller's). No repository reader on the core reads it.
-  # MOUNTED BY: innsegl-core (rw), demo-agent (rw).
+  # MOUNTED BY: innsegl-core (rw).
   innsegl-workspace:
 
   # RM-246 (#391) — the gateway's own TLS certificate authority's PRIVATE

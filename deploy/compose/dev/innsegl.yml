@@ -45,8 +45,6 @@ services:
     container_name: innsegl-dev-sealer
   innsegl-api:
     container_name: innsegl-dev-api
-  demo-agent:
-    container_name: innsegl-dev-demo-agent
   innsegl-canary:
     container_name: innsegl-dev-canary
   innsegl-trust-backup:

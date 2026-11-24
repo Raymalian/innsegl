@@ -23,7 +23,7 @@ COVERPROFILE := cover.out
 .PHONY: all build install-release client-restart test test-clean lint cover smoke smoke-down spire-up spire-verify \
         spire-down spire-services-up spire-admin-relay-up spire-admin-relay-down \
         sigstore-up rekor-log-up rekor-index-ready sigstore-verify sigstore-down rekor-tlog-id rekor-reindex \
-        innsegl-verify innsegl-canary innsegl-demo innsegl-init \
+        innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
@@ -438,7 +438,7 @@ innsegl-stack-clean:
 	-@INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose -f deploy/compose/innsegl.yml \
-	  --profile demo --profile canary down -v \
+	  --profile canary down -v \
 	  --remove-orphans >/dev/null 2>&1 || true
 
 ## smoke-down: remove what a kept `make smoke` stack left behind
@@ -468,8 +468,7 @@ INNSEGL_COMPOSE := $(INNSEGL_TRUST_ENV) docker compose $(INNSEGL_FILES)
 # `up` (OPS-165): see COMPOSE_UP.
 INNSEGL_COMPOSE_UP := $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(INNSEGL_FILES)
 
-# The repository the demo agent commits into, as doc 02 §5 spells a repo: an
-# identifier, resolved beneath the deployment's workspace root.
+# Default repository identifier for verifying commits in the legacy workspace.
 DEMO_REPO ?= github.com/innsegl-demo/scratch
 
 # ---------------------------------------------------------------------------
@@ -1043,26 +1042,6 @@ innsegl-canary: innsegl-trust-volumes
 	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_COMPOSE) --profile canary run --rm innsegl-canary
 
-## innsegl-demo: register an identity, sign a commit under it, retire it
-##   (dev stack only: it serves the identity lifecycle on the agent listener)
-# The demo agent registers over the MCP wire, which no deployment serves any
-# more (ADR-0083). It recreates the dev core with -lifecycle-on-agent-listener
-# for the run, then brings the services up again as `make start` would, which
-# recreates the core without it, pass or fail. A live stack refuses.
-innsegl-demo: innsegl-trust-volumes
-	@[ "$$(scripts/stack-mode.sh mode)" = dev ] || { echo 'innsegl-demo: dev stack only (ADR-0083): it serves the identity lifecycle with no credential'; exit 2; }
-	@INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER=true \
-	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
-	  $(INNSEGL_COMPOSE) --profile demo run --rm demo-agent; status=$$?; \
-	 echo 'innsegl-demo: recreating the core without -lifecycle-on-agent-listener'; \
-	 $(DEMO_RECREATE_CORE) || status=1; \
-	 exit $$status
-
-# A recipe line that names $(MAKE) runs even under `make -n`, which would run
-# the demo above for real. Under a dry run the line names no $(MAKE), so it is
-# printed, not run (OPS-215).
-DEMO_RECREATE_CORE = $(if $(DRY_RUN),echo 'make innsegl-here-services',$(MAKE) --no-print-directory innsegl-here-services)
-
 ## innsegl-retire: end a run an operator knows is over (RUN=<run_id>)
 #
 # ADR-0077: `innsegl retire` runs inside the core's container, under the
@@ -1112,7 +1091,7 @@ innsegl-init: innsegl-trust-volumes
 
 ## innsegl-verify-commit: verify a commit with NO route to the ledger
 #
-# COMMIT=<sha> is required; `make innsegl-demo` prints the one it just signed.
+# COMMIT=<sha> identifies the commit to verify.
 #
 # This is VER-001's independence property, run the way doc 05 §1's smoke
 # describes it: a container joined ONLY to the Sigstore stack's published
@@ -1145,7 +1124,7 @@ innsegl-verify-commit:
 innsegl-down:
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
-	  $(INNSEGL_COMPOSE) --profile demo --profile canary --profile separate down
+	  $(INNSEGL_COMPOSE) --profile canary --profile separate down
 
 ## innsegl-purge: tear the innsegl stack down AND delete its data volumes
 # Everything innsegl-down's comment says will happen, on purpose.
@@ -1153,7 +1132,7 @@ innsegl-purge:
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose $(INNSEGL_FILES) \
-	  --profile demo --profile canary --profile separate down -v
+	  --profile canary --profile separate down -v
 
 # ---------------------------------------------------------------------------
 # The ledger backup (issue #160, RM-099).

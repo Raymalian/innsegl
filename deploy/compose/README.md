@@ -208,7 +208,7 @@ test catalogue, which does four things in order:
 ```sh
 export INNSEGL_SPIRE_JWT_ISSUER=http://spire-oidc:8080
 INNSEGL_SPIRE_PARENT_ID=unset docker compose -f deploy/compose/innsegl.yml \
-  --profile demo --profile canary down -v
+  --profile canary down -v
 docker compose -f deploy/compose/sigstore.yml down -v
 docker compose -f deploy/compose/spire.yml --profile verify down -v
 ```
@@ -330,7 +330,7 @@ summary:
 |---|---|
 | [`spire/README.md`](spire/README.md) | `spire-server`, `spire-agent`, `spire-oidc` — the trust domain, workload attestation, and the JWT-SVID → OIDC bridge |
 | [`sigstore/README.md`](sigstore/README.md) | `fulcio`, `rekor` and Rekor's backing Trillian log and database — the CA and the transparency log |
-| [`innsegl/README.md`](innsegl/README.md) | `postgres`, the object store (`innsegl-s3`, one process), `innsegl-core`, `innsegl-reconciler`, `innsegl-sealer`, `innsegl-api` (which serves the dashboard), `demo-agent` — **the components this project is**, and the two database roles they run under: append-only for the writers, read-only for the query API |
+| [`innsegl/README.md`](innsegl/README.md) | `postgres`, the object store (`innsegl-s3`, one process), `innsegl-core`, `innsegl-reconciler`, `innsegl-sealer`, `innsegl-api` (which serves the dashboard) — **the components this project is**, and the two database roles they run under: append-only for the writers, read-only for the query API |
 
 The first two are Innsegl's dependencies. The third is Innsegl.
 
@@ -464,34 +464,13 @@ issuing an identity costs a deployment.**
 
 ## See it work
 
-```sh
-make innsegl-demo
-```
+Run `make smoke` on a clean Docker host to see the full gateway path from
+registration through signed Git commit and retirement. The verifier checks
+the Fulcio chain, Rekor inclusion, and trailer identity with the ledger
+network detached. See [the smoke test](#make-smoke--the-first-run-contract).
 
-An MCP client — `curl` and a JSON-RPC envelope, sharing nothing with the server
-but the protocol — calls the four IP §4 tools by their published names. It
-registers an identity, gets a JWT-SVID, stages a commit in the deployment's
-workspace, has it signed by the Fulcio you booted and logged in the Rekor you
-booted, retires the run, and then proves the retired run cannot spend a
-credential. It prints the commit SHA.
-
-The demo drives the MCP wire surface, which is deprecated (ADR-0077): the
-tools still work and are removed, with the demo profile, at the next major
-release. A real agent is not an MCP client. Its run is registered, recorded
-and retired by the gateway from its own model traffic, and its commits are
-signed through the commit hook (`innsegl connect` and `innsegl link`; see
-[`../../README.md`](../../README.md)).
-
-Then verify that commit **with no route to the ledger**:
-
-```sh
-make innsegl-verify-commit COMMIT=<the sha it printed>
-```
-
-That container joins one network — the Sigstore stack's published one — holds a
-read-only copy of the working tree and no database credential of any kind, and
-is on none of the three ledger networks. All three checks pass: certificate
-chain, transparency-log inclusion, and trailer-to-certificate identity.
+To sign from a connected agent, follow the [client setup](../../README.md)
+and use a linked Git repository.
 
 Two more things worth running once, because both are measurements rather than
 claims:
@@ -626,7 +605,7 @@ Four things worth knowing before you choose:
 | compose refuses, naming `INNSEGL_SPIRE_JWT_ISSUER` | the export was skipped. This refusal is deliberate; see above |
 | `innsegl serve` refuses, naming `-identity-mode / -identity-secret / -identity-secret-file` | the deployment secret is unset, under 16 bytes, or supplied twice. In the shipped stack `innsegl-identity-init` writes it, so check that one-shot's logs first. See "What an agent's identity says about it" |
 | `register: FAIL: no attested agent yet` | the SPIRE agent has not finished attesting. Re-run `register.sh`; it is idempotent |
-| ports 28443, 5555, 23000, 28080, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_MCP_PORT`, `INNSEGL_CORE_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
+| ports 28443, 5555, 23000, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_CORE_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
 | `all predefined address pools have been fully subnetted` | Docker is out of network address space, at roughly the twenty-ninth network. The three stacks hold twelve between them. `docker network prune` |
 | compose refuses, naming `INNSEGL_SPIRE_PARENT_ID` | `register.sh` has not run since this stack booted. It writes `deploy/compose/.env`; re-run it |
 | `innsegl-core` restarts, logging that the Workload API gave it no SVID | its registration entry is missing or names an older build of `innsegl:local`. Re-run `register.sh` — it detects a stale entry and replaces it |
