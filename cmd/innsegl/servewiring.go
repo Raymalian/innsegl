@@ -685,8 +685,8 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 		if err != nil {
 			return fail("build the legacy MCP server: %w", err)
 		}
-		if err := tools.requireDecided("the legacy MCP transport", server.BoundTools()); err != nil {
-			return fail("%w", err)
+		if derr := tools.requireDecided("the legacy MCP transport", server.BoundTools()); derr != nil {
+			return fail("%w", derr)
 		}
 		toolsForHealth = server
 	}
