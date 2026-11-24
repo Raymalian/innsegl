@@ -173,28 +173,20 @@ test catalogue, which does four things in order:
    its own Postgres and its own `innsegl serve` with plain `docker run`; that
    is the gap named under "What the reference stack still does not contain",
    and closing it is a change to a compatibility surface rather than a tidy-up.
-2. **Runs the demo agent.** An MCP client, over the real HTTP transport of
-   the deprecated MCP wire surface (ADR-0077), calling the five tools by their
-   published names: `register_agent`,
-   `get_credential`, `sign_commit`, `retire_agent`, and a refusal check that
-   retirement really is immediate. The commit it produces is signed by the
-   Fulcio you just booted and logged in the Rekor you just booted.
-3. **Reads the ledger back.** `commit_intent` and `commit_recorded`, in that
-   order, linked, with the intent naming no commit — because the intent is
-   written *before* the commit exists. That ordering is what lets a reconciler
-   later tell a crash from a lie.
-4. **Verifies with the ledger detached.** `innsegl verify` runs inside a
-   container joined only to the Sigstore stack's published network. Before it
-   verifies anything, it proves from that same container that the database is
-   unreachable — by address and by name — and it is handed a database
-   connection string in its environment anyway. Then all three checks pass:
-   certificate chain, transparency-log inclusion, and trailer-to-certificate
-   identity.
-
-Step 4 is the reason this exists. Attribution that could only be checked by us,
-against our database, would be a claim rather than a proof. Five minutes in,
-you have seen a third party's verification succeed with no access to anything
-of ours except a git repository and two public endpoints.
+2. **Runs an agent session through the gateway.** A scripted model response
+   supplies the commit command. The core registers the run, and Git uses the
+   Innsegl hook and signer to create a commit under that run's identity. Fulcio
+   issues the signing certificate, and Rekor logs the signature. The session
+   sends the tool result and signals that it has ended.
+3. **Verifies with the ledger detached.** `innsegl verify` runs in a container
+   joined only to the Sigstore stack's published network. The container first
+   proves that the database is unreachable by address and by name. The
+   verifier then checks the certificate chain, Rekor inclusion and the match
+   between the commit trailers and the certificate identity.
+4. **Reads the ledger back.** The ledger records registration, signing,
+   the tool result, and retirement for the same run. The signed commit links
+   back to the earlier `commit_intent`, which was written before the commit
+   existed.
 
 > **`make smoke` owns the shipped compose projects for the length of a run.**
 > To boot from nothing it removes `innsegl-spire` and `innsegl-sigstore` and
@@ -545,10 +537,10 @@ docker compose -f deploy/compose/innsegl.yml exec innsegl-api \
 **`make smoke` still prints the over-privileged warning.** OPS-004 does not run
 `innsegl.yml`: it starts its own Postgres and its own `innsegl serve` with
 plain `docker run`, as the database owner, because it predates these services.
-The reference deployment is fixed; the smoke's ad-hoc MCP is not. The fix is
+The reference deployment is fixed; the smoke's ad-hoc core still runs as the database owner. The fix is
 three lines in `test/smoke/smokestack_test.go` — run
 `deploy/compose/innsegl/db-init.sh` against the Postgres it already starts,
-hand the MCP the `innsegl_appender` DSN, and set
+hand the core the `innsegl_appender` DSN, and set
 `INNSEGL_REQUIRE_APPEND_ONLY_ROLE` — and it belongs to whoever owns that file,
 because `make smoke` is a compatibility surface and changing what it runs is a
 release decision.

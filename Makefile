@@ -389,10 +389,9 @@ sigstore-down:
 # this target, or changing what it runs, is a release decision.
 #
 # It runs OPS-004, which boots the reference stack from a copy of the
-# repository's tracked-and-not-ignored files, runs the demo agent against the
-# MCP server over the real transport, and then verifies the resulting commit
-# from a container with the ledger network detached — VER-001's independence
-# property, demonstrated on first contact with the project.
+# repository's tracked-and-not-ignored files, drives a session through the
+# gateway, and verifies the signed commit from a container with the ledger
+# network detached. This proves VER-001's independence property.
 #
 # IT OWNS THE SHIPPED COMPOSE PROJECTS FOR THE LENGTH OF A RUN. To boot from
 # nothing it first takes `innsegl-spire` and `innsegl-sigstore` down WITH THEIR
@@ -405,7 +404,7 @@ sigstore-down:
 # inspection; `make smoke-down` then removes it.
 # ---------------------------------------------------------------------------
 
-## smoke: the fresh-clone contract — boot, run the demo agent, verify detached
+## smoke: the fresh-clone contract — boot, run a gateway session, verify detached
 #
 # THE GUARD RUNS FIRST, AND IT IS INSIDE THE RECIPE RATHER THAN A PREREQUISITE —
 # RM-170 (#275). `innsegl-stack-clean` is itself the `down -v` that #168 is
@@ -416,7 +415,7 @@ sigstore-down:
 smoke:
 	@scripts/test-suite.sh guard test/smoke
 	@$(MAKE) --no-print-directory innsegl-stack-clean
-	go test ./test/smoke -run TestOPS004 -count=1 -v -timeout 40m
+	go test -tags destructive ./test/smoke -run TestOPS004 -count=1 -v -timeout 40m
 
 # `make smoke` owns the shipped compose projects for the length of a run, and
 # since RM-076 (#109) there are THREE of them rather than two.
@@ -444,7 +443,7 @@ innsegl-stack-clean:
 
 ## smoke-down: remove what a kept `make smoke` stack left behind
 smoke-down: innsegl-stack-clean
-	-docker rm --force --volumes innsegl-smoke-mcp innsegl-smoke-ledger-relay innsegl-smoke-postgres
+	-docker rm --force --volumes innsegl-smoke-core innsegl-smoke-ledger-relay innsegl-smoke-postgres
 	-docker network rm innsegl-smoke-ledger
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose -f deploy/compose/sigstore.yml down -v
