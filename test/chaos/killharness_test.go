@@ -889,6 +889,13 @@ func (e k9Evidence) witnessed() int {
 // not come up (fail). See errK9DependencyAbsent.
 func requireK9Campaign(t *testing.T) *k9Campaign {
 	t.Helper()
+	c := newK9Campaign(t)
+	c.startDaemon(t)
+	return c
+}
+
+func newK9Campaign(t *testing.T) *k9Campaign {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
@@ -953,11 +960,9 @@ func requireK9Campaign(t *testing.T) *k9Campaign {
 
 	port, err := k9FreePort(ctx)
 	if err != nil {
-		t.Fatalf("reserve the MCP's listening port: %v", err)
+		t.Fatalf("reserve the core fixture listening port: %v", err)
 	}
 	c.mcpAddr = "127.0.0.1:" + port
-
-	c.startDaemon(t)
 	return c
 }
 
@@ -1139,10 +1144,16 @@ func (b *k9Buffer) String() string {
 func (c *k9Campaign) startDaemon(t *testing.T) {
 	t.Helper()
 
+	c.startCore(t, nil, "-listen", c.mcpAddr, "-lifecycle-on-agent-listener")
+}
+
+func (c *k9Campaign) startCore(t *testing.T, env []string, extra ...string) {
+	t.Helper()
+
 	// context.Background rather than the test's: CommandContext kills the
 	// child when the context ends, and the one thing that may kill this child
 	// is the SIGKILL below, whose wait status is then read back.
-	cmd := exec.CommandContext(context.Background(), c.binary, "serve",
+	args := []string{"serve",
 		"-dsn", c.stack.dsn(),
 		"-spire-address", c.stack.socatAddr,
 		"-trust-domain", k9TrustDomain,
@@ -1151,8 +1162,6 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 		"-svid", filepath.Join(c.pemDir, "svid.pem"),
 		"-key", filepath.Join(c.pemDir, "key.pem"),
 		"-bundle", filepath.Join(c.pemDir, "bundle.pem"),
-		"-listen", c.mcpAddr,
-		"-lifecycle-on-agent-listener", // ADR-0083: this harness registers over the wire
 		"-health-listen", "127.0.0.1:0",
 		"-idempotency-lease", k9Lease.String(),
 		"-run-ttl", k9RunTTL.String(),
@@ -1169,7 +1178,9 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 		// measures is what survives a SIGKILL — not what the identity says.
 		// PRI-003 and PRI-004 measure `pseudonymous`.
 		"-identity-mode", "literal",
-	)
+	}
+	cmd := exec.CommandContext(context.Background(), c.binary, append(args, extra...)...)
+	cmd.Env = append(os.Environ(), env...)
 	stderr := &k9Buffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
