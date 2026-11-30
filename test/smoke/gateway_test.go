@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -179,16 +180,32 @@ func startSmokeModel(t *testing.T, dir string) (url, root string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	listener, err := net.Listen("tcp4", ":0")
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(t.Context(), "tcp4", ":0")
 	if err != nil {
 		return "", "", err
+	}
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		if closeErr := listener.Close(); closeErr != nil {
+			t.Logf("closing smoke model listener: %v", closeErr)
+		}
+		return "", "", fmt.Errorf("smoke model listener has address type %T", listener.Addr())
 	}
 	server := &http.Server{TLSConfig: ca.ServerTLSConfig(), ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(serveSmokeModel),
 	}
-	t.Cleanup(func() { _ = server.Close() })
-	go func() { _ = server.ServeTLS(listener, "", "") }()
-	return fmt.Sprintf("https://%s:%d", smokeUpstreamHost, listener.Addr().(*net.TCPAddr).Port), filepath.Join(dir, gateway.CACertFileName), nil
+	served := make(chan error, 1)
+	go func() { served <- server.ServeTLS(listener, "", "") }()
+	t.Cleanup(func() {
+		if closeErr := server.Close(); closeErr != nil {
+			t.Errorf("closing smoke model server: %v", closeErr)
+		}
+		if serveErr := <-served; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			t.Errorf("serving smoke model: %v", serveErr)
+		}
+	})
+	return fmt.Sprintf("https://%s:%d", smokeUpstreamHost, addr.Port), filepath.Join(dir, gateway.CACertFileName), nil
 }
 
 func serveSmokeModel(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +217,11 @@ func serveSmokeModel(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	if len(request.Messages) == 1 {
 		tool := smokeCommitTool()
-		input, _ := json.Marshal(tool.Input)
+		input, err := json.Marshal(tool.Input)
+		if err != nil {
+			http.Error(w, "cannot encode smoke model input", http.StatusInternalServerError)
+			return
+		}
 		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":%q,\"name\":%q,\"input\":{}}}\n\n", tool.ID, tool.Name)
 		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%q}}\n\n", string(input))
 		fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
