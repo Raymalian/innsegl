@@ -6,6 +6,8 @@ package failure
 
 import (
 	"context"
+	"encoding/json"
+
 	"errors"
 	"fmt"
 	"net"
@@ -1185,4 +1187,26 @@ func (c *campaign) signCommit(t *testing.T) {
 			c.signShot(t, f,
 				fmt.Sprintf("blind stratum %d, +%s", i+1, delay), "", delay))
 	}
+}
+
+// errorOnTheWire decodes IP §4's structured error off a tool result.
+func errorOnTheWire(t *testing.T, res *sdk.CallToolResult) (class string, retryable bool, message string) {
+	t.Helper()
+	body, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("re-encoding the error result: %v", err)
+	}
+	var wire struct {
+		Class     string `json:"error_class"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+		RunID     string `json:"run_id"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("the error result %s is not IP §4's object: %v", body, err)
+	}
+	if wire.Class == "" {
+		t.Fatalf("the error result %s carries no error_class", body)
+	}
+	return wire.Class, wire.Retryable, wire.Message
 }

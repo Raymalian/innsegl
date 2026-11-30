@@ -277,9 +277,10 @@ type gatewayCrashHTTP struct {
 	sessionID string
 }
 
-func (c *campaign) startCrashGateway(t *testing.T, spireAddr, upstream, root, sessionID string) (*daemon, gatewayCrashHTTP) {
+func (c *campaign) startCrashGateway(t *testing.T, spireAddr, upstream, root, sessionID string, extra ...string) (*daemon, gatewayCrashHTTP) {
 	t.Helper()
 	caDir := t.TempDir()
+	args := append(c.coreArgs(spireAddr), "-also", "gateway", "-writer-lease-ttl", "2s")
 	d := c.launchWithEnv(t, []string{
 		"INNSEGL_LEDGER_DSN=" + c.dsn,
 		"INNSEGL_GATEWAY_LISTEN=127.0.0.1:0",
@@ -288,7 +289,7 @@ func (c *campaign) startCrashGateway(t *testing.T, spireAddr, upstream, root, se
 		"INNSEGL_GATEWAY_CA_CERT_DIR=" + caDir,
 		"SSL_CERT_FILE=" + root,
 		gateway.EnvSessionEndGrace + "=10ms",
-	}, append(c.coreArgs(spireAddr), "-also", "gateway", "-writer-lease-ttl", "2s")...)
+	}, append(args, extra...)...)
 	var addr string
 	if !c.waitForState(t, func(context.Context) (bool, error) {
 		lines := strings.Fields(d.stdout.String())
