@@ -25,11 +25,11 @@ import (
 // case pass.
 var serveEnv = []string{
 	envLedgerDSN, envSPIREAddress, envTrustDomain, envSPIREServerID, envParentID,
-	envWorkloadAPI, envMCPSVIDFile, envMCPKeyFile, envMCPBundleFile,
-	envFulcioURL, envRekorURL, envMCPListen, envMCPHealthListen, envMCPAddrFile,
+	envWorkloadAPI, envCoreSVIDFile, envCoreKeyFile, envCoreBundleFile,
+	envFulcioURL, envRekorURL, envMCPListen, envCoreHealthListen, envMCPAddrFile,
 	envSPIRETimeout, envRunTTL, envIdempotencyLease, envRegisterRateCalls,
 	envRegisterRateWindow, envClockSkewBound, envTrustedOrigins,
-	envMCPSessionTimeout, envMCPShutdownTimeout, envHealthTimeout,
+	envMCPSessionTimeout, envCoreShutdownTimeout, envHealthTimeout,
 	envRequireAppendOnlyRole, envMigrate,
 	envIdentityMode, envIdentitySecret, envIdentitySecretFile,
 	envObserveBodyDir,
@@ -597,7 +597,7 @@ func TestTheShippedSurfaceIsAllEightToolsOfIP4(t *testing.T) {
 // file's contents into an environment variable, so the server has to be able
 // to read one.
 //
-// `INNSEGL_MCP_SVID_FILE`, `INNSEGL_MCP_KEY_FILE` and `INNSEGL_MCP_BUNDLE_FILE`
+// `INNSEGL_CORE_SVID_FILE`, `INNSEGL_CORE_KEY_FILE` and `INNSEGL_CORE_BUNDLE_FILE`
 // are the same convention already in this file; this joins them rather than
 // inventing a second spelling.
 //

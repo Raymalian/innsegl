@@ -5,7 +5,6 @@ package chaos
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -28,12 +27,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 
 	"innsegl.dev/innsegl/internal/event"
+	"innsegl.dev/innsegl/internal/gateway"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/mcp"
 	"innsegl.dev/innsegl/internal/reconciler"
@@ -52,17 +51,9 @@ import (
 // harness established — because the reconciler's convergence is asked of a
 // transparency log and a log that answers from a fake answers about nothing.
 //
-// # What is NOT killed, and why that is stated rather than hidden
-//
-// Fulcio. There is no Fulcio in this stack, so `sign_commit` is not part of the
-// soak's workload: ADR-0033 gate 7 probes Sigstore BEFORE Phase A, so with the
-// signer unreachable the tool refuses before it writes anything and the A → B
-// window cannot be reached from the outside at all. The crash windows inside
-// `sign_commit` are REC-002's subject (internal/reconciler, against a real
-// Fulcio, a real Rekor and the released gitsign) and MCP-011's; duplicating
-// them here would double this suite's container budget to re-prove somebody
-// else's case. What OPS-003 adds is the soak: many components, many kills,
-// concurrent work, and one sweep over everything afterwards.
+// The soak exercises registration, tool observation and retirement through the
+// gateway. OPS-001 exercises credential issuance under dependency faults.
+// REC-002 and the signing failure suite cover the Fulcio and Rekor windows.
 //
 // # Why there is no TestMain
 //
@@ -183,25 +174,20 @@ const (
 // The four components a kill can land on. Doc 07 OPS-003 says "across all
 // components"; these are all of them that the soak's workload depends on.
 const (
-	k9TargetMCP         = "innsegl serve"
+	k9TargetCore        = "innsegl serve"
 	k9TargetPostgres    = "postgres"
 	k9TargetSPIREServer = "spire-server"
 	k9TargetSPIREAgent  = "spire-agent"
 )
 
-var k9Targets = []string{k9TargetMCP, k9TargetPostgres, k9TargetSPIREServer, k9TargetSPIREAgent}
+var k9Targets = []string{k9TargetCore, k9TargetPostgres, k9TargetSPIREServer, k9TargetSPIREAgent}
 
 // k9AnyTool and k9AimTool are the two tool sets freshClaims is asked about.
 //
-// Only the tools that take an idempotency_key ever appear in innsegl.idempotency
-// at all; get_credential and retire_agent are intrinsically idempotent and claim
-// nothing, so a kill inside one of them leaves no trace of having interrupted
-// anything. The aimed shot narrows further, to register_agent alone: it is the
-// one keyed tool whose claimed section contains a SPIRE round trip, so its
-// window is tens of milliseconds where record_event's is a few, and a shot aimed
-// at the wide window lands far more often than one aimed at the narrow one.
+// Registration and tool observation leave idempotency claims. The aimed shot
+// uses registration because its claim spans a round trip to SPIRE.
 var (
-	k9AnyTool = []string{string(mcp.ToolRegisterAgent), string(mcp.ToolRecordEvent)}
+	k9AnyTool = []string{string(mcp.ToolRegisterAgent), string(mcp.ToolObserveToolCall)}
 	k9AimTool = []string{string(mcp.ToolRegisterAgent)}
 )
 
@@ -819,11 +805,9 @@ type k9Campaign struct {
 	workDir string
 	repos   string
 
-	// mcpAddr is fixed for the life of the campaign. `-listen 127.0.0.1:0`
-	// would hand out a new port on every restart, and the workers would then
-	// have to be told the new one after every kill — turning a reconnect into
-	// a rendezvous.
-	mcpAddr string
+	listenAddr string
+	gateway    k9Gateway
+	mappings   *gateway.PostgresMappingStore
 
 	seed    uint64
 	rng     *k9RNG
@@ -847,20 +831,9 @@ type k9Campaign struct {
 	orphaned       int
 	invariants     int
 	firstInvariant string
-	// runs is every run id the workload registered, and whether the workload
-	// meant to retire it.
-	runs map[string]bool
-	// outstanding is every keyed call the workload has dispatched and not yet
-	// had an answer to, by idempotency key. It is how settle knows what the
-	// soak's deadline cut off; see settle for why finishing them is part of
-	// what IP §6.6 asks and not a way of hiding anything.
-	outstanding map[string]k9Call
-}
-
-// k9Call is one tool call, as the workload issued it.
-type k9Call struct {
-	tool mcp.ToolName
-	args map[string]any
+	// sessions tracks progress through the gateway so settlement replays only
+	// the unfinished stage. Replaying a relay after session end would cancel it.
+	sessions map[string]k9Session
 }
 
 type k9Evidence struct {
@@ -888,6 +861,20 @@ func (e k9Evidence) witnessed() int {
 // of the two things happened: a dependency is absent (skip) or the stack did
 // not come up (fail). See errK9DependencyAbsent.
 func requireK9Campaign(t *testing.T) *k9Campaign {
+	t.Helper()
+	c := newK9Campaign(t)
+	mappings, err := gateway.OpenPostgresMappingStore(t.Context(), c.stack.dsn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mappings.Close)
+	c.mappings = mappings
+	c.gateway = newK9Gateway(t, c)
+	c.startDaemon(t)
+	return c
+}
+
+func newK9Campaign(t *testing.T) *k9Campaign {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
@@ -928,13 +915,12 @@ func requireK9Campaign(t *testing.T) *k9Campaign {
 	t.Cleanup(stack.stop)
 
 	c := &k9Campaign{
-		stack:       stack,
-		workDir:     t.TempDir(),
-		byTarget:    map[string]int{},
-		runs:        map[string]bool{},
-		outstanding: map[string]k9Call{},
-		kills:       k9EnvInt("INNSEGL_CHAOS_KILLS", k9KillsDefault),
-		workers:     k9EnvInt("INNSEGL_CHAOS_WORKERS", k9WorkersDefault),
+		stack:    stack,
+		workDir:  t.TempDir(),
+		byTarget: map[string]int{},
+		sessions: map[string]k9Session{},
+		kills:    k9EnvInt("INNSEGL_CHAOS_KILLS", k9KillsDefault),
+		workers:  k9EnvInt("INNSEGL_CHAOS_WORKERS", k9WorkersDefault),
 	}
 	c.seed = k9Seed(t)
 	c.rng = newK9RNG(c.seed)
@@ -953,11 +939,9 @@ func requireK9Campaign(t *testing.T) *k9Campaign {
 
 	port, err := k9FreePort(ctx)
 	if err != nil {
-		t.Fatalf("reserve the MCP's listening port: %v", err)
+		t.Fatalf("reserve the core fixture listening port: %v", err)
 	}
-	c.mcpAddr = "127.0.0.1:" + port
-
-	c.startDaemon(t)
+	c.listenAddr = "127.0.0.1:" + port
 	return c
 }
 
@@ -1139,10 +1123,16 @@ func (b *k9Buffer) String() string {
 func (c *k9Campaign) startDaemon(t *testing.T) {
 	t.Helper()
 
+	c.gateway.start(t, c)
+}
+
+func (c *k9Campaign) startCore(t *testing.T, env []string, extra ...string) {
+	t.Helper()
+
 	// context.Background rather than the test's: CommandContext kills the
 	// child when the context ends, and the one thing that may kill this child
 	// is the SIGKILL below, whose wait status is then read back.
-	cmd := exec.CommandContext(context.Background(), c.binary, "serve",
+	args := []string{"serve",
 		"-dsn", c.stack.dsn(),
 		"-spire-address", c.stack.socatAddr,
 		"-trust-domain", k9TrustDomain,
@@ -1151,8 +1141,6 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 		"-svid", filepath.Join(c.pemDir, "svid.pem"),
 		"-key", filepath.Join(c.pemDir, "key.pem"),
 		"-bundle", filepath.Join(c.pemDir, "bundle.pem"),
-		"-listen", c.mcpAddr,
-		"-lifecycle-on-agent-listener", // ADR-0083: this harness registers over the wire
 		"-health-listen", "127.0.0.1:0",
 		"-idempotency-lease", k9Lease.String(),
 		"-run-ttl", k9RunTTL.String(),
@@ -1169,7 +1157,9 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 		// measures is what survives a SIGKILL — not what the identity says.
 		// PRI-003 and PRI-004 measure `pseudonymous`.
 		"-identity-mode", "literal",
-	)
+	}
+	cmd := exec.CommandContext(context.Background(), c.binary, append(args, extra...)...)
+	cmd.Env = append(os.Environ(), env...)
 	stderr := &k9Buffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
@@ -1186,7 +1176,7 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 	deadline := time.Now().Add(90 * time.Second)
 	for {
 		dial, cancel := context.WithTimeout(context.Background(), time.Second)
-		conn, err := dialer.DialContext(dial, "tcp", c.mcpAddr)
+		conn, err := dialer.DialContext(dial, "tcp", c.listenAddr)
 		cancel()
 		if err == nil {
 			if cerr := conn.Close(); cerr != nil {
@@ -1199,7 +1189,7 @@ func (c *k9Campaign) startDaemon(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("`innsegl serve` never accepted a connection on %s; stderr:\n%s",
-				c.mcpAddr, stderr.String())
+				c.listenAddr, stderr.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -1260,21 +1250,14 @@ func (d *k9Daemon) reap() {
 // ---------------------------------------------------------------------------
 // The workload.
 //
-// Real work, driven over the shipped MCP transport against the shipped binary.
-// One "agent" per worker goroutine, each running the lifecycle IP §1 describes:
-// register, take a credential, record what it did, and — two times in three —
-// retire. The third case is IP §6.7's agent that crashed without retiring, and
-// it is what gives the reaper an orphan to find.
-// ---------------------------------------------------------------------------
-
-type k9Worker struct {
-	index   int
-	session *sdk.ClientSession
-}
-
+// The workers drive gateway sessions through the shipped core.
 func (c *k9Campaign) soak(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 	for w := range c.workers {
 		wg.Add(1)
 		go func() {
@@ -1318,143 +1301,6 @@ func (c *k9Campaign) schedule() []string {
 }
 
 // work is one agent, looping until the soak ends.
-func (c *k9Campaign) work(ctx context.Context, index int) {
-	w := &k9Worker{index: index}
-	defer w.close()
-	for step := 1; ctx.Err() == nil; step++ {
-		c.oneRun(ctx, w, step)
-	}
-}
-
-func (c *k9Campaign) oneRun(ctx context.Context, w *k9Worker, step int) {
-	base := fmt.Sprintf("ops003-%d-w%d-s%d", c.seed%1_000_000, w.index, step)
-
-	reply, ok := c.call(ctx, w, mcp.ToolRegisterAgent, map[string]any{
-		"agent_type": k9AgentType, "task_id": k9TaskID, "idempotency_key": base + "/reg",
-		"repo": v2Repo, "branch": v2Branch,
-	})
-	if !ok {
-		return
-	}
-	var reg struct {
-		SPIFFEID string `json:"spiffe_id"`
-		RunID    string `json:"run_id"`
-	}
-	if !k9Decode(reply, &reg) || reg.RunID == "" {
-		return
-	}
-
-	if _, ok = c.call(ctx, w, mcp.ToolGetCredential, map[string]any{
-		"run_id": reg.RunID, "audience": mcp.AudienceSigstore,
-	}); !ok {
-		return
-	}
-	for i := range 2 {
-		key := fmt.Sprintf("%s/rec%d", base, i)
-		if _, ok = c.call(ctx, w, mcp.ToolRecordEvent, map[string]any{
-			"run_id":          reg.RunID,
-			"event_type":      "shell.exec",
-			"payload_digest":  event.Digest([]byte(key)),
-			"idempotency_key": key,
-		}); !ok {
-			return
-		}
-	}
-
-	// One run in three is abandoned, unretired, exactly as IP §6.7 describes.
-	// The choice is derived from the step so a seed reproduces which runs were
-	// abandoned; it does not draw from the shared generator, because the
-	// killer's draws must stay reproducible independently of how many runs the
-	// workers happened to complete.
-	//
-	// The intent is recorded BEFORE the call, not after: the soak ends by
-	// cancelling this context, and a retirement the deadline cut off is a call
-	// that has to be finished before the sweep, not a run that was abandoned.
-	retire := (step+w.index)%3 != 0
-	c.mu.Lock()
-	c.runs[reg.RunID] = retire
-	c.mu.Unlock()
-	if retire {
-		c.call(ctx, w, mcp.ToolRetireAgent, map[string]any{"run_id": reg.RunID})
-	}
-}
-
-// call dispatches one tool call, retrying until it succeeds or the soak ends.
-//
-// Retrying with the SAME idempotency key is not a convenience: it is IP §6.6's
-// contract being exercised on every kill. A call the workload reissues after
-// the server died is a replay, and the server is required to return the
-// original result rather than a second identity, a second event or a second
-// commit.
-func (c *k9Campaign) call(ctx context.Context, w *k9Worker,
-	tool mcp.ToolName, args map[string]any,
-) (any, bool) {
-	key, keyed := args["idempotency_key"].(string)
-	if keyed {
-		c.mu.Lock()
-		c.outstanding[key] = k9Call{tool: tool, args: args}
-		c.mu.Unlock()
-	}
-
-	backoff := 20 * time.Millisecond
-	for ctx.Err() == nil {
-		session, err := c.session(ctx, w)
-		if err != nil {
-			if ctx.Err() == nil {
-				c.interrupted.Add(1)
-			}
-			k9Backoff(ctx, &backoff)
-			continue
-		}
-
-		c.dispatched.Add(1)
-		c.inFlight.Add(1)
-		callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		res, cerr := session.CallTool(callCtx, &sdk.CallToolParams{
-			Name: string(tool), Arguments: args,
-		})
-		cancel()
-		c.inFlight.Add(-1)
-
-		switch {
-		case cerr != nil:
-			// The ordinary outcome of a kill landing inside a call: the
-			// transport went away under it.
-			//
-			// The ctx.Err() guard is what keeps this counter honest. The soak
-			// ends by cancelling this context, which interrupts one call per
-			// worker; counting those would satisfy the "something was
-			// interrupted" gate with the campaign's own shutdown and the gate
-			// would then be unfalsifiable. Measured: with the kill step removed
-			// entirely, three calls were still reported interrupted — one per
-			// worker, all of them the cancellation.
-			if ctx.Err() == nil {
-				c.interrupted.Add(1)
-			}
-			w.close()
-			k9Backoff(ctx, &backoff)
-		case res.IsError:
-			// A dependency outage the server classified, which is the other
-			// ordinary outcome: IDENTITY_UNAVAILABLE while SPIRE is down,
-			// LEDGER_UNAVAILABLE while Postgres is. Both are retryable and both
-			// are evidence the kill was noticed.
-			c.noteToolError(tool, res)
-			if ctx.Err() == nil {
-				c.interrupted.Add(1)
-			}
-			k9Backoff(ctx, &backoff)
-		default:
-			if keyed {
-				c.mu.Lock()
-				delete(c.outstanding, key)
-				c.mu.Unlock()
-			}
-			return res.StructuredContent, true
-		}
-	}
-	return nil, false
-}
-
 func k9Backoff(ctx context.Context, d *time.Duration) {
 	select {
 	case <-ctx.Done():
@@ -1463,64 +1309,6 @@ func k9Backoff(ctx context.Context, d *time.Duration) {
 	if *d < 500*time.Millisecond {
 		*d *= 2
 	}
-}
-
-// noteToolError records the classified refusals. INVARIANT_VIOLATION is the one
-// that is never acceptable: IP §6.2 makes it alert-level, meaning either this
-// code has a defect or something is using a credential it should not have.
-func (c *k9Campaign) noteToolError(tool mcp.ToolName, res *sdk.CallToolResult) {
-	body, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		return
-	}
-	var wire struct {
-		Class   string `json:"error_class"`
-		Message string `json:"message"`
-	}
-	if json.Unmarshal(body, &wire) != nil {
-		return
-	}
-	if wire.Class != string(mcp.ClassInvariantViolation) {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.invariants++
-	if c.firstInvariant == "" {
-		c.firstInvariant = fmt.Sprintf("%s: %s", tool, wire.Message)
-	}
-}
-
-func (c *k9Campaign) session(ctx context.Context, w *k9Worker) (*sdk.ClientSession, error) {
-	if w.session != nil {
-		return w.session, nil
-	}
-	dial, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	client := sdk.NewClient(&sdk.Implementation{Name: "innsegl-ops-003", Version: "v0"}, nil)
-	session, err := client.Connect(dial,
-		&sdk.StreamableClientTransport{Endpoint: "http://" + c.mcpAddr}, nil)
-	if err != nil {
-		return nil, err
-	}
-	w.session = session
-	return session, nil
-}
-
-func (w *k9Worker) close() {
-	if w.session == nil {
-		return
-	}
-	_ = w.session.Close()
-	w.session = nil
-}
-
-func k9Decode(v any, out any) bool {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return false
-	}
-	return json.Unmarshal(body, out) == nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1568,7 +1356,7 @@ func (c *k9Campaign) strike(t *testing.T, n int, target string) {
 			"was never fired (seed %d). The workload has stalled — the last restore "+
 			"left a component the workers cannot reach — and killing an idle system "+
 			"would measure nothing, so the campaign stops here instead of certifying "+
-			"a soak over a system that was not working.", k9BusyBudget, n, c.kills, c.seed)
+			"a soak over a system that was not working. Core output:\n%s", k9BusyBudget, n, c.kills, c.seed, c.daemon.stderr.String())
 	}
 	c.mu.Lock()
 	c.authorised++
@@ -1598,6 +1386,12 @@ func (c *k9Campaign) awaitBusy(t *testing.T, budget time.Duration) (k9Busy, bool
 	t.Helper()
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		failure := c.firstInvariant
+		c.mu.Unlock()
+		if failure != "" {
+			t.Fatalf("gateway workload failed: %s", failure)
+		}
 		// Both values are kept from the pass that satisfied the condition. The
 		// pair IS the authorisation for the shot; re-reading either afterwards
 		// asks a different question at a different instant.
@@ -1789,13 +1583,13 @@ func (c *k9Campaign) aimAtAClaimedCall(t *testing.T) {
 		}
 		shots++
 		t.Logf("aimed shot %d/%d: SIGKILL on %s while a register_agent holds a claim "+
-			"taken inside the last %s", shots, k9AimAttempts, k9TargetMCP, k9AimFreshness)
-		c.killTarget(t, k9TargetMCP)
+			"taken inside the last %s", shots, k9AimAttempts, k9TargetCore, k9AimFreshness)
+		c.killTarget(t, k9TargetCore)
 		c.mu.Lock()
 		c.killCount++
-		c.byTarget[k9TargetMCP]++
+		c.byTarget[k9TargetCore]++
 		c.mu.Unlock()
-		c.restoreTarget(t, k9TargetMCP)
+		c.restoreTarget(t, k9TargetCore)
 	}
 	t.Errorf("%d aimed SIGKILLs on `innsegl serve`, every one fired while a "+
 		"register_agent held a claim taken inside the last %s, and not one left a "+
@@ -1873,7 +1667,7 @@ func (c *k9Campaign) claims(t *testing.T) k9Claims {
 // same package it failed about one whole-package run in two.
 func (c *k9Campaign) killTarget(t *testing.T, target string) {
 	t.Helper()
-	if target == k9TargetMCP {
+	if target == k9TargetCore {
 		c.mu.Lock()
 		d := c.daemon
 		c.mu.Unlock()
@@ -1905,7 +1699,7 @@ func (c *k9Campaign) restoreTarget(t *testing.T, target string) {
 	defer cancel()
 
 	switch target {
-	case k9TargetMCP:
+	case k9TargetCore:
 		c.startDaemon(t)
 	case k9TargetPostgres:
 		c.startContainer(t, c.stack.pgContainer)
@@ -2036,81 +1830,6 @@ func (c *k9Campaign) restoreEverything(t *testing.T) {
 		c.startDaemon(t)
 	}
 	c.settle(t)
-}
-
-// settle finishes the retirements the soak's deadline cut off.
-//
-// IP §6.6's claim is about the state reached "after restart + reconciliation",
-// not about the instant the power came back, and a worker whose retire_agent
-// was interrupted by the end of the soak is a call that a real agent would have
-// retried. Replaying it here is that retry, through the shipped tool, and every
-// replay is required to SUCCEED: retirement is idempotent (IP §4), so a run
-// that was already retired must answer the same way as one that was not, and a
-// refusal here would itself be the finding.
-//
-// It settles only the runs the workload decided to retire. The ones it decided
-// to abandon stay abandoned — they are IP §6.7's crashed agent and the reaper's
-// reason to exist.
-func (c *k9Campaign) settle(t *testing.T) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	w := &k9Worker{index: -1}
-	defer w.close()
-
-	// The keyed calls first, in key order so a seed replays them identically.
-	//
-	// An interrupted register_agent is the one that matters, and it is ADR-0018's
-	// window: `run_registered` is appended BEFORE the SPIRE entry is created,
-	// so a SIGKILL between the two leaves a chain that claims an identity SPIRE
-	// does not hold. Nothing in the deployment closes that window on its own —
-	// the reaper reaps ENTRIES, and there is no entry to reap — so the only
-	// thing that closes it is the caller replaying its key, which is exactly
-	// what IP §6.6 promises: "replaying any request after a crash returns the
-	// original result". This is that replay, and every one is required to
-	// SUCCEED. MEASURED before it existed: three runs were left registered on
-	// the chain with no entry and no retirement, one per worker, all of them
-	// calls the soak's own deadline had cut off.
-	c.mu.Lock()
-	keys := make([]string, 0, len(c.outstanding))
-	for key := range c.outstanding {
-		keys = append(keys, key)
-	}
-	c.mu.Unlock()
-	slices.Sort(keys)
-
-	for _, key := range keys {
-		c.mu.Lock()
-		call := c.outstanding[key]
-		c.mu.Unlock()
-		if _, ok := c.call(ctx, w, call.tool, call.args); !ok {
-			t.Fatalf("%s under idempotency_key %q never succeeded after the soak "+
-				"(seed %d); IP §6.6 requires a replay after a crash to return the "+
-				"original result, and this one never returned at all",
-				call.tool, key, c.seed)
-		}
-	}
-
-	// Then the retirements the workload meant to make.
-	c.mu.Lock()
-	pending := make([]string, 0, len(c.runs))
-	for runID, retire := range c.runs {
-		if retire {
-			pending = append(pending, runID)
-		}
-	}
-	c.mu.Unlock()
-	slices.Sort(pending)
-
-	for _, runID := range pending {
-		if _, ok := c.call(ctx, w, mcp.ToolRetireAgent, map[string]any{"run_id": runID}); !ok {
-			t.Fatalf("retire_agent(%s) never succeeded after the soak (seed %d); IP §4 "+
-				"makes retirement idempotent, so a replay of one is required to answer "+
-				"the same way as the first call", runID, c.seed)
-		}
-	}
-	t.Logf("seed %d: settled %d interrupted call(s) and %d retirement(s) the soak had begun",
-		c.seed, len(keys), len(pending))
 }
 
 func (c *k9Campaign) evidence(t *testing.T) k9Evidence {

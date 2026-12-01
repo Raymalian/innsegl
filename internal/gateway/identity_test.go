@@ -16,6 +16,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -929,5 +931,23 @@ func TestIdentityGuardAnswersAnUnreachableStoreWithARetry(t *testing.T) {
 	_, refusal := f.guard.Check(identityRequest(t, id, "hello", "hi"))
 	if refusal == nil || refusal.Status != http.StatusServiceUnavailable {
 		t.Fatalf("refusal = %+v, want 503", refusal)
+	}
+}
+
+// OPS-003 can interrupt a PostgreSQL read before it receives a complete
+// protocol message. The client must be able to replay the same request.
+func TestOPS003IdentityGuardRetriesInterruptedPostgresRead(t *testing.T) {
+	f := newIdentityFixture(t)
+	f.runStates.err = fmt.Errorf("reading prior identity: %w", io.ErrUnexpectedEOF)
+	id := Identification{SessionID: "s1", AgentID: mainAgentID}
+	if err := f.mappings.Insert(t.Context(), RunMapping{RunID: "run-x", SessionID: id.SessionID, AgentID: id.AgentID}); err != nil {
+		t.Fatal(err)
+	}
+	_, refusal := f.guard.Check(identityRequest(t, id, "hello", "hi"))
+	if refusal == nil || refusal.Status != http.StatusServiceUnavailable || refusal.RetryAfter <= 0 {
+		t.Fatalf("refusal = %+v, want 503 with Retry-After", refusal)
+	}
+	if len(f.registrar.calls) != 0 {
+		t.Fatal("a second identity was attempted after the interrupted read")
 	}
 }
