@@ -317,7 +317,7 @@ export type StepPlanItem =
 const VISIBLE_BEFORE_GROUP = 3;
 const MIN_GROUP = 2;
 
-export function planStepRows(record: RunRecord, steps: readonly RecordStep[], allOpen = false): StepPlanItem[] {
+export function planStepRows(record: RunRecord, steps: readonly RecordStep[], allOpen = false, linkedStep?: number): StepPlanItem[] {
   const items: StepPlanItem[] = [];
   let buffer: RecordStep[] = [];
 
@@ -332,7 +332,7 @@ export function planStepRows(record: RunRecord, steps: readonly RecordStep[], al
   };
 
   for (const step of steps) {
-    const auto = stepOpensByDefault(record, step);
+    const auto = step.n === linkedStep || stepOpensByDefault(record, step);
     if (!allOpen && step.kind === "tool" && !auto) {
       buffer.push(step);
       continue;
@@ -356,9 +356,10 @@ export function groupRange(steps: readonly RecordStep[]): { readonly a: number; 
   return { a: a.n, b: b.n, atA: a.at, atB: b.at };
 }
 
-export type SessionStepFilter = "all" | "spawned" | "commits" | "failed";
+export const sessionStepFilters = ["all", "files", "spawned", "commits", "failed"] as const;
+export type SessionStepFilter = (typeof sessionStepFilters)[number];
 
-export function filterSteps(steps: readonly RecordStep[], filter: SessionStepFilter): RecordStep[] {
+export function filterSteps(steps: readonly RecordStep[], filter: Exclude<SessionStepFilter, "files">): RecordStep[] {
   switch (filter) {
     case "spawned":
       return steps.filter((s) => s.kind === "spawn");
