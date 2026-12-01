@@ -35,13 +35,8 @@ import (
 // running `innsegl api` process also holds a second pool of — never the
 // ledger's appending role, and never the read-only one either.
 
-// enrolCodeDefaultTTL and enrolCodeMaxTTL bound the code's life. Fifteen
-// minutes by default — the same number admincred.go's own
-// mcp.AdminCredentialMaxTTL fixes for the admin credential itself, for the
-// matching reason: ADR-0062 calls this code "single-use and short-lived",
-// and an operator who has not finished the ceremony in that window mints a
-// fresh one rather than this command's default holding a longer-lived
-// standing secret.
+// enrolCodeDefaultTTL and enrolCodeMaxTTL bound the lifetime of ADR-0062's
+// single-use passkey enrollment code.
 const (
 	enrolCodeDefaultTTL = 15 * time.Minute
 	enrolCodeMaxTTL     = time.Hour

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -516,4 +517,10 @@ func sseData(t *testing.T, raw []byte) []byte {
 		return raw
 	}
 	return raw
+}
+
+func TestENG013LegacyTransportCannotInstallRetiredAdminCredentials(t *testing.T) {
+	if _, exists := reflect.TypeFor[Config]().FieldByName("AdminCredential"); exists {
+		t.Fatal("legacy transport can still be configured with the retired admin verifier")
+	}
 }

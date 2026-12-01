@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -28,11 +27,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/ledger"
-	"innsegl.dev/innsegl/internal/mcp"
 	"innsegl.dev/innsegl/internal/reconciler"
+	"innsegl.dev/innsegl/internal/rundir"
 	"innsegl.dev/innsegl/internal/segment"
 )
 
@@ -735,11 +733,15 @@ type prtWorld struct {
 	// The gates. Every address the system under test holds is one of these.
 	gates map[string]*prtGate
 
-	gitsignPath string
-	binary      string
-	pemDir      string
-	dsn         string
-	bucket      string
+	observer    *rundir.Directory
+	signProgram string
+
+	gitsignPath      string
+	binary           string
+	probeEngineSPIRE func(context.Context) bool
+	pemDir           string
+	dsn              string
+	bucket           string
 
 	// The test process's own readers. The server opens its own.
 	store *ledger.Store
@@ -1423,12 +1425,10 @@ func requirePartitionWorld(t *testing.T) *prtWorld {
 // ---------------------------------------------------------------------------
 
 type prtDaemon struct {
-	cmd     *exec.Cmd
-	addr    string
-	health  string
-	stderr  *prtBuffer
-	session *sdk.ClientSession
-	dead    bool
+	cmd    *exec.Cmd
+	health string
+	stderr *prtBuffer
+	dead   bool
 }
 
 type prtBuffer struct {
@@ -1502,17 +1502,12 @@ func prtParseMint(out string) (svidPEM, keyPEM, rootsPEM string, err error) {
 // dials — and the loopback listeners the server publishes for itself.
 func (w *prtWorld) startDaemon(t *testing.T) *prtDaemon {
 	t.Helper()
-	addrFile := filepath.Join(w.workDir, "mcp.addr")
-	repos := filepath.Join(w.workDir, "workspace")
-	if err := os.MkdirAll(repos, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", repos, err)
-	}
-
 	parent, err := w.attestedNode(context.Background())
 	if err != nil {
 		t.Fatalf("the attested node every run entry parents to: %v", err)
 	}
 	w.pemDir = w.writeAdminPEMs(t)
+	w.configureEngine(t, parent)
 
 	cmd := exec.CommandContext(context.Background(), w.binary, "serve",
 		"-dsn", w.dsn,
@@ -1526,15 +1521,11 @@ func (w *prtWorld) startDaemon(t *testing.T) *prtDaemon {
 		"-fulcio-url", w.gate(prtFulcio).url(),
 		"-rekor-url", w.gate(prtRekor).url(),
 		"-oidc-issuer", prtIssuer,
-		"-workspace", repos,
 		"-gitsign", w.gitsignPath,
 		"-sign-author-name", prtAuthorName,
 		"-sign-author-email", prtAuthorEmail,
 		"-sign-author-allow-unlinked",
-		"-listen", "127.0.0.1:0",
-		"-lifecycle-on-agent-listener", // ADR-0083: this harness registers over the wire
 		"-health-listen", "127.0.0.1:0",
-		"-addr-file", addrFile,
 		"-idempotency-lease", prtIdempotencyLease.String(),
 		// AB-07's control is MCP-013's subject. An unmetered tool is what this
 		// matrix measures error classes against; a limiter would add a class
@@ -1554,37 +1545,8 @@ func (w *prtWorld) startDaemon(t *testing.T) *prtDaemon {
 	w.daemon = d
 	t.Cleanup(d.reap)
 
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		raw, rerr := os.ReadFile(addrFile)
-		if rerr == nil && len(raw) > 0 {
-			d.addr = strings.TrimSpace(string(raw))
-			break
-		}
-		if cmd.ProcessState != nil {
-			t.Fatalf("`innsegl serve` exited before it served:\n%s", stderr.String())
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("`innsegl serve` never published its address:\n%s", stderr.String())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 	d.health = prtHealthAddr(t, d)
 
-	if !strings.Contains(stderr.String(), "sign_commit is configured") {
-		t.Fatalf("sign_commit is not configured, so no cell of the matrix could "+
-			"exercise Fulcio or Rekor at all:\n%s", stderr.String())
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	client := sdk.NewClient(&sdk.Implementation{Name: "innsegl-ops-001", Version: "v0"}, nil)
-	session, err := client.Connect(ctx,
-		&sdk.StreamableClientTransport{Endpoint: "http://" + d.addr}, nil)
-	if err != nil {
-		t.Fatalf("connecting to `innsegl serve` at %s: %v\n%s", d.addr, err, stderr.String())
-	}
-	d.session = session
 	return d
 }
 
@@ -1608,9 +1570,6 @@ func (d *prtDaemon) reap() {
 		return
 	}
 	d.dead = true
-	if d.session != nil {
-		prtDropped(d.session.Close())
-	}
 	prtDropped(d.cmd.Process.Kill())
 	if _, werr := d.cmd.Process.Wait(); werr != nil {
 		prtDropped(werr)
@@ -1621,27 +1580,18 @@ func (d *prtDaemon) reap() {
 // Calling the tools, and reading the IP §4 error off the wire.
 // ---------------------------------------------------------------------------
 
-// prtWireError is IP §4's structured error as an agent reads it. Declared here
-// rather than imported: internal/mcp renders it through an unexported struct,
-// and a test decoding through the same type that wrote it would not be reading
-// the wire at all.
-type prtWireError struct {
-	Class     string `json:"error_class"`
-	Message   string `json:"message"`
-	Retryable bool   `json:"retryable"`
-	RunID     string `json:"run_id"`
+type prtOperationError struct {
+	Class     string
+	Message   string
+	Retryable bool
 }
 
 // prtOutcome is one operation's result: either a reply, or IP §4's error.
 type prtOutcome struct {
-	op    string
-	ok    bool
-	reply map[string]any
-	fail  prtWireError
-	// transport is a failure of the MCP transport itself rather than a
-	// classified tool error. It is never an acceptable outcome: doc 04 §2 asks
-	// for "correct error classes, never silent degradation", and a dropped
-	// connection is neither.
+	op   string
+	ok   bool
+	fail prtOperationError
+	// transport records fixture errors before an operation returns a classified result.
 	transport error
 	took      time.Duration
 }
@@ -1656,34 +1606,6 @@ func (o prtOutcome) String() string {
 		return fmt.Sprintf("%s: %s (retryable=%v) in %s: %s",
 			o.op, o.fail.Class, o.fail.Retryable, o.took, o.fail.Message)
 	}
-}
-
-func (w *prtWorld) call(ctx context.Context, op string, tool mcp.ToolName, args map[string]any) prtOutcome {
-	started := time.Now()
-	res, err := w.daemon.session.CallTool(ctx,
-		&sdk.CallToolParams{Name: string(tool), Arguments: args})
-	took := time.Since(started)
-	if err != nil {
-		return prtOutcome{op: op, transport: err, took: took}
-	}
-	body, merr := json.Marshal(res.StructuredContent)
-	if merr != nil {
-		return prtOutcome{op: op, transport: merr, took: took}
-	}
-	if res.IsError {
-		var wire prtWireError
-		if uerr := json.Unmarshal(body, &wire); uerr != nil {
-			return prtOutcome{op: op, transport: fmt.Errorf(
-				"a tool error whose body is not IP §4's object: %s: %w", body, uerr), took: took}
-		}
-		return prtOutcome{op: op, fail: wire, took: took}
-	}
-	reply := map[string]any{}
-	if uerr := json.Unmarshal(body, &reply); uerr != nil {
-		return prtOutcome{op: op, transport: fmt.Errorf(
-			"a reply that is not an object: %s: %w", body, uerr), took: took}
-	}
-	return prtOutcome{op: op, ok: true, reply: reply, took: took}
 }
 
 func (w *prtWorld) key(prefix string) string {

@@ -695,6 +695,7 @@ type daemon struct {
 	pgid    int
 	addr    string
 	stderr  *lockedBuffer
+	stdout  *lockedBuffer
 	session *sdk.ClientSession
 	dead    bool
 }
@@ -736,7 +737,12 @@ func (c *campaign) startWith(t *testing.T, extra ...string) *daemon {
 // without every other shot doing the same. See stallingProxy.
 func (c *campaign) startVia(t *testing.T, spireAddr string, extra ...string) *daemon {
 	t.Helper()
-	args := []string{
+	args := append(c.coreArgs(spireAddr), "-listen", "127.0.0.1:0", "-lifecycle-on-agent-listener")
+	return c.launch(t, append(args, extra...)...)
+}
+
+func (c *campaign) coreArgs(spireAddr string) []string {
+	return []string{
 		"-dsn", c.dsn,
 		"-spire-address", spireAddr,
 		"-trust-domain", failureTrustDomain,
@@ -745,8 +751,6 @@ func (c *campaign) startVia(t *testing.T, spireAddr string, extra ...string) *da
 		"-svid", filepath.Join(c.pemDir, "svid.pem"),
 		"-key", filepath.Join(c.pemDir, "key.pem"),
 		"-bundle", filepath.Join(c.pemDir, "bundle.pem"),
-		"-listen", "127.0.0.1:0",
-		"-lifecycle-on-agent-listener", // ADR-0083: this harness registers over the wire
 		"-health-listen", "127.0.0.1:0",
 		"-idempotency-lease", crashLease.String(),
 		// Required configuration that this campaign does not exercise: they
@@ -759,13 +763,12 @@ func (c *campaign) startVia(t *testing.T, spireAddr string, extra ...string) *da
 		// an unmetered tool is what the crash windows are measured against.
 		"-register-rate-calls", "0",
 		// Identity mode `literal` (RM-079, #116). This campaign composes and
-		// looks up SPIFFE IDs from the agent type and task it passed in —
-		// runRefFor does — and the crash windows it measures are about the
+		// looks up SPIFFE IDs from the agent type and task it passed in,
+		// and the crash windows it measures are about the
 		// ledger, the idempotency store and the SPIRE entry, not about what
 		// the identity says. PRI-003 and PRI-004 measure `pseudonymous`.
 		"-identity-mode", "literal",
 	}
-	return c.launch(t, append(args, extra...)...)
 }
 
 // launch starts one `innsegl serve` with args plus a fresh -addr-file, and
@@ -777,6 +780,11 @@ func (c *campaign) startVia(t *testing.T, spireAddr string, extra ...string) *da
 // capturing stderr, waiting for the address file, and reaping it on cleanup.
 func (c *campaign) launch(t *testing.T, args ...string) *daemon {
 	t.Helper()
+	return c.launchWithEnv(t, nil, args...)
+}
+
+func (c *campaign) launchWithEnv(t *testing.T, env []string, args ...string) *daemon {
+	t.Helper()
 	addrFile := filepath.Join(c.workDir, c.name("addr"))
 
 	// context.Background rather than the test's: CommandContext kills the
@@ -784,8 +792,9 @@ func (c *campaign) launch(t *testing.T, args ...string) *daemon {
 	// is the SIGKILL below, whose wait status the harness then reads back.
 	cmd := exec.CommandContext(context.Background(), c.binary,
 		append([]string{"serve", "-addr-file", addrFile}, args...)...)
-	stderr := &lockedBuffer{}
-	cmd.Stderr = stderr
+	stderr, stdout := &lockedBuffer{}, &lockedBuffer{}
+	cmd.Stderr, cmd.Stdout = stderr, stdout
+	cmd.Env = append(os.Environ(), env...)
 	// ITS OWN PROCESS GROUP, and this is what makes an orphan findable.
 	//
 	// #95's orphan is `gitsign`, git's child and this daemon's grandchild. It
@@ -809,7 +818,7 @@ func (c *campaign) launch(t *testing.T, args ...string) *daemon {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting `innsegl serve`: %v", err)
 	}
-	d := &daemon{cmd: cmd, stderr: stderr, pgid: cmd.Process.Pid}
+	d := &daemon{cmd: cmd, stderr: stderr, stdout: stdout, pgid: cmd.Process.Pid}
 	t.Cleanup(func() { d.reap() })
 
 	deadline := time.Now().Add(60 * time.Second)
@@ -1880,12 +1889,13 @@ func (c *campaign) requireParked(t *testing.T, why string, when killWhen, s shot
 // ---------------------------------------------------------------------------
 
 type stallingProxy struct {
-	ln      net.Listener
-	target  string
-	armed   atomic.Bool
-	held    atomic.Int64
-	closed  atomic.Bool
-	closing chan struct{}
+	ln       net.Listener
+	target   string
+	armed    atomic.Bool
+	held     atomic.Int64
+	closed   atomic.Bool
+	closing  chan struct{}
+	released chan struct{}
 }
 
 func (c *campaign) stallingProxyToSPIRE(t *testing.T) *stallingProxy {
@@ -1895,7 +1905,7 @@ func (c *campaign) stallingProxyToSPIRE(t *testing.T) *stallingProxy {
 	if err != nil {
 		t.Fatalf("listen for the stalling proxy: %v", err)
 	}
-	p := &stallingProxy{ln: ln, target: c.stack.socatAddr, closing: make(chan struct{})}
+	p := &stallingProxy{ln: ln, target: c.stack.socatAddr, closing: make(chan struct{}), released: make(chan struct{})}
 	go p.accept()
 	t.Cleanup(p.close)
 	return p
@@ -1905,6 +1915,9 @@ func (p *stallingProxy) addr() string { return p.ln.Addr().String() }
 
 // arm stops the proxy forwarding anything further from the server to SPIRE.
 func (p *stallingProxy) arm() { p.armed.Store(true) }
+
+// resume lets a parked request reach SPIRE during graceful shutdown.
+func (p *stallingProxy) resume() { close(p.released) }
 
 // withheld is how many bytes of the server's request the proxy is holding.
 // Non-zero means the server is inside a SPIRE call whose request never left
@@ -1951,9 +1964,8 @@ func (p *stallingProxy) serve(client net.Conn) {
 }
 
 // pipe copies src to dst. When honourArm is set and the proxy is armed, the
-// bytes are read and COUNTED rather than forwarded: the server has sent its
-// SPIRE request and SPIRE will never see it, so the server waits inside the
-// call and the window stays open.
+// bytes are held until the fault ends or the proxy closes. This keeps the
+// core parked inside the SPIRE call until the test sends a signal.
 func (p *stallingProxy) pipe(dst io.Writer, src io.Reader, honourArm bool) {
 	buf := make([]byte, 32*1024)
 	for {
@@ -1961,7 +1973,14 @@ func (p *stallingProxy) pipe(dst io.Writer, src io.Reader, honourArm bool) {
 		if n > 0 {
 			if honourArm && p.armed.Load() {
 				p.held.Add(int64(n))
-			} else if _, werr := dst.Write(buf[:n]); werr != nil {
+				select {
+				case <-p.closing:
+					return
+				case <-p.released:
+					p.armed.Store(false)
+				}
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
 				return
 			}
 		}

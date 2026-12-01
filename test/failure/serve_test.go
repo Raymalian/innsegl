@@ -16,54 +16,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
-	"innsegl.dev/innsegl/internal/ledger"
+	"innsegl.dev/innsegl/internal/gateway"
 	"innsegl.dev/innsegl/internal/mcp"
 	"innsegl.dev/innsegl/internal/spire"
 )
 
-// ---------------------------------------------------------------------------
-// RM-068 (#89): the shipped entry point, end to end.
-//
-// Everything below runs against `innsegl serve` as a subprocess, a real
-// containerised Postgres and a real containerised SPIRE. That is not a style
-// preference. The claim this issue exists to establish is that the WIRING
-// works — that the four tools reach the dependencies a deployment gives them —
-// and a server assembled out of doubles in a test binary would answer every
-// call happily while proving nothing about it.
-//
-// So no case here is allowed to pass on the reply alone. Every one of them
-// reads the consequence back out of a system the server does not control: the
-// event off the hash chain through internal/ledger, the registration entry out
-// of the SPIRE datastore through the admin API.
-// ---------------------------------------------------------------------------
-
-const (
-	// serveTaskID is this file's task component. It differs from the crash
-	// campaign's so that the two files' runs are distinguishable in the SPIRE
-	// datastore.
-	serveTaskID = "rm-068"
-)
-
-// runRefFor rebuilds the reference internal/spire takes for a run this file
-// registered under one task.
-func runRefFor(task, runID string) spire.RunRef {
-	return spire.RunRef{AgentType: crashAgentType, TaskID: task, RunID: runID}
-}
-
-// healthAddrPattern reads the health address out of the server's own start-up
-// log. The address is taken from what the process PUBLISHED rather than from a
-// port this file picked: a port reserved here and passed in would be a port
-// something else could take between the reserve and the bind.
 var healthAddrPattern = regexp.MustCompile(`\bhealth=([^\s]+)`)
 
 // healthAddr waits for the server to report where its health endpoints are.
@@ -111,20 +77,17 @@ func getJSON(t *testing.T, url string, into any) int {
 // and a test that read the report through the same struct that wrote it would
 // not be reading the wire at all.
 type livenessWire struct {
-	Alive        bool     `json:"alive"`
-	Version      string   `json:"version"`
-	ObservedAt   string   `json:"observed_at"`
-	BoundTools   []string `json:"bound_tools"`
-	MissingTools []string `json:"missing_tools"`
+	Alive      bool   `json:"alive"`
+	Version    string `json:"version"`
+	ObservedAt string `json:"observed_at"`
 	// Dependencies must NOT appear: liveness contacts nothing.
 	Dependencies []json.RawMessage `json:"dependencies"`
 }
 
 type readinessWire struct {
-	Ready        bool     `json:"ready"`
-	Version      string   `json:"version"`
-	ObservedAt   string   `json:"observed_at"`
-	MissingTools []string `json:"missing_tools"`
+	Ready        bool   `json:"ready"`
+	Version      string `json:"version"`
+	ObservedAt   string `json:"observed_at"`
 	Dependencies []struct {
 		Dependency string `json:"dependency"`
 		Reachable  bool   `json:"reachable"`
@@ -136,305 +99,6 @@ type readinessWire struct {
 	} `json:"dependencies"`
 }
 
-// outstandingTools are the names on IP §4's surface with no implementation
-// yet. RM-131 (#210) put three names there; each was removed by the issue that
-// binds it (#205, #206, #207), and #207 was the last — so the list is empty,
-// which is the state it was in before the surface opened.
-//
-// It is kept as an empty list rather than deleted with the assertions around
-// it. assertShippedSplit reads it to decide which side each of the eight
-// belongs on, and an empty list makes that read "every tool is bound" without
-// any of those assertions having to be rewritten the next time a name is added
-// ahead of its implementation.
-var outstandingTools []string
-
-// assertShippedSplit checks a health endpoint's bound/missing split against
-// what the binary actually ships, and says which issue owns the difference.
-//
-// It is deliberately not a count. RM-068 asserted "four bound, sign_commit
-// missing" and RM-033's landing is what made it fire; a bare number would have
-// gone stale silently instead.
-func assertShippedSplit(t *testing.T, path string, bound, missing []string) {
-	t.Helper()
-	for _, name := range mcp.ToolNames() {
-		outstanding := slices.Contains(outstandingTools, string(name))
-		switch {
-		case outstanding && !slices.Contains(missing, string(name)):
-			t.Errorf("%s does not report %s missing, and nothing binds it: missing=%v",
-				path, name, missing)
-		case !outstanding && !slices.Contains(bound, string(name)):
-			t.Errorf("%s does not report %s bound: bound=%v", path, name, bound)
-		}
-	}
-	if len(bound)+len(missing) != len(mcp.ToolNames()) {
-		t.Errorf("%s reports %d bound + %d missing, and IP §4 has %d tools",
-			path, len(bound), len(missing), len(mcp.ToolNames()))
-	}
-}
-
-// retireRun puts a run back, so this file leaves the shared SPIRE datastore as
-// it found it and the crash campaign's whole-datastore census is not answering
-// for entries another test created.
-func retireRun(t *testing.T, c *campaign, session *sdk.ClientSession, runID string) {
-	t.Helper()
-	c.callOnce(t, session, mcp.ToolRetireAgent, map[string]any{"run_id": runID})
-}
-
-// ---------------------------------------------------------------------------
-
-// TestServeAnswersARealMCPCallEndToEnd is the acceptance criterion of #89:
-// `innsegl serve` starts, advertises the IP §4 surface, and answers a real MCP
-// call against a real Postgres and a real SPIRE.
-//
-// The reply is not the evidence. After each call this test goes to the systems
-// the server wrote to and reads the consequence back: the `run_registered`
-// event out of the chain by its idempotency key, the whole chain walked from
-// the genesis constant, and the run's registration entry out of the SPIRE
-// datastore over the admin API.
-func TestServeAnswersARealMCPCallEndToEnd(t *testing.T) {
-	c := requireCrashCampaign(t)
-	d := c.start(t)
-	session := c.connect(t, d, d.addr)
-
-	// --- the handshake ---------------------------------------------------
-	init := session.InitializeResult()
-	if init == nil {
-		t.Fatal("the server returned no initialize result")
-	}
-	if init.ServerInfo == nil || init.ServerInfo.Name != mcp.ServerName {
-		t.Fatalf("the server registered as %+v, want the protected name %q (IP §1)",
-			init.ServerInfo, mcp.ServerName)
-	}
-	t.Logf("initialize: %s %s", init.ServerInfo.Name, init.ServerInfo.Version)
-
-	// --- the advertised surface, and the fifth tool's absence -------------
-	//
-	// `sign_commit` is RM-033 and does not exist. ADR-0024 requires the gap to
-	// be REPORTED rather than silent, and Server.MissingTools names that duty;
-	// this asserts both halves at once — the tool is not advertised, and the
-	// health surface says which one is missing and does not go unready for it.
-	listCtx, cancelList := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancelList()
-	tools, err := session.ListTools(listCtx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	advertised := make([]string, 0, len(tools.Tools))
-	for _, tool := range tools.Tools {
-		advertised = append(advertised, tool.Name)
-	}
-	slices.Sort(advertised)
-	for _, want := range []mcp.ToolName{
-		mcp.ToolRegisterAgent, mcp.ToolGetCredential, mcp.ToolRecordEvent, mcp.ToolRetireAgent,
-	} {
-		if !slices.Contains(advertised, string(want)) {
-			t.Errorf("the server does not advertise %s; it advertises %v", want, advertised)
-		}
-	}
-	// RM-033 (#41) bound the fifth tool, so the surface is now IP §4's five.
-	// This assertion ran the other way until then, and firing was how we learned
-	// the tool had landed.
-	if !slices.Contains(advertised, string(mcp.ToolSignCommit)) {
-		t.Errorf("the server does not advertise %s; it advertises %v",
-			mcp.ToolSignCommit, advertised)
-	}
-	// RM-131 (#210) opened the surface to eight names. Every name is
-	// advertised, bound or not — the point of ADR-0024 is that an incomplete
-	// surface is REPORTED and never hidden, so a harness sees the tool and is
-	// told plainly it has no implementation yet.
-	for _, want := range mcp.ToolNames() {
-		if !slices.Contains(advertised, string(want)) {
-			t.Errorf("the server does not advertise %s; it advertises %v", want, advertised)
-		}
-	}
-	t.Logf("advertised tools: %v", advertised)
-
-	health := healthAddr(t, d)
-	var live livenessWire
-	if code := getJSON(t, "http://"+health+mcp.LivePath, &live); code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", mcp.LivePath, code)
-	}
-	// RM-131 (#210) opened the surface to eight and implementations follow one
-	// issue at a time, so these two are asserted against the SHIPPED split
-	// rather than against a count. Each of #205, #206, #207 and #211 fails here
-	// on the day it changes that split — which is the only way the health
-	// endpoints can be trusted to keep saying something true.
-	assertShippedSplit(t, mcp.LivePath, live.BoundTools, live.MissingTools)
-
-	// --- register_agent, and the chain and SPIRE afterwards ---------------
-	key := c.name("rm068-register")
-	runID := ""
-	{
-		out := c.callOnce(t, session, mcp.ToolRegisterAgent, map[string]any{
-			"agent_type":      crashAgentType,
-			"task_id":         serveTaskID,
-			"idempotency_key": key,
-			"repo":            v2Repo, "branch": v2Branch,
-		})
-		var reply registerReply
-		decodeInto(t, out, &reply)
-		if reply.RunID == "" || reply.SPIFFEID == "" {
-			t.Fatalf("register_agent returned %+v", reply)
-		}
-		runID = reply.RunID
-		t.Cleanup(func() { retireRun(t, c, session, runID) })
-
-		// (1) The event is on the REAL chain, found by the key the caller
-		//     supplied, and it says what the reply said.
-		rec, found := c.eventByKey(t, key)
-		if !found {
-			t.Fatalf("register_agent replied %+v and the chain holds no event for "+
-				"idempotency_key %q. The reply came from something that is not the ledger.",
-				reply, key)
-		}
-		if kind, ok := rec[event.FieldEventType].(string); !ok || kind != event.EventTypeRunRegistered {
-			t.Errorf("the event for %q is %q, want %q", key, kind, event.EventTypeRunRegistered)
-		}
-		if got, ok := rec[event.FieldRunID].(string); !ok || got != reply.RunID {
-			t.Errorf("the chain records run_id %q, the reply said %q", got, reply.RunID)
-		}
-		if got, ok := rec[event.FieldSpiffeID].(string); !ok || got != reply.SPIFFEID {
-			t.Errorf("the chain records spiffe_id %q, the reply said %q", got, reply.SPIFFEID)
-		}
-		if got, ok := rec[event.FieldSource].(string); !ok || got != event.SourceMCP {
-			t.Errorf("the chain records source %q, want %q", got, event.SourceMCP)
-		}
-		pos, ok := rec[event.FieldChainPosition].(int64)
-		if !ok || pos < 1 {
-			t.Fatalf("the event carries no usable chain_position: %#v", rec[event.FieldChainPosition])
-		}
-		t.Logf("run_registered for %s is at chain_position %d, spiffe_id %s",
-			reply.RunID, pos, reply.SPIFFEID)
-
-		// (2) The chain the server appended to is a real hash chain: it walks
-		//     from doc 02 §4.4's genesis constant to its stored head. A double
-		//     that returned plausible events could not survive this.
-		records := c.chain(t)
-		head, verr := ledger.Verify(records)
-		if verr != nil {
-			t.Fatalf("the chain the server appended to does not verify: %v", verr)
-		}
-		t.Logf("the chain walks clean from the genesis constant over %d events to position %d",
-			len(records), head.Position)
-
-		// (3) SPIRE really holds the run's registration entry. This is the
-		//     half a mocked identity provider would have made vacuous.
-		if !c.hasEntry(t, runRefFor(serveTaskID, reply.RunID)) {
-			t.Fatalf("register_agent returned %s and the SPIRE server holds no entry for it. "+
-				"I1: no identity, no attribution.", reply.SPIFFEID)
-		}
-		ids, ierr := c.stack.allEntrySPIFFEIDs(context.Background())
-		if ierr != nil {
-			t.Fatalf("reading the SPIRE datastore: %v", ierr)
-		}
-		if !slices.Contains(ids, reply.SPIFFEID) {
-			t.Fatalf("the SPIRE datastore does not hold %s; it holds %v", reply.SPIFFEID, ids)
-		}
-		t.Logf("SPIRE holds the entry for %s", reply.SPIFFEID)
-	}
-
-	// --- record_event, through the shipped run directory ------------------
-	//
-	// This tool begins by resolving run_id through mcp.CredentialRuns. Until
-	// RM-068 nothing implemented it, so the call below could not have been
-	// answered at all by a deployment; that it is answered here is the
-	// directory working against a real chain.
-	{
-		recordKey := c.name("rm068-record")
-		out := c.callOnce(t, session, mcp.ToolRecordEvent, map[string]any{
-			"run_id": runID,
-			// ADR-0021: this argument names the AGENT TOOL that was
-			// invoked and becomes the event's tool_name; record_event writes
-			// exactly one event type, tool_call, and the caller does not
-			// choose it.
-			"event_type":      "shell.exec",
-			"payload_digest":  "sha256:1100000000000000000000000000000000000000000000000000000000000000",
-			"idempotency_key": recordKey,
-		})
-		var reply recordReply
-		decodeInto(t, out, &reply)
-
-		rec, found := c.eventByKey(t, recordKey)
-		if !found {
-			t.Fatalf("record_event replied %+v and the chain holds nothing for %q", reply, recordKey)
-		}
-		if got, ok := rec[event.FieldEventID].(string); !ok || got != reply.EventID {
-			t.Errorf("the chain records event_id %q, the reply said %q", got, reply.EventID)
-		}
-		if got, ok := rec[event.FieldChainPosition].(int64); !ok || got != reply.ChainPosition {
-			t.Errorf("the chain records chain_position %d, the reply said %d", got, reply.ChainPosition)
-		}
-		t.Logf("record_event resolved run %s through the shipped run directory and appended at %d",
-			runID, reply.ChainPosition)
-	}
-
-	// --- retire_agent, twice: ADR-0020 §5 through the SERVED tool ---------
-	//
-	// The second call is answered from the run directory's reading of the
-	// chain, not from a cache and not from a clock the tool does not have. IP
-	// §4: "Idempotent: retiring a retired run returns success with the
-	// original timestamp."
-	var firstRetiredAt string
-	{
-		var first, second retireReply
-		decodeInto(t, c.callOnce(t, session, mcp.ToolRetireAgent,
-			map[string]any{"run_id": runID}), &first)
-		if first.RetiredAt == "" {
-			t.Fatal("retire_agent returned an empty retired_at")
-		}
-		firstRetiredAt = first.RetiredAt
-
-		decodeInto(t, c.callOnce(t, session, mcp.ToolRetireAgent,
-			map[string]any{"run_id": runID}), &second)
-		if second.RetiredAt != first.RetiredAt {
-			t.Fatalf("retiring a retired run returned %s, want the original %s (IP §4, ADR-0020)",
-				second.RetiredAt, first.RetiredAt)
-		}
-		if c.hasEntry(t, runRefFor(serveTaskID, runID)) {
-			t.Errorf("run %s is retired and SPIRE still holds its entry (IP §1)", runID)
-		}
-		t.Logf("retire_agent is idempotent through the shipped server: both calls returned %s",
-			first.RetiredAt)
-	}
-
-	// --- and every other tool now refuses the retired run (MCP-009) -------
-	{
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		res, cerr := session.CallTool(ctx, &sdk.CallToolParams{
-			Name: string(mcp.ToolGetCredential),
-			Arguments: map[string]any{
-				"run_id": runID, "audience": mcp.AudienceSigstore,
-			},
-		})
-		if cerr != nil {
-			t.Fatalf("get_credential after retirement: transport failure %v", cerr)
-		}
-		if !res.IsError {
-			t.Fatalf("get_credential succeeded for retired run %s; retirement is effective "+
-				"immediately (IP §6.2)", runID)
-		}
-		class, _, message := errorOnTheWire(t, res)
-		if class != string(mcp.ClassRunAlreadyRetired) {
-			t.Fatalf("get_credential for a retired run is %s, want %s: %s",
-				class, mcp.ClassRunAlreadyRetired, message)
-		}
-		if firstRetiredAt != "" && !containsInstant(message, firstRetiredAt) {
-			t.Logf("note: the refusal does not quote the retirement instant: %s", message)
-		}
-		t.Logf("get_credential for the retired run: %s", class)
-	}
-}
-
-// containsInstant reports whether the message quotes ts.
-func containsInstant(message, ts string) bool {
-	return ts != "" && strings.Contains(message, ts)
-}
-
-// countRegistrations counts every `run_registered` on the chain, whatever run
-// it names. The refused call's cost to the ledger is measured over the WHOLE
-// chain rather than over one run id, because a meter that leaked would leak a
-// run this test cannot name in advance.
 func countRegistrations(records []event.Fields) int {
 	n := 0
 	for _, rec := range records {
@@ -445,161 +109,57 @@ func countRegistrations(records []event.Fields) int {
 	return n
 }
 
-// errorOnTheWire decodes IP §4's structured error off a tool result.
-func errorOnTheWire(t *testing.T, res *sdk.CallToolResult) (class string, retryable bool, message string) {
-	t.Helper()
-	body, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("re-encoding the error result: %v", err)
-	}
-	var wire struct {
-		Class     string `json:"error_class"`
-		Message   string `json:"message"`
-		Retryable bool   `json:"retryable"`
-		RunID     string `json:"run_id"`
-	}
-	if err := json.Unmarshal(body, &wire); err != nil {
-		t.Fatalf("the error result %s is not IP §4's object: %v", body, err)
-	}
-	if wire.Class == "" {
-		t.Fatalf("the error result %s carries no error_class", body)
-	}
-	return wire.Class, wire.Retryable, wire.Message
-}
-
-// TestTheServedRegisterAgentIsMetered is ADR-0025 asserted where it can be got
-// wrong.
-//
-// The ADR states the wiring rule: "`RateLimitRegisterAgent` must be called
-// before `ConfigureRegisterAgent` or the tool is unmetered." Both orders
-// compile, both produce a working `register_agent`, and the wrong one ships a
-// tool that serves every caller at every rate with nothing anywhere reporting
-// it — AB-07 recorded as mitigated and not mitigated. Nothing inside
-// `internal/mcp` can catch that, because the mistake is not in `internal/mcp`.
-//
-// So this asserts the SERVED tool: it calls `register_agent` through the MCP
-// transport of the shipped binary until the limit refuses it, and it does NOT
-// inspect how the configuration was built.
-//
-// The negative control is the other half. A test that only saw a refusal could
-// be seeing anything — an exhausted SPIRE, a full disk, a bug. The same two
-// calls are made a second time against a server started UNMETERED, and there
-// they must both succeed. The refusal is therefore attributable to the meter
-// and to nothing else.
+// TestTheServedRegisterAgentIsMetered checks that the shipped gateway's
+// registration wiring applies ADR-0025 before writing state or forwarding.
 func TestTheServedRegisterAgentIsMetered(t *testing.T) {
 	c := requireCrashCampaign(t)
-
-	// One call per window: the second call is over the limit by construction,
-	// and the window is long enough that no wall-clock delay in this test can
-	// refill the bucket.
-	metered := c.startWith(t,
-		"-register-rate-calls", "1",
-		"-register-rate-window", "1h",
-	)
-	session := c.connect(t, metered, metered.addr)
-
-	task := serveTaskID + "-metered"
-	call := func(s *sdk.ClientSession, n int) *sdk.CallToolResult {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		res, err := s.CallTool(ctx, &sdk.CallToolParams{
-			Name: string(mcp.ToolRegisterAgent),
-			Arguments: map[string]any{
-				// One caller: the rate limiter's bucket is keyed on
-				// (agent_type, task_ref), so both calls are the same caller.
-				// Distinct idempotency keys, so the second is a NEW call and
-				// not a replay the idempotency store would answer from its
-				// record without the tool running at all.
-				"agent_type":      crashAgentType,
-				"task_id":         task,
-				"idempotency_key": c.name(fmt.Sprintf("rm068-meter-%d", n)),
-				"repo":            v2Repo, "branch": v2Branch,
-			},
-		})
-		if err != nil {
-			t.Fatalf("register_agent #%d: transport failure %v", n, err)
+	t.Cleanup(func() {
+		for _, record := range c.chain(t) {
+			if record[event.FieldEventType] != event.EventTypeRunRegistered {
+				continue
+			}
+			ref := spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: fmt.Sprint(record[event.FieldRunID])}
+			if _, err := c.admin.RetireRun(context.Background(), ref); err != nil {
+				t.Errorf("removing fixture SPIRE entry %s: %v", ref.RunID, err)
+			}
 		}
-		return res
+	})
+	upstream, modelCA, hits := startGatewayCrashModel(t)
+	metered, first := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, uuid.NewString(),
+		"-register-rate-calls", "1", "-register-rate-window", "1h")
+	first.stateWorkspace(t)
+	first.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
+	if got := countRegistrations(c.chain(t)); got != 1 {
+		t.Fatalf("the admitted request left %d registration events, want one", got)
 	}
 
-	first := call(session, 1)
-	if first.IsError {
-		class, _, message := errorOnTheWire(t, first)
-		t.Fatalf("the first register_agent inside the limit was refused as %s: %s", class, message)
+	// Distinct session, same agent and task. The request needs a new
+	// registration and shares the first request's rate-limit bucket.
+	second := first
+	second.sessionID = uuid.NewString()
+	second.stateWorkspace(t)
+	second.requirePost(t, "/v1/messages", http.StatusServiceUnavailable, gatewayCrashMessage())
+	if got := countRegistrations(c.chain(t)); got != 1 {
+		t.Fatalf("the refused request changed the number of registration events to %d", got)
 	}
-	var admitted registerReply
-	decodeInto(t, first.StructuredContent, &admitted)
-	t.Cleanup(func() { retireRun(t, c, session, admitted.RunID) })
-	if !c.hasEntry(t, runRefFor(task, admitted.RunID)) {
-		t.Fatalf("the admitted call returned %s and SPIRE holds no entry for it", admitted.SPIFFEID)
-	}
-
-	before := countRegistrations(c.chain(t))
-
-	second := call(session, 2)
-	if !second.IsError {
-		var extra registerReply
-		decodeInto(t, second.StructuredContent, &extra)
-		t.Cleanup(func() { retireRun(t, c, session, extra.RunID) })
-		t.Fatalf("the second register_agent from the same caller was ADMITTED, returning %s. "+
-			"The server was started with -register-rate-calls=1: register_agent is being served "+
-			"UNMETERED. ADR-0025: RateLimitRegisterAgent must wrap the configuration BEFORE "+
-			"ConfigureRegisterAgent, and both orders compile.", extra.SPIFFEID)
-	}
-	class, retryable, message := errorOnTheWire(t, second)
-	if class != string(mcp.ClassIdentityUnavailable) {
-		t.Fatalf("the refused call is %s, want %s (ADR-0025 ships the wait as IDENTITY_UNAVAILABLE "+
-			"because IP §4 has no class for \"slow down\"): %s",
-			class, mcp.ClassIdentityUnavailable, message)
-	}
-	if !retryable {
-		t.Errorf("a rate-limit refusal is not retryable on the wire; a caller told to wait must " +
-			"be told the wait can succeed")
-	}
-	t.Logf("the served register_agent refused the second call: %s — %s", class, message)
-
-	// Nothing durable happened on the refused call. The meter sits in front of
-	// the tool's ledger, so a refusal must leave no event; if it left one, the
-	// limit would be bounding replies and not work.
-	after := countRegistrations(c.chain(t))
-	if after != before {
-		t.Errorf("the refused call appended %d run_registered event(s); a refusal must cost the "+
-			"ledger nothing", after-before)
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("the gateway forwarded %d requests with one registration admitted", got)
 	}
 
-	// --- the negative control --------------------------------------------
-	unmetered := c.startWith(t, "-register-rate-calls", "0")
-	control := c.connect(t, unmetered, unmetered.addr)
-	controlTask := serveTaskID + "-control"
-	for n := range 2 {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		res, err := control.CallTool(ctx, &sdk.CallToolParams{
-			Name: string(mcp.ToolRegisterAgent),
-			Arguments: map[string]any{
-				"agent_type":      crashAgentType,
-				"task_id":         controlTask,
-				"idempotency_key": c.name(fmt.Sprintf("rm068-control-%d", n)),
-				"repo":            v2Repo, "branch": v2Branch,
-			},
-		})
-		cancel()
-		if err != nil {
-			t.Fatalf("control register_agent #%d: transport failure %v", n, err)
-		}
-		if res.IsError {
-			cls, _, msg := errorOnTheWire(t, res)
-			t.Fatalf("control register_agent #%d was refused as %s: %s. Both control calls must "+
-				"succeed, or the refusal above is not attributable to the rate limit.",
-				n, cls, msg)
-		}
-		var reply registerReply
-		decodeInto(t, res.StructuredContent, &reply)
-		runID := reply.RunID
-		t.Cleanup(func() { retireRun(t, c, control, runID) })
+	metered.reap()
+	_, control := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, uuid.NewString(),
+		"-register-rate-calls", "0")
+	for range 2 {
+		control.sessionID = uuid.NewString()
+		control.stateWorkspace(t)
+		control.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
 	}
-	t.Log("negative control: with -register-rate-calls=0 the same two calls both succeed, " +
-		"so the refusal above came from the meter")
+	if got := countRegistrations(c.chain(t)); got != 3 {
+		t.Fatalf("the unmetered control left %d total registrations, want three", got)
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("the unmetered control left %d total forwarded requests, want three", got)
+	}
 }
 
 // TestTheHealthEndpointsThroughTheShippedServer is IP §6.6 and ADR-0024 as the
@@ -612,7 +172,7 @@ func TestTheServedRegisterAgentIsMetered(t *testing.T) {
 // NAME the one that is down, and it must not go uniformly red.
 func TestTheHealthEndpointsThroughTheShippedServer(t *testing.T) {
 	c := requireCrashCampaign(t)
-	d := c.start(t)
+	d := c.launch(t, c.coreArgs(c.stack.socatAddr)...)
 	base := "http://" + healthAddr(t, d)
 
 	// --- /healthz contacts nothing ---------------------------------------
@@ -690,16 +250,6 @@ func TestTheHealthEndpointsThroughTheShippedServer(t *testing.T) {
 		}
 	}
 
-	// An incomplete tool surface is reported and never a reason to be unready.
-	// The surface was complete at five since RM-033 (#41), incomplete again at
-	// eight from RM-131 (#210), and complete once more since #207 bound the
-	// last of the three — so the field must be empty again. The assertion has
-	// not changed through any of that: it compares against outstandingTools,
-	// which is the one place the answer is written down.
-	if len(ready.MissingTools) != len(outstandingTools) {
-		t.Errorf("%s reports missing_tools=%v, want none; every IP §4 tool is bound (ADR-0024)",
-			mcp.ReadyPath, ready.MissingTools)
-	}
 	t.Logf("%s: ready=%v, dependencies=%+v", mcp.ReadyPath, ready.Ready, ready.Dependencies)
 
 	// --- the endpoints are a read and nothing else ------------------------
@@ -721,71 +271,69 @@ func TestTheHealthEndpointsThroughTheShippedServer(t *testing.T) {
 	}
 }
 
-// TestServeRunsUnderAnAppendOnlyDatabaseRole is doc 05 §1's least-privilege
-// requirement, measured rather than asserted.
-//
-//	<the MCP server row> | built | The MCP server | Only service holding SPIRE admin credential
-//
-// and, one line down in the same table, `innsegl-dashboard`'s "No write
-// credentials mounted — enforced by giving it a read-only DB role". The MCP's
-// half of that shape is a role that can append and cannot delete.
-//
-// Nothing in the deployment enforces it today: migration 0001 revokes UPDATE,
-// DELETE and TRUNCATE from PUBLIC and the append-only trigger refuses them, but
-// a trigger is disableable by a superuser and a revoke does not bind the table
-// owner. So `innsegl serve` measures its OWN role at start-up, and this case
-// runs it both ways against a real Postgres:
-//
-//   - under a purpose-made append-only role it starts with
-//     -require-append-only-role set, and registers an agent through the
-//     served tool — so the role really is sufficient for the MCP's job, which a
-//     test that only checked the privilege bits would not have shown;
-//   - under the owning role, with the same flag, it refuses to start and names
-//     what the role holds.
-//
-// The role's incapacity is checked directly too: a DELETE issued as that role
-// over a raw connection is refused.
+// TestServeRunsUnderAnAppendOnlyDatabaseRole checks that the core can
+// register and retire through the gateway on the shipped grants. The same
+// startup guard refuses the owning role, and PostgreSQL refuses a DELETE
+// issued directly under the appender role.
 func TestServeRunsUnderAnAppendOnlyDatabaseRole(t *testing.T) {
 	c := requireCrashCampaign(t)
 
-	role := fmt.Sprintf("innsegl_mcp_%d", time.Now().UnixNano()%1000000)
+	role := fmt.Sprintf("innsegl_appender_%d", time.Now().UnixNano()%1000000)
 	password := "least-privilege"
 	appendOnlyDSN := grantAppendOnlyRole(t, c.dsn, role, password)
 
-	// --- the append-only role serves ---------------------------------------
-	d := c.startWith(t,
-		"-dsn", appendOnlyDSN,
-		"-require-append-only-role",
-	)
-	session := c.connect(t, d, d.addr)
+	upstream, modelCA, _ := startGatewayCrashModel(t)
+	session := uuid.NewString()
+	d, client := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session,
+		"-dsn", appendOnlyDSN, "-require-append-only-role")
+	defer func() {
+		if t.Failed() {
+			t.Logf("core output:\n%s", d.stderr.String())
+		}
+	}()
+	client.stateWorkspace(t)
+	client.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
 
 	if log := d.stderr.String(); !strings.Contains(log, "append-only") {
 		t.Errorf("the server did not report its database role at start-up. stderr:\n%s", log)
 	}
-
-	key := c.name("rm068-least-privilege")
-	task := serveTaskID + "-role"
-	out := c.callOnce(t, session, mcp.ToolRegisterAgent, map[string]any{
-		"agent_type":      crashAgentType,
-		"task_id":         task,
-		"idempotency_key": key,
-		"repo":            v2Repo, "branch": v2Branch,
-	})
-	var reply registerReply
-	decodeInto(t, out, &reply)
-	t.Cleanup(func() { retireRun(t, c, session, reply.RunID) })
-
-	if _, found := c.eventByKey(t, key); !found {
-		t.Fatalf("register_agent replied %+v under the append-only role and the chain holds "+
-			"nothing for %q", reply, key)
+	mappings, err := gateway.OpenPostgresMappingStore(t.Context(), c.dsn)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !c.hasEntry(t, runRefFor(task, reply.RunID)) {
-		t.Fatalf("SPIRE holds no entry for %s", reply.SPIFFEID)
+	t.Cleanup(mappings.Close)
+	mapping, found, err := mappings.BySessionAgent(t.Context(), session, crashGatewayAgent)
+	if err != nil || !found {
+		t.Fatalf("the gateway did not persist its session mapping: found=%t, error=%v", found, err)
 	}
-	t.Logf("role %q appended run_registered for %s and created its SPIRE entry", role, reply.RunID)
+	if got := countEvents(c.chain(t), event.EventTypeRunRegistered, mapping.RunID); got != 1 {
+		t.Fatalf("run %s has %d registration events, want one", mapping.RunID, got)
+	}
+	ref := spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: mapping.RunID}
+	if !c.hasEntry(t, ref) {
+		t.Fatalf("SPIRE holds no entry for %s", mapping.RunID)
+	}
+	t.Logf("role %q appended run_registered for %s and created its SPIRE entry", role, mapping.RunID)
+
+	client.requirePost(t, "/_gateway/session-end", http.StatusNoContent, map[string]string{"session_id": session})
+	// The gateway sweeps end signals every 30 seconds. The crash harness's
+	// shorter polling budget is intended for already-started calls.
+	var lastLookup error
+	if !waitFor(50*time.Second, func() bool {
+		_, exists, lookupErr := c.admin.LookupRun(t.Context(), ref)
+		lastLookup = lookupErr
+		return lookupErr == nil && !exists
+	}) {
+		t.Fatalf("the gateway did not retire %s under the append-only role: %v", mapping.RunID, lastLookup)
+	}
+	if got := countEvents(c.chain(t), event.EventTypeRunRetired, mapping.RunID); got != 1 {
+		t.Fatalf("run %s has %d retirement events, want one", mapping.RunID, got)
+	}
 
 	// --- and cannot unmake what it wrote -----------------------------------
 	requireDeleteRefused(t, appendOnlyDSN, role)
+
+	d.reap()
 
 	// --- the owning role is refused when the flag is set --------------------
 	code, stderr := runServeToCompletion(t, c, "-dsn", c.dsn, "-require-append-only-role")
@@ -916,26 +464,8 @@ func runServeToCompletion(t *testing.T, c *campaign, extra ...string) (int, stri
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	args := append([]string{"serve",
-		"-dsn", c.dsn,
-		"-spire-address", c.stack.socatAddr,
-		"-trust-domain", failureTrustDomain,
-		"-spire-server-id", failureServerID,
-		"-parent-id", c.stack.parentID,
-		"-svid", filepath.Join(c.pemDir, "svid.pem"),
-		"-key", filepath.Join(c.pemDir, "key.pem"),
-		"-bundle", filepath.Join(c.pemDir, "bundle.pem"),
-		"-listen", "127.0.0.1:0",
-		"-lifecycle-on-agent-listener", // ADR-0083: this harness registers over the wire
-		"-health-listen", "127.0.0.1:0",
-		"-fulcio-url", "http://127.0.0.1:1",
-		"-rekor-url", "http://127.0.0.1:1",
-		// Identity mode `literal`, as c.startWith uses. Stated here as well
-		// because these cases assert that the server REFUSES for the reason
-		// under test: without it the server would refuse for want of an
-		// identity secret and every one of them would pass vacuously.
-		"-identity-mode", "literal",
-	}, extra...)
+	args := append([]string{"serve"}, c.coreArgs(c.stack.socatAddr)...)
+	args = append(args, extra...)
 
 	cmd := exec.CommandContext(ctx, c.binary, args...)
 	var stderr, stdout bytes.Buffer

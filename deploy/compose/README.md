@@ -173,28 +173,20 @@ test catalogue, which does four things in order:
    its own Postgres and its own `innsegl serve` with plain `docker run`; that
    is the gap named under "What the reference stack still does not contain",
    and closing it is a change to a compatibility surface rather than a tidy-up.
-2. **Runs the demo agent.** An MCP client, over the real HTTP transport of
-   the deprecated MCP wire surface (ADR-0077), calling the five tools by their
-   published names: `register_agent`,
-   `get_credential`, `sign_commit`, `retire_agent`, and a refusal check that
-   retirement really is immediate. The commit it produces is signed by the
-   Fulcio you just booted and logged in the Rekor you just booted.
-3. **Reads the ledger back.** `commit_intent` and `commit_recorded`, in that
-   order, linked, with the intent naming no commit — because the intent is
-   written *before* the commit exists. That ordering is what lets a reconciler
-   later tell a crash from a lie.
-4. **Verifies with the ledger detached.** `innsegl verify` runs inside a
-   container joined only to the Sigstore stack's published network. Before it
-   verifies anything, it proves from that same container that the database is
-   unreachable — by address and by name — and it is handed a database
-   connection string in its environment anyway. Then all three checks pass:
-   certificate chain, transparency-log inclusion, and trailer-to-certificate
-   identity.
-
-Step 4 is the reason this exists. Attribution that could only be checked by us,
-against our database, would be a claim rather than a proof. Five minutes in,
-you have seen a third party's verification succeed with no access to anything
-of ours except a git repository and two public endpoints.
+2. **Runs an agent session through the gateway.** A scripted model response
+   supplies the commit command. The core registers the run, and Git uses the
+   Innsegl hook and signer to create a commit under that run's identity. Fulcio
+   issues the signing certificate, and Rekor logs the signature. The session
+   sends the tool result and signals that it has ended.
+3. **Verifies with the ledger detached.** `innsegl verify` runs in a container
+   joined only to the Sigstore stack's published network. The container first
+   proves that the database is unreachable by address and by name. The
+   verifier then checks the certificate chain, Rekor inclusion and the match
+   between the commit trailers and the certificate identity.
+4. **Reads the ledger back.** The ledger records registration, signing,
+   the tool result, and retirement for the same run. The signed commit links
+   back to the earlier `commit_intent`, which was written before the commit
+   existed.
 
 > **`make smoke` owns the shipped compose projects for the length of a run.**
 > To boot from nothing it removes `innsegl-spire` and `innsegl-sigstore` and
@@ -216,7 +208,7 @@ of ours except a git repository and two public endpoints.
 ```sh
 export INNSEGL_SPIRE_JWT_ISSUER=http://spire-oidc:8080
 INNSEGL_SPIRE_PARENT_ID=unset docker compose -f deploy/compose/innsegl.yml \
-  --profile demo --profile canary down -v
+  --profile canary down -v
 docker compose -f deploy/compose/sigstore.yml down -v
 docker compose -f deploy/compose/spire.yml --profile verify down -v
 ```
@@ -338,7 +330,7 @@ summary:
 |---|---|
 | [`spire/README.md`](spire/README.md) | `spire-server`, `spire-agent`, `spire-oidc` — the trust domain, workload attestation, and the JWT-SVID → OIDC bridge |
 | [`sigstore/README.md`](sigstore/README.md) | `fulcio`, `rekor` and Rekor's backing Trillian log and database — the CA and the transparency log |
-| [`innsegl/README.md`](innsegl/README.md) | `postgres`, the object store (`innsegl-s3`, one process), `innsegl-core`, `innsegl-reconciler`, `innsegl-sealer`, `innsegl-api` (which serves the dashboard), `demo-agent` — **the components this project is**, and the two database roles they run under: append-only for the writers, read-only for the query API |
+| [`innsegl/README.md`](innsegl/README.md) | `postgres`, the object store (`innsegl-s3`, one process), `innsegl-core`, `innsegl-reconciler`, `innsegl-sealer`, `innsegl-api` (which serves the dashboard) — **the components this project is**, and the two database roles they run under: append-only for the writers, read-only for the query API |
 
 The first two are Innsegl's dependencies. The third is Innsegl.
 
@@ -434,8 +426,8 @@ reconciler were still two containers of their own:
 
 | | containers | why they are there |
 |---|---|---|
-| **separate loops** | **14** | `--profile separate` with `INNSEGL_MCP_ALSO=reap` runs the sealer and the reconciler as their own containers. For doc 05 §2's replicated MCP, where one process per replica would run a sealer per replica. The reconciler's SPIRE pass is off in this shape (ADR-0056). |
-| the full stack | 12 | the default: the sealer and the reconciler run inside the MCP (`INNSEGL_MCP_ALSO` defaults to `seal,reconcile,reap,gateway`) |
+| **separate loops** | **14** | `--profile separate` with `INNSEGL_CORE_ALSO=reap` runs the sealer and the reconciler as their own containers. For doc 05 §2's replicated MCP, where one process per replica would run a sealer per replica. The reconciler's SPIRE pass is off in this shape (ADR-0056). |
+| the full stack | 12 | the default: the sealer and the reconciler run inside the MCP (`INNSEGL_CORE_ALSO` defaults to `seal,reconcile,reap,gateway`) |
 | **without the UI** | **11** | `innsegl-api` serves the web view (one container since #475). Signing and verifying never touch it. |
 | **public Rekor** | **~4** | ADR-0042. `rekor` and the three Trillian containers exist only because the log is ours. Rekor's search index is a table in `trillian-db` since #451. |
 
@@ -472,34 +464,13 @@ issuing an identity costs a deployment.**
 
 ## See it work
 
-```sh
-make innsegl-demo
-```
+Run `make smoke` on a clean Docker host to see the full gateway path from
+registration through signed Git commit and retirement. The verifier checks
+the Fulcio chain, Rekor inclusion, and trailer identity with the ledger
+network detached. See [the smoke test](#make-smoke--the-first-run-contract).
 
-An MCP client — `curl` and a JSON-RPC envelope, sharing nothing with the server
-but the protocol — calls the four IP §4 tools by their published names. It
-registers an identity, gets a JWT-SVID, stages a commit in the deployment's
-workspace, has it signed by the Fulcio you booted and logged in the Rekor you
-booted, retires the run, and then proves the retired run cannot spend a
-credential. It prints the commit SHA.
-
-The demo drives the MCP wire surface, which is deprecated (ADR-0077): the
-tools still work and are removed, with the demo profile, at the next major
-release. A real agent is not an MCP client. Its run is registered, recorded
-and retired by the gateway from its own model traffic, and its commits are
-signed through the commit hook (`innsegl connect` and `innsegl link`; see
-[`../../README.md`](../../README.md)).
-
-Then verify that commit **with no route to the ledger**:
-
-```sh
-make innsegl-verify-commit COMMIT=<the sha it printed>
-```
-
-That container joins one network — the Sigstore stack's published one — holds a
-read-only copy of the working tree and no database credential of any kind, and
-is on none of the three ledger networks. All three checks pass: certificate
-chain, transparency-log inclusion, and trailer-to-certificate identity.
+To sign from a connected agent, follow the [client setup](../../README.md)
+and use a linked Git repository.
 
 Two more things worth running once, because both are measurements rather than
 claims:
@@ -545,10 +516,10 @@ docker compose -f deploy/compose/innsegl.yml exec innsegl-api \
 **`make smoke` still prints the over-privileged warning.** OPS-004 does not run
 `innsegl.yml`: it starts its own Postgres and its own `innsegl serve` with
 plain `docker run`, as the database owner, because it predates these services.
-The reference deployment is fixed; the smoke's ad-hoc MCP is not. The fix is
+The reference deployment is fixed; the smoke's ad-hoc core still runs as the database owner. The fix is
 three lines in `test/smoke/smokestack_test.go` — run
 `deploy/compose/innsegl/db-init.sh` against the Postgres it already starts,
-hand the MCP the `innsegl_appender` DSN, and set
+hand the core the `innsegl_appender` DSN, and set
 `INNSEGL_REQUIRE_APPEND_ONLY_ROLE` — and it belongs to whoever owns that file,
 because `make smoke` is a compatibility surface and changing what it runs is a
 release decision.
@@ -592,7 +563,7 @@ Three settings control it:
 | Variable | Default | Meaning |
 |---|---|---|
 | `INNSEGL_IDENTITY_MODE` | `pseudonymous` | `pseudonymous` puts `HMAC-SHA256(secret, "<field>:" ‖ value)`, truncated to 8 hex characters, in `{agent_type}` and `{task_id}`. `literal` puts the caller's own values in. |
-| `INNSEGL_IDENTITY_SECRET_FILE` | set by the stack | the file holding the deployment secret. This is what the compose stack uses, because compose can mount a volume and cannot read one into an environment variable — the `INNSEGL_MCP_SVID_FILE` convention. |
+| `INNSEGL_IDENTITY_SECRET_FILE` | set by the stack | the file holding the deployment secret. This is what the compose stack uses, because compose can mount a volume and cannot read one into an environment variable — the `INNSEGL_CORE_SVID_FILE` convention. |
 | `INNSEGL_IDENTITY_SECRET` | — | the secret as a value, for an invocation that has one to hand. At least 16 bytes. **Setting both this and `INNSEGL_IDENTITY_SECRET_FILE` is refused**, rather than resolved in favour of one: a configuration that quietly picks between two disagreeing sources is how #124 shipped. |
 
 To supply your own instead of the generated one — from a secret store, say:
@@ -634,7 +605,7 @@ Four things worth knowing before you choose:
 | compose refuses, naming `INNSEGL_SPIRE_JWT_ISSUER` | the export was skipped. This refusal is deliberate; see above |
 | `innsegl serve` refuses, naming `-identity-mode / -identity-secret / -identity-secret-file` | the deployment secret is unset, under 16 bytes, or supplied twice. In the shipped stack `innsegl-identity-init` writes it, so check that one-shot's logs first. See "What an agent's identity says about it" |
 | `register: FAIL: no attested agent yet` | the SPIRE agent has not finished attesting. Re-run `register.sh`; it is idempotent |
-| ports 28443, 5555, 23000, 28080, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_MCP_PORT`, `INNSEGL_MCP_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
+| ports 28443, 5555, 23000, 28081, 28095, 8082 or 8443 already bound | the stack publishes those on loopback. Free them, or override: `INNSEGL_SPIRE_OIDC_PORT`, `INNSEGL_CORE_HEALTH_PORT`, `INNSEGL_GATEWAY_PORT`, `INNSEGL_DASHBOARD_PORT`, `INNSEGL_DASHBOARD_TLS_PORT` |
 | `all predefined address pools have been fully subnetted` | Docker is out of network address space, at roughly the twenty-ninth network. The three stacks hold twelve between them. `docker network prune` |
 | compose refuses, naming `INNSEGL_SPIRE_PARENT_ID` | `register.sh` has not run since this stack booted. It writes `deploy/compose/.env`; re-run it |
 | `innsegl-core` restarts, logging that the Workload API gave it no SVID | its registration entry is missing or names an older build of `innsegl:local`. Re-run `register.sh` — it detects a stale entry and replaces it |
