@@ -4,7 +4,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +119,44 @@ func TestENF013NoUsableAddressStaysTheAgent(t *testing.T) {
 			}
 			if !strings.Contains(stderr, "noreply") {
 				t.Fatalf("the fallback is not said: stderr %q", stderr)
+			}
+		})
+	}
+}
+
+func TestENF014HookConfirmsOperatorAuthorBeforeCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome client.PinOutcome
+		err     error
+		refusal string
+	}{
+		{name: "missing pin", outcome: client.PinNew},
+		{name: "matching pin", outcome: client.PinHeld},
+		{name: "different pin", err: client.ErrOperatorAuthorPinned, refusal: "different operator author"},
+		{name: "unavailable core", err: errors.New("connection refused"), refusal: "connection refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			isolateGit(t, home)
+			repo, env := enf010Repo(t, home)
+			const name, email = "alpha-op", "12345+alpha-op@users.noreply.github.com"
+			ghRun(t, ghGitOrSkip(t), repo, env, "config", "user.email", email)
+			enf013OperatorModeOnly(t, home, repo)
+			reports := recordReportsAnswering(t, tc.outcome, tc.err)
+
+			_, output, _ := runHook(t, string(enf013Body(t, repo)))
+			if want := [][2]string{{name, email}}; !slices.Equal(*reports, want) {
+				t.Fatalf("hook reported %v, want %v", *reports, want)
+			}
+			if tc.refusal != "" {
+				if !strings.Contains(output, `"permissionDecision":"deny"`) || !strings.Contains(output, tc.refusal) || strings.Contains(output, "updatedInput") {
+					t.Fatalf("hook did not deny the commit with its cause: %s", output)
+				}
+				return
+			}
+			if got := updatedCommand(t, decodeHookOutput(t, output)); !strings.Contains(got, "GIT_AUTHOR_EMAIL='"+email+"'") || !strings.Contains(got, "GIT_COMMITTER_EMAIL='"+email+"'") {
+				t.Fatalf("hook did not use the pinned author and committer: %s", got)
 			}
 		})
 	}
