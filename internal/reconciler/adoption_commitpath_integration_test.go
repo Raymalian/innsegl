@@ -17,10 +17,28 @@ import (
 	"innsegl.dev/innsegl/internal/commitpath"
 	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/event"
+	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/mcp"
 	"innsegl.dev/innsegl/internal/signing"
 	"innsegl.dev/innsegl/internal/verify"
 )
+
+// adpContent is the ledger as the verifier's ContentSource, the three lines
+// internal/api holds for the same purpose.
+type adpContent struct{ store *ledger.Store }
+
+func (c adpContent) RunsForPatchID(ctx context.Context, patchID string) ([]verify.ContentRecord, error) {
+	records, err := c.store.RunsForPatchID(ctx, patchID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]verify.ContentRecord, 0, len(records))
+	for _, r := range records {
+		out = append(out, verify.ContentRecord{RunID: r.RunID, PatchID: r.PatchID,
+			CommitSHA: r.CommitSHA, EventID: r.EventID, AdoptedRun: r.AdoptedRun})
+	}
+	return out, nil
+}
 
 // ADP-015, re-homed onto the commit path — ADR-0079, on a real stack.
 //
@@ -51,18 +69,14 @@ func TestADP015OnTheCommitPathAnAdoptionEndToEndOnARealStack(t *testing.T) {
 	w := newWorld(ctx, t, st, store, dsn)
 
 	bodies := t.TempDir()
-	workspace, err := mcp.NewWorkspace(w.root)
-	if err != nil {
-		t.Fatalf("NewWorkspace: %v", err)
-	}
-	restore, err := mcp.ConfigureSignCommit(mcp.SignCommitConfig{
+	restore, err := mcp.ConfigureCommitSigner(mcp.SignCommitConfig{
 		Adoption: mcp.LedgerAdoption{Runs: w.runs, Events: store, Candidates: store, Bodies: bodies},
-		Runs:     w.runs, Ledger: store, Idempotency: w.idem, Workspace: workspace,
+		Runs:     w.runs, Ledger: store, Idempotency: w.idem,
 		Sigstore: w.sigOK, Credentials: mcp.SignCommitThroughGetCredential{}, Signers: w.signers,
-		AuthorName: testAuthorName, AuthorEmail: testAuthorEmail, Pseudonyms: literalIdentity(t),
+		Pseudonyms: literalIdentity(t),
 	})
 	if err != nil {
-		t.Fatalf("ConfigureSignCommit: %v", err)
+		t.Fatalf("ConfigureCommitSigner: %v", err)
 	}
 	t.Cleanup(restore)
 	restoreClaim, err := mcp.ConfigureCommitClaim(mcp.CommitClaimConfig{Runs: w.runs, Pseudonyms: literalIdentity(t)})
@@ -128,7 +142,7 @@ func TestADP015OnTheCommitPathAnAdoptionEndToEndOnARealStack(t *testing.T) {
 	relay := func() (string, commitpath.RelayedCall) {
 		n++
 		id := fmt.Sprintf("toolu_01adpcplive%016d", n)
-		call := commitpath.RelayedCall{RunID: live, Tool: "Bash",
+		call := commitpath.RelayedCall{RunID: live, WorkingDirectory: dead.worktree, Tool: "Bash",
 			Input: json.RawMessage(`{"command":"git commit -m x"}`), ObservedAt: time.Now()}
 		resolver.calls[id] = call
 		return id, call
@@ -141,13 +155,7 @@ func TestADP015OnTheCommitPathAnAdoptionEndToEndOnARealStack(t *testing.T) {
 			t.Fatalf("CommitClaimForRun: %v", cerr)
 		}
 		claim.AdoptedRun = adopted
-		message, perr := signing.PlaceTrailers(claim, "feat: commit the work a dead run left\n")
-		if perr != nil {
-			t.Fatalf("PlaceTrailers: %v", perr)
-		}
-		ts := strconv.FormatInt(time.Now().Unix(), 10)
-		payload := []byte(fmt.Sprintf("tree %s\nauthor %s <%s> %s +0000\ncommitter %s <%s> %s +0000\n\n%s",
-			tree, testAuthorName, testAuthorEmail, ts, testAuthorName, testAuthorEmail, ts, message))
+		payload := rootCommitPayload(t, claim, tree, "feat: commit the work a dead run left")
 		resp, serr := mcp.SignPayloadForGateway(ctx, commitpath.SignRequest{ToolUseID: id,
 			Args: []string{"--status-fd=2", "-bsau", testAuthorName + " <" + testAuthorEmail + ">"}, Payload: payload})
 		if serr != nil {
@@ -187,6 +195,10 @@ func TestADP015OnTheCommitPathAnAdoptionEndToEndOnARealStack(t *testing.T) {
 	commit, err := sign(dead.runID)
 	if err != nil {
 		t.Fatalf("signing the adoption: %v", err)
+	}
+	recorded := onlyEvent(ctx, t, store, live, event.EventTypeCommitRecorded)
+	if got := str(recorded, event.FieldCommitSHA); got != commit {
+		t.Fatalf("ledger recorded %s, Git stored %s", got, commit)
 	}
 	msg := git(t, dead.worktree, "log", "-1", "--format=%B", commit)
 	if !strings.Contains(msg, "Agent-Run: "+live) || !strings.Contains(msg, "Agent-Adopted-Run: "+dead.runID) {
@@ -237,6 +249,17 @@ type adpResolver struct {
 func (r *adpResolver) LookupPending(id string) (commitpath.RelayedCall, bool) {
 	c, ok := r.calls[id]
 	return c, ok
+}
+
+func rootCommitPayload(t *testing.T, claim signing.Claim, tree, message string) []byte {
+	t.Helper()
+	message, err := signing.PlaceTrailers(claim, message+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	return []byte(fmt.Sprintf("tree %s\nauthor %s <%s> %s +0000\ncommitter %s <%s> %s +0000\n\n%s",
+		tree, testAuthorName, testAuthorEmail, ts, testAuthorName, testAuthorEmail, ts, message))
 }
 
 // adpWriteSigned writes the signed commit git would have written from payload

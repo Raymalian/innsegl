@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"innsegl.dev/innsegl/internal/dockertest"
+	"innsegl.dev/innsegl/internal/gateway"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/segment"
 	"innsegl.dev/innsegl/internal/stackguard"
@@ -45,21 +47,13 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	trustDomain = "innsegl.dev"
-	// demoAgentType and demoTaskRef are what the demo agent registers as, and
-	// since RM-079 (#116) they are also what OPS-004 SCANS the public record
-	// for. They are deliberately distinctive strings rather than "demo" and
-	// "ops-004": a scan for a substring that occurs elsewhere in a certificate,
-	// a transcript or a commit object is a scan that can pass by accident.
-	demoAgentType = "refactor-billing"
-	demoTaskRef   = "ACME-90210"
-
-	// smokeIdentitySecret keys the demo deployment's pseudonyms. A fixture:
-	// the stack it configures lives for the length of one test binary.
+	trustDomain         = "innsegl.dev"
+	smokeAgentType      = "main"
+	smokeTaskRef        = "acme-90210"
+	smokeRepo           = "github.com/org/scratch"
+	smokeAuthorName     = "Innsegl Smoke Agent"
+	smokeAuthorEmail    = "smoke-agent@innsegl.invalid"
 	smokeIdentitySecret = "ops004-smoke-fixture-secret-0123"
-	// demoRepo is doc 02 §5's host/org/name, not a path. The MCP resolves it
-	// beneath the workspace root it was configured with.
-	demoRepo = "github.com/innsegl-demo/scratch"
 
 	// jwtIssuer is the one string SPIRE stamps, spire-oidc advertises and
 	// Fulcio believes (ADR-0029 decision 3). It is the value the README
@@ -109,7 +103,7 @@ const (
 
 	ledgerNetwork   = "innsegl-smoke-ledger"
 	ledgerContainer = "innsegl-smoke-postgres"
-	mcpContainer    = "innsegl-smoke-mcp"
+	coreContainer   = "innsegl-smoke-core"
 	relayContainer  = "innsegl-smoke-ledger-relay"
 
 	ledgerUser     = "innsegl"
@@ -117,7 +111,7 @@ const (
 	ledgerDatabase = "innsegl"
 
 	// runnerImage carries git and busybox's `nc`, and nothing of ours. It is
-	// also what the MCP binary runs inside, because sign_commit execs git.
+	// also what the core runs inside, because the signing path invokes Git.
 	runnerImage   = "alpine/git:latest"
 	postgresImage = "postgres:16"
 	// relayImage forwards one TCP port. See openLedgerThroughARelay for why a
@@ -212,15 +206,14 @@ type stack struct {
 	// this repository's tracked and not-ignored files, and nothing else.
 	clone string
 	// binDir holds the linux `innsegl` built from the clone and the pinned
-	// linux `gitsign`. Bind-mounted into the MCP and into the verifier.
+	// linux `gitsign`. Bind-mounted into the core and into the verifier.
 	binDir string
-	// workspace is the MCP's -workspace root, shared with the host so the
-	// demo agent can stage into the working tree the MCP signs in.
+	// workspace holds the fixture checkout and the gateway's public CA.
 	workspace string
 
-	arch      string
-	mcpURL    string
-	healthURL string
+	arch       string
+	gatewayURL string
+	healthURL  string
 	// rekorPort and rekorURL are chosen fresh per run rather than taking the
 	// compose default (#131): a fixed host port silently hands OPS-004's
 	// trust-material probe to whatever else already holds it. rekorPort is
@@ -377,7 +370,7 @@ func startStack(ctx context.Context, t *testing.T) (*stack, error) {
 	s.parentID = parent
 
 	// 3. The rest of doc 05 §1 that the compose stack does not yet ship:
-	//    the ledger's Postgres, and the MCP itself. See deploy/compose/README.md,
+	//    the ledger's Postgres and the core with its gateway. See deploy/compose/README.md,
 	//    "What the reference stack does not contain yet".
 	if err := s.buildBinaries(ctx); err != nil {
 		return s, err
@@ -385,7 +378,7 @@ func startStack(ctx context.Context, t *testing.T) (*stack, error) {
 	if err := s.startLedger(ctx, t); err != nil {
 		return s, err
 	}
-	if err := s.startMCP(ctx, t); err != nil {
+	if err := s.startCore(ctx, t); err != nil {
 		return s, err
 	}
 	return s, nil
@@ -674,7 +667,7 @@ func (s *stack) spireServer(ctx context.Context, args ...string) (string, error)
 // clone, not from this working tree — and the pinned gitsign, for the
 // container's platform.
 //
-// doc 05 §1 lists the MCP server (now `innsegl-core`) and `demo-agent` as *built* compose services.
+// Build the core against the source the smoke test is exercising.
 // They have no Dockerfile and no compose service; until they do, the shipped
 // binary is bind-mounted into a stock image, which is exactly what
 // internal/verify's VER-001 already does with the verifier. It is the same
@@ -846,10 +839,10 @@ func (s *stack) openLedgerThroughARelay(t *testing.T) (*ledger.Store, func()) {
 }
 
 // ---------------------------------------------------------------------------
-// The MCP server.
+// The core and gateway.
 // ---------------------------------------------------------------------------
 
-// startMCP runs `innsegl serve` in a container joined to the three networks
+// startCore runs `innsegl serve` in a container joined to the three networks
 // doc 05 §1 puts it on and no others.
 //
 //	innsegl-spire-admin           the admin path, and the only thing that
@@ -865,7 +858,7 @@ func (s *stack) openLedgerThroughARelay(t *testing.T) (*ledger.Store, func()) {
 // MCP container's own selectors, which needs the container to exist first —
 // register.sh solves the same circularity for spire-oidc and would have to
 // grow a second case. `deploy/compose/spire/register.sh` is RM-014's file.
-func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
+func (s *stack) startCore(ctx context.Context, t *testing.T) error {
 	credDir, err := s.mintAdminCredential(ctx)
 	if err != nil {
 		return err
@@ -876,7 +869,7 @@ func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
 	}
 	s.workspace = workspace
 
-	mcpPort, err := dockertest.FreeHostPort(ctx)
+	gatewayPort, err := dockertest.FreeHostPort(ctx)
 	if err != nil {
 		return err
 	}
@@ -884,7 +877,11 @@ func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	s.mcpURL = "http://127.0.0.1:" + mcpPort
+	s.gatewayURL = "https://127.0.0.1:" + gatewayPort
+	modelURL, modelRoot, err := startSmokeModel(t, filepath.Join(workspace, "model-ca"))
+	if err != nil {
+		return fmt.Errorf("starting the smoke model endpoint: %w", err)
+	}
 	s.healthURL = "http://127.0.0.1:" + healthPort
 
 	dsn := fmt.Sprintf("postgres://%s:%s@%s:5432/%s?sslmode=disable",
@@ -895,9 +892,9 @@ func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
 	// fast on an unreachable ledger rather than retrying — which is correct
 	// behaviour and has to be worked with rather than around.
 	args := []string{
-		"create", "--name", mcpContainer,
+		"create", "--name", coreContainer,
 		"--network", publishedNetwork,
-		"--publish", "127.0.0.1:" + mcpPort + ":8080",
+		"--publish", "127.0.0.1:" + gatewayPort + ":28095",
 		"--publish", "127.0.0.1:" + healthPort + ":8081",
 		// The container writes the commit into the shared working tree, so it
 		// runs as the user that owns it. Ownership git disagrees with is
@@ -906,30 +903,36 @@ func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"--volume", s.binDir + ":/innsegl:ro",
 		"--volume", credDir + ":/cred:ro",
-		"--volume", workspace + ":/work",
+		"--volume", workspace + ":" + smokeWorkMount,
+		"--volume", modelRoot + ":/model-ca.pem:ro",
 		"--env", "INNSEGL_LEDGER_DSN=" + dsn,
 		"--env", "INNSEGL_SPIRE_ADDRESS=spire-server:8081",
 		"--env", "INNSEGL_TRUST_DOMAIN=" + trustDomain,
 		"--env", "INNSEGL_SPIRE_PARENT_ID=" + s.parentID,
-		"--env", "INNSEGL_MCP_SVID_FILE=/cred/svid.pem",
-		"--env", "INNSEGL_MCP_KEY_FILE=/cred/key.pem",
-		"--env", "INNSEGL_MCP_BUNDLE_FILE=/cred/bundle.pem",
+		"--env", "INNSEGL_CORE_SVID_FILE=/cred/svid.pem",
+		"--env", "INNSEGL_CORE_KEY_FILE=/cred/key.pem",
+		"--env", "INNSEGL_CORE_BUNDLE_FILE=/cred/bundle.pem",
 		"--env", "INNSEGL_FULCIO_URL=" + fulcioInternalURL,
 		"--env", "INNSEGL_REKOR_URL=" + rekorInternalURL,
-		"--env", "INNSEGL_MCP_LISTEN=0.0.0.0:8080",
-		// ADR-0083: the demo agent registers over the wire, which a
-		// deployment no longer serves; this fixture asks for it by name.
-		"--env", "INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER=true",
-		"--env", "INNSEGL_MCP_HEALTH_LISTEN=0.0.0.0:8081",
+		"--env", "INNSEGL_CORE_ALSO=gateway",
+		"--env", "INNSEGL_CORE_HEALTH_LISTEN=0.0.0.0:8081",
+		"--env", "INNSEGL_CORE_LOG_DIR=/work/bodies",
+		"--env", "INNSEGL_GATEWAY_LISTEN=0.0.0.0:28095",
+		"--env", "INNSEGL_GATEWAY_UPSTREAM=" + modelURL,
+		"--env", "INNSEGL_GATEWAY_CA_KEY_DIR=/tmp/gateway-ca-key",
+		"--env", "INNSEGL_GATEWAY_CA_CERT_DIR=/work/gateway-ca",
+		"--env", gateway.EnvSessionEndGrace + "=1s",
+		"--env", "SSL_CERT_FILE=/model-ca.pem",
 		// The deployment's own migration step. Nothing else has a route to
 		// the ledger at this point, by design.
 		"--env", "INNSEGL_MIGRATE=1",
-		"--env", "INNSEGL_WORKSPACE=/work",
+		"--env", "INNSEGL_WORKSPACE=" + smokeWorkMount,
+		"--env", "INNSEGL_HOST_PROJECTS=" + smokeWorkMount,
 		"--env", "INNSEGL_SPIRE_JWT_ISSUER=" + jwtIssuer,
-		"--env", "INNSEGL_SIGN_AUTHOR_NAME=Innsegl Demo Agent",
+		"--env", "INNSEGL_SIGN_AUTHOR_NAME=" + smokeAuthorName,
 		// A .invalid address: I6's author gate admits a reserved, undelegatable
-		// domain only when told to, and a demo must not claim a real person.
-		"--env", "INNSEGL_SIGN_AUTHOR_EMAIL=demo-agent@innsegl.invalid",
+		// domain only when told to, and a smoke fixture cannot claim a real person.
+		"--env", "INNSEGL_SIGN_AUTHOR_EMAIL=" + smokeAuthorEmail,
 		"--env", "INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED=true",
 		"--env", "INNSEGL_GITSIGN=/innsegl/gitsign",
 		// RM-079 (#116). Pseudonymous identity is the shipped default, so the
@@ -938,28 +941,30 @@ func (s *stack) startMCP(ctx context.Context, t *testing.T) error {
 		// Rekor. The reference stack generates one; this is the fixture's.
 		"--env", "INNSEGL_IDENTITY_SECRET=" + smokeIdentitySecret,
 		"--env", "HOME=/tmp",
-		"--entrypoint", "/innsegl/innsegl",
-		runnerImage, "serve",
 	}
+	if runtime.GOOS == "linux" {
+		args = append(args, "--add-host", smokeUpstreamHost+":host-gateway")
+	}
+	args = append(args, "--entrypoint", "/innsegl/innsegl", runnerImage, "serve")
 	if _, err := dockertest.Docker(ctx, args...); err != nil {
-		return fmt.Errorf("creating the MCP container: %w", err)
+		return fmt.Errorf("creating the core container: %w", err)
 	}
 	for _, network := range []string{"innsegl-spire-admin", ledgerNetwork} {
-		if _, err := dockertest.Docker(ctx, "network", "connect", network, mcpContainer); err != nil {
-			return fmt.Errorf("joining the MCP to %s: %w", network, err)
+		if _, err := dockertest.Docker(ctx, "network", "connect", network, coreContainer); err != nil {
+			return fmt.Errorf("joining the core to %s: %w", network, err)
 		}
 	}
-	if _, err := dockertest.Docker(ctx, "start", mcpContainer); err != nil {
-		return fmt.Errorf("starting the MCP container: %w", err)
+	if _, err := dockertest.Docker(ctx, "start", coreContainer); err != nil {
+		return fmt.Errorf("starting the core container: %w", err)
 	}
 	if err := s.awaitReady(ctx); err != nil {
-		logs, logErr := dockertest.Docker(ctx, "logs", mcpContainer)
+		logs, logErr := dockertest.Docker(ctx, "logs", coreContainer)
 		if logErr != nil {
 			logs = "the server's own logs could not be read either: " + logErr.Error()
 		}
 		return fmt.Errorf("%w\n--- innsegl serve ---\n%s", err, logs)
 	}
-	t.Logf("OPS-004 MCP: serving on %s, health on %s", s.mcpURL, s.healthURL)
+	t.Logf("OPS-004 gateway: serving on %s, core health on %s", s.gatewayURL, s.healthURL)
 	return nil
 }
 
@@ -1045,7 +1050,7 @@ func (s *stack) awaitReady(ctx context.Context) error {
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return fmt.Errorf("the MCP never became ready: %w", last)
+	return fmt.Errorf("the core never became ready: %w", last)
 }
 
 // reportReadiness prints what the adopter's own readiness probe would print.
@@ -1091,7 +1096,7 @@ func (s *stack) stop() {
 			fmt.Fprintf(os.Stderr,
 				"INNSEGL_TEST_KEEP_STACK is set: the shipped compose projects, %s and %s "+
 					"are left running. `make smoke-down` removes them.\n",
-				mcpContainer, ledgerContainer)
+				coreContainer, ledgerContainer)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -1110,7 +1115,7 @@ func (s *stack) stop() {
 }
 
 func (s *stack) teardownContainers(ctx context.Context) {
-	for _, name := range []string{mcpContainer, relayContainer, ledgerContainer} {
+	for _, name := range []string{coreContainer, relayContainer, ledgerContainer} {
 		dockerIgnore(dockertest.Docker(ctx, "rm", "--force", "--volumes", name))
 	}
 	dockerIgnore(dockertest.Docker(ctx, "network", "rm", ledgerNetwork))

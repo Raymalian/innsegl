@@ -48,7 +48,7 @@ var commands = map[string]command{
 		exec:    apiCommand,
 	},
 	"serve": {
-		summary: "run the innsegl MCP server",
+		summary: "run the Innsegl core",
 		exec:    serveCommand,
 	},
 	// The reconciler is IP §6.5's required background component: it expires
@@ -130,12 +130,8 @@ var commands = map[string]command{
 		summary: "read, record and end entries in the trust history (for ca-rotate)",
 		exec:    trustHistoryCommand,
 	},
-	// #264's issuing side. The identity-lifecycle listener was published with
-	// six tools behind it and nothing authenticating a caller; this is the key
-	// file and the mint command that close it. Deliberately not a service: the
-	// point is closing the listener, not building an account system.
 	"admin-credential": {
-		summary: "issue the repository-scoped credential the identity lifecycle requires",
+		summary: "issue a dashboard passkey enrollment code",
 		exec:    adminCredentialCommand,
 	},
 	"accounts": {summary: "manage organisations, enrolment tokens, installations and repository grants", exec: accountsCommand},

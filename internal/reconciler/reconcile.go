@@ -153,14 +153,14 @@ var ErrNoEntry = errors.New("reconciler: the transparency log holds no entry for
 // second event rather than dedupe, so a change needs the old spelling kept as
 // a fallback lookup. ADR-0014 records the same for the reaper's.
 //
-// The first two are `sign_commit`'s, from ADR-0033 decision 5. They are spelled
-// here rather than imported because `internal/mcp` keeps them unexported and
-// this package must not depend on the MCP server to repair its records. The
-// integration case pins them against keys a real `sign_commit` produced, so a
-// divergence fails a test rather than silently forking the chain.
+// The prefixes match the historical staged signer and the current gateway
+// signer. REC-002 compares the repaired record with a normal signing result.
+
 const (
 	signCommitIntentKeyPrefix   = "sign_commit/intent/"
 	signCommitRecordedKeyPrefix = "sign_commit/recorded/"
+	commitPathIntentKeyPrefix   = "commit_sign_payload/intent/"
+	commitPathRecordedKeyPrefix = "commit_sign_payload/recorded/"
 
 	// The reconciler's own namespace, for an intent whose key is not one
 	// sign_commit derived and for the expiry, which sign_commit never writes.
@@ -170,12 +170,15 @@ const (
 
 // RepairKey is the `idempotency_key` a repaired `commit_recorded` carries.
 //
-// When the intent carries `sign_commit`'s derived intent key, the repair
-// carries the RECORDED key that same call would have used — so a repaired
+// When the intent carries a signer's derived intent key, the repair
+// carries the recorded key that same call would have used — so a repaired
 // chain and a chain that never crashed hold the same value in the same member,
 // which is what REC-002's state diff is about. Otherwise the reconciler's own
 // namespace, keyed by the intent, which is unique by construction.
 func RepairKey(intentEventID, intentKey string) string {
+	if rest, derived := strings.CutPrefix(intentKey, commitPathIntentKeyPrefix); derived {
+		return commitPathRecordedKeyPrefix + rest
+	}
 	if rest, derived := strings.CutPrefix(intentKey, signCommitIntentKeyPrefix); derived {
 		return signCommitRecordedKeyPrefix + rest
 	}

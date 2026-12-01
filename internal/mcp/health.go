@@ -252,17 +252,6 @@ type HealthConfig struct {
 	ClockSkewBound time.Duration
 	// Version is reported by both endpoints. Empty means the build version.
 	Version string
-	// AdminCredentialEnforced says whether the identity-lifecycle listener
-	// requires a repository-scoped credential (#264).
-	//
-	// REPORTED ON THE HEALTH LISTENER AND NOWHERE ELSE. doc 05 gives this
-	// process three listeners and the health one is the operator's; a control
-	// whose state nobody can see is one nobody can audit, and "this listener
-	// is open" published on a surface a stranger can reach is an invitation
-	// rather than a report. It is a boolean and not a detail: which keys, from
-	// which file, and how many, are start-up log lines on the operator's own
-	// stream.
-	AdminCredentialEnforced bool
 	// RepoMode is the repository mode this process writes, "literal" or
 	// "pseudonymous" (ADR-0080 decision 5). Reported, never gated on; empty
 	// reads as literal.
@@ -284,7 +273,6 @@ type Health struct {
 	clockSkewBound time.Duration
 	version        string
 	logger         *slog.Logger
-	adminCred      bool
 	repoMode       string
 	reports        func() []HealthReport
 }
@@ -335,7 +323,6 @@ func NewHealth(cfg HealthConfig) (*Health, error) {
 		clockSkewBound: cfg.ClockSkewBound,
 		version:        cfg.Version,
 		logger:         cfg.Logger,
-		adminCred:      cfg.AdminCredentialEnforced,
 		repoMode:       cfg.RepoMode,
 		reports:        cfg.Reports,
 	}
@@ -424,11 +411,6 @@ type Readiness struct {
 	// MissingTools is the part of the IP §4 surface with no binder. Reported,
 	// never a reason to be unready — see Liveness.MissingTools.
 	MissingTools []ToolName
-	// AdminCredentialEnforced says whether the identity-lifecycle listener
-	// requires a repository-scoped credential (#264). It is a REPORT and never
-	// a reason to be unready: a deployment that has not split its listeners
-	// requires no credential and is perfectly ready.
-	AdminCredentialEnforced bool
 	// RepoMode is the repository mode this process writes (ADR-0080).
 	RepoMode string
 	// Reports are the scheduled controls' last results. Reported, never a
@@ -491,13 +473,12 @@ func (h *Health) Ready(ctx context.Context) Readiness {
 	wg.Wait()
 
 	r := Readiness{
-		Ready:                   true,
-		Dependencies:            statuses,
-		ClockSkewBound:          h.clockSkewBound,
-		Version:                 h.version,
-		AdminCredentialEnforced: h.adminCred,
-		RepoMode:                h.repoMode,
-		ObservedAt:              time.Now(),
+		Ready:          true,
+		Dependencies:   statuses,
+		ClockSkewBound: h.clockSkewBound,
+		Version:        h.version,
+		RepoMode:       h.repoMode,
+		ObservedAt:     time.Now(),
 	}
 	for _, s := range statuses {
 		if !s.Reachable {
@@ -668,12 +649,7 @@ type readinessWire struct {
 	ClockSkewBound string             `json:"clock_skew_bound,omitempty"`
 	Dependencies   []DependencyStatus `json:"dependencies"`
 	MissingTools   []ToolName         `json:"missing_tools,omitempty"`
-	// AdminCredential is "enforced" or "absent". Always present, never
-	// omitted: an absent field reads as "this build does not report it", and
-	// the one state an operator must not have to infer is the open one.
-	AdminCredential string `json:"admin_credential"`
-	// RepoMode is "literal" or "pseudonymous", always present for the reason
-	// AdminCredential is (ADR-0080 decision 5).
+	// RepoMode is the repository naming mode (ADR-0080 decision 5).
 	RepoMode string `json:"repo_mode"`
 	// Reports never changes Ready; see HealthConfig.Reports.
 	Reports []HealthReport `json:"reports,omitempty"`
@@ -700,25 +676,15 @@ type livenessWire struct {
 // MarshalJSON renders the readiness report.
 func (r Readiness) MarshalJSON() ([]byte, error) {
 	return json.Marshal(readinessWire{
-		Ready:           r.Ready,
-		Version:         r.Version,
-		ObservedAt:      event.NewTimestamp(r.ObservedAt).String(),
-		ClockSkewBound:  healthDurationString(r.ClockSkewBound),
-		Dependencies:    r.Dependencies,
-		MissingTools:    r.MissingTools,
-		AdminCredential: healthAdminCredentialState(r.AdminCredentialEnforced),
-		RepoMode:        healthRepoMode(r.RepoMode),
-		Reports:         r.Reports,
+		Ready:          r.Ready,
+		Version:        r.Version,
+		ObservedAt:     event.NewTimestamp(r.ObservedAt).String(),
+		ClockSkewBound: healthDurationString(r.ClockSkewBound),
+		Dependencies:   r.Dependencies,
+		MissingTools:   r.MissingTools,
+		RepoMode:       healthRepoMode(r.RepoMode),
+		Reports:        r.Reports,
 	})
-}
-
-// healthAdminCredentialState renders #264's check as the two words an
-// operator reads it by.
-func healthAdminCredentialState(enforced bool) string {
-	if enforced {
-		return "enforced"
-	}
-	return "absent"
 }
 
 // healthRepoMode renders ADR-0080's mode; a process that set none writes

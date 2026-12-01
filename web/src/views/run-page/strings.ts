@@ -110,7 +110,8 @@ export const strings = {
       "the gateway relayed a tool call the harness's telemetry never reported",
     reasonGatewayMissing:
       "the harness's telemetry recorded a tool call the gateway never relayed",
-    reasonSnapshot: "the workspace snapshot disagrees with what the gateway and telemetry recorded",
+    reasonSnapshotMissing: "no workspace snapshot was recorded for this step",
+    reasonSnapshotError: "the workspace snapshot attempt failed",
     reasonGeneric: "the three witnesses do not agree on what happened",
     detailTelemetryMissing: (toolUseId: string) =>
       `Tool call ${toolUseId} is on this run's record; no telemetry event for it arrived within 5 minutes, while telemetry for the steps around it did. Something other than this agent's harness may have used its session.`,
@@ -192,9 +193,14 @@ export const strings = {
     commandsToggle: "Commands",
     withOutputToggle: "With output",
     filterAll: "All",
+    filterView: "Run activity",
+    filterFiles: "Files changed",
     filterSpawned: "Agents started",
     filterCommits: "Commits",
     filterFailed: "Failed",
+    noMatchingSteps: "No steps match this view.",
+    noFileChanges: "No file changes were recorded for this run.",
+    noFileDiff: "No diff was recorded for this step.",
 
     colN: "#",
     colTool: "Tool",

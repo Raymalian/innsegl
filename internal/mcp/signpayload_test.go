@@ -585,6 +585,24 @@ func TestGate2RefusesWhenClaimForItselfErrors(t *testing.T) {
 	requireNoLedgerWrite(t, w)
 }
 
+func TestOPS001CommitSigningPreservesClaimLedgerOutage(t *testing.T) {
+	resolver := spResolver{calls: map[string]commitpath.RelayedCall{
+		spToolUseID: spPendingGitCommit(spRunID),
+	}}
+	outage := Errorf(ClassLedgerUnavailable, spRunID, "ledger disconnected")
+	w := newSPWiring(t, resolver, func(context.Context, string) (signing.Claim, error) {
+		return signing.Claim{}, outage
+	})
+	_, err := SignPayloadForGateway(t.Context(), commitpath.SignRequest{
+		ToolUseID: spToolUseID,
+		Payload:   spPayload(t, spClaim(spRunID), spAuthor, spAuthor),
+	})
+	if failure := Classify(err); failure == nil || failure.Class != ClassLedgerUnavailable || !failure.Retryable {
+		t.Fatalf("expected retryable ledger outage, got %v", err)
+	}
+	requireNoLedgerWrite(t, w)
+}
+
 func TestGate2RefusesWhenTheClaimIsInternallyInconsistent(t *testing.T) {
 	resolver := spResolver{calls: map[string]commitpath.RelayedCall{
 		spToolUseID: spPendingGitCommit(spRunID),
