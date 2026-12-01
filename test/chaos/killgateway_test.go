@@ -4,8 +4,10 @@ package chaos
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,7 +40,7 @@ func TestOPS003GatewayReplaysObservedResultAfterCoreRestart(t *testing.T) {
 		"repo": k9Repo, "branch": "main", "task": "ops-003",
 	})
 
-	first := json.RawMessage(`{"stream":true,"messages":[{"role":"user","content":"Observe one tool invocation"}]}`)
+	first := k9GatewayInvocation(k9GatewayToolID)
 	if reply := g.post(t, "/v1/messages", http.StatusOK, first); !strings.Contains(reply, k9GatewayToolID) {
 		t.Fatalf("model response did not contain the observed tool call: %s", reply)
 	}
@@ -136,13 +138,17 @@ func newK9Gateway(t *testing.T, c *k9Campaign) k9Gateway {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if !bytes.Contains(body.Messages[0].Content, []byte(`"tool_result"`)) {
-			_, writeErr := io.WriteString(w, "event: content_block_start\ndata: "+
-				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"`+k9GatewayToolID+`","name":"Bash","input":{"command":":"}}}`+
-				"\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			if writeErr != nil {
-				t.Logf("sending fixture tool call: %v", writeErr)
-				return
+		var toolIDs string
+		if err := json.Unmarshal(body.Messages[0].Content, &toolIDs); err == nil {
+			for index, id := range strings.Fields(toolIDs) {
+				if !commitpath.IsToolUseID(id) {
+					t.Errorf("invalid fixture tool ID %s", id)
+					return
+				}
+				if _, writeErr := fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":%d,\"content_block\":{\"type\":\"tool_use\",\"id\":%q,\"name\":\"Bash\",\"input\":{\"command\":\":\"}}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", index, id, index); writeErr != nil {
+					t.Logf("sending fixture tool call: %v", writeErr)
+					return
+				}
 			}
 		}
 		if _, err := io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"); err != nil {
@@ -156,15 +162,16 @@ func newK9Gateway(t *testing.T, c *k9Campaign) k9Gateway {
 	}
 	public := filepath.Join(c.workDir, "gateway-certs")
 	return k9Gateway{
-		ca: filepath.Join(public, gateway.CACertFileName), url: "https://" + c.mcpAddr, session: uuid.NewString(),
+		ca: filepath.Join(public, gateway.CACertFileName), url: "https://" + c.listenAddr, session: uuid.NewString(),
 		env: []string{
 			"INNSEGL_LEDGER_DSN=" + c.stack.dsn(),
-			"INNSEGL_GATEWAY_LISTEN=" + c.mcpAddr,
+			"INNSEGL_GATEWAY_LISTEN=" + c.listenAddr,
 			"INNSEGL_GATEWAY_UPSTREAM=" + model.URL,
 			"INNSEGL_GATEWAY_CA_KEY_DIR=" + filepath.Join(c.workDir, "gateway-key"),
 			"INNSEGL_GATEWAY_CA_CERT_DIR=" + public,
 			"INNSEGL_CORE_LOG_DIR=" + filepath.Join(c.workDir, "tool-calls"),
 			"SSL_CERT_FILE=" + modelCA,
+			gateway.EnvSessionEndGrace + "=10ms",
 		},
 	}
 }
@@ -188,24 +195,36 @@ func (g *k9Gateway) start(t *testing.T, c *k9Campaign) {
 
 func (g k9Gateway) post(t *testing.T, route string, status int, payload any) string {
 	t.Helper()
+	code, out, err := g.request(t.Context(), g.session, route, "", payload)
+	if err != nil || code != status {
+		t.Fatalf("gateway %s returned %d, want %d: %s (%v)", route, code, status, out, err)
+	}
+	return out
+}
+
+func (g k9Gateway) request(ctx context.Context, session, route, statement string, payload any) (int, string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		t.Fatal(err)
+		return 0, "", err
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.url+route, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.url+route, bytes.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		return 0, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Claude-Code-Session-Id", g.session)
+	req.Header.Set("X-Claude-Code-Session-Id", session)
+	if statement != "" {
+		req.Header.Set(gateway.StatementHeader, statement)
+	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		t.Fatalf("posting %s: %v", route, err)
+		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != status {
-		t.Fatalf("gateway %s returned %d, want %d: %s (%v)", route, resp.StatusCode, status, out, err)
-	}
-	return string(out)
+	return resp.StatusCode, string(out), err
+}
+
+func k9GatewayInvocation(toolIDs string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"stream":true,"messages":[{"role":"user","content":%q}]}`, toolIDs))
 }
