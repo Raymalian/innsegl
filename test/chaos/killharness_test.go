@@ -618,12 +618,8 @@ func (s *k9RekorStack) stop() []error {
 }
 
 func startK9Rekor(ctx context.Context) (*k9RekorStack, error) {
-	port, err := k9FreePort(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reserve a host port for rekor: %w", err)
-	}
 	suffix := strconv.Itoa(os.Getpid())
-	s := &k9RekorStack{network: "innsegl-kill9-rekor-" + suffix, port: port}
+	s := &k9RekorStack{network: "innsegl-kill9-rekor-" + suffix}
 
 	if _, err := k9Docker(ctx, "network", "create", s.network); err != nil {
 		return s, fmt.Errorf("create the rekor network: %w", err)
@@ -675,7 +671,9 @@ func startK9Rekor(ctx context.Context) (*k9RekorStack, error) {
 	rekor := "innsegl-kill9-rekor-" + suffix
 	if err := s.run(ctx, rekor,
 		"--restart", "on-failure:30",
-		"--publish", "127.0.0.1:"+port+":3000",
+		// Docker allocates the port when it binds it. Choosing one before
+		// starting the database leaves it free for another CI fixture to take.
+		"--publish", "127.0.0.1::3000",
 		k9EnvOr("INNSEGL_TEST_REKOR_IMAGE", k9RekorImage),
 		"serve",
 		"--trillian_log_server.address="+logServer, "--trillian_log_server.port=8090",
@@ -689,6 +687,15 @@ func startK9Rekor(ctx context.Context) (*k9RekorStack, error) {
 	); err != nil {
 		return s, fmt.Errorf("start rekor: %w", err)
 	}
+	mapping, err := k9Docker(ctx, "port", rekor, "3000/tcp")
+	if err != nil {
+		return s, fmt.Errorf("read the published rekor port: %w", err)
+	}
+	host, port, err := net.SplitHostPort(mapping)
+	if err != nil || host != "127.0.0.1" || port == "" || port == "0" {
+		return s, fmt.Errorf("invalid published rekor address %q", mapping)
+	}
+	s.port = port
 	return s, s.awaitRekor(ctx, 3*time.Minute)
 }
 
