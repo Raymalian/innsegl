@@ -307,6 +307,14 @@ type campaign struct {
 // SPIRE and a real process to kill.
 func requireCrashCampaign(t *testing.T) *campaign {
 	t.Helper()
+	c := requireCrashDependencies(t)
+	c.binary = buildServer(t)
+	c.pemDir = c.writeAdminPEMs(t)
+	return c
+}
+
+func requireCrashDependencies(t *testing.T) *campaign {
+	t.Helper()
 
 	ctx := context.Background()
 	if err := dockertest.Usable(ctx); err != nil {
@@ -340,9 +348,6 @@ func requireCrashCampaign(t *testing.T) *campaign {
 	c.pool = openCrashPool(t, c.dsn)
 	c.idem = mcp.NewIdempotencyStore(c.pool, mcp.WithIdempotencyLease(crashLease))
 	c.admin = s.adminClient(t)
-	c.binary = buildServer(t)
-	c.pemDir = c.writeAdminPEMs(t)
-
 	before, err := s.allEntrySPIFFEIDs(context.Background())
 	if err != nil {
 		t.Fatalf("reading the SPIRE datastore before the campaign: %v", err)
