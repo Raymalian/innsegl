@@ -122,12 +122,7 @@ func TestENG007GatewayReplaysRegistrationWithEntryAndPendingReply(t *testing.T) 
 	}()
 
 	registered := c.awaitGatewayCrashEvent(t, event.EventTypeRunRegistered, "", proxy)
-	key, _ := registered[event.FieldIdempotencyKey].(string)
-	runID, _ := registered[event.FieldRunID].(string)
-	spiffeID, _ := registered[event.FieldSpiffeID].(string)
-	if key == "" || runID == "" || spiffeID == "" {
-		t.Fatalf("registration event lacks the replay key or identity: %v", registered)
-	}
+	key, runID, _ := gatewayRegistrationFields(t, registered)
 	parked, release := c.parkedOnTheReply(t, key)
 	defer release()
 	if alreadyDone, err := parked(t.Context()); err != nil || alreadyDone {
@@ -189,11 +184,7 @@ func TestENG007GatewayReplaysRegistrationWithRecordedReply(t *testing.T) {
 		t.Fatalf("expected one registration before the model reply: %v", records)
 	}
 	registered := records[0]
-	key, _ := registered[event.FieldIdempotencyKey].(string)
-	runID, _ := registered[event.FieldRunID].(string)
-	if key == "" || runID == "" {
-		t.Fatalf("registration event lacks the replay key or run: %v", registered)
-	}
+	key, runID, _ := gatewayRegistrationFields(t, registered)
 	c.cleanupGatewayRegistrationEntry(t, spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: runID})
 	before, found := c.idemRecord(t, key)
 	if !found || before.Status != crashCompleted || len(before.Response) == 0 {
@@ -223,11 +214,20 @@ func (c *campaign) cleanupGatewayRegistrationEntry(t *testing.T, ref spire.RunRe
 	})
 }
 
+func gatewayRegistrationFields(t *testing.T, registered event.Fields) (key, runID, spiffeID string) {
+	t.Helper()
+	key, keyOK := registered[event.FieldIdempotencyKey].(string)
+	runID, runOK := registered[event.FieldRunID].(string)
+	spiffeID, identityOK := registered[event.FieldSpiffeID].(string)
+	if !keyOK || !runOK || !identityOK || key == "" || runID == "" || spiffeID == "" {
+		t.Fatalf("registration event lacks the replay key or identity: %v", registered)
+	}
+	return key, runID, spiffeID
+}
+
 func (c *campaign) assertGatewayRegistrationReplay(t *testing.T, replay gatewayCrashHTTP, registered event.Fields, originalReply []byte) {
 	t.Helper()
-	key, _ := registered[event.FieldIdempotencyKey].(string)
-	runID, _ := registered[event.FieldRunID].(string)
-	spiffeID, _ := registered[event.FieldSpiffeID].(string)
+	key, runID, spiffeID := gatewayRegistrationFields(t, registered)
 	replay.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
 	completed, found := c.idemRecord(t, key)
 	if !found || completed.Status != crashCompleted {
