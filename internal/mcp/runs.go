@@ -54,17 +54,8 @@ type CredentialRun struct {
 	// Repo is `run_registered`'s own `repo`: doc 02 §5's host/org/name, as the
 	// registration recorded it (ADR-0045).
 	//
-	// It is held because it is what an admin credential is scoped to (#264):
-	// the three tools that take a run id answer a caller whose credential is
-	// for another repository exactly as they answer a run that does not exist,
-	// and they need the run's repository to make that comparison.
-	//
-	// EMPTY IS POSSIBLE AND IS NOT AN ERROR. `repo` became required at append
-	// under ADR-0045; a run registered before that has none on the chain, and
-	// refusing to read such a run would make history unreadable to close a
-	// gap that is about new calls. It is empty, and adminScopeAdmits refuses
-	// it under any credential — a run that cannot be shown to be in this
-	// credential's repository is not in it.
+	// Runs recorded before ADR-0045 may have no repository. Their history
+	// remains readable even though new registrations require a repository.
 	Repo string
 	// Branch, ParentRunID, ForkedFromRunID and IdempotencyKey are
 	// `run_registered`'s own members of those names, as recorded; empty when
@@ -204,10 +195,6 @@ func credentialLedgerError(runID string, err error) error {
 // plainest gate: the run exists, is not retired, and the identity the
 // directory named is the run's own.
 type runGate struct {
-	// scoped answers a run outside the caller's admin credential exactly as a
-	// run that does not exist (#264). sign_commit leaves it off: it is not
-	// served behind an admin credential.
-	scoped bool
 	// retiredDetail replaces the default tail of the retired-run refusal.
 	retiredDetail string
 	// activeAt, when set, also requires the run to be RunActive at that
@@ -230,12 +217,7 @@ func resolveRun(ctx context.Context, runs CredentialRuns, runID string, g runGat
 	if err != nil {
 		return CredentialRun{}, "", credentialLedgerError(runID, err)
 	}
-	// A run this caller's credential does not authorise is answered EXACTLY as
-	// a run that does not exist (#264): same class, same message, from the
-	// same line. A run id is public in every Agent-Run trailer, so a
-	// distinguishable answer would be an oracle over which repository holds
-	// it. With no credential in force adminScopeAdmits is true.
-	if !found || (g.scoped && !adminScopeAdmits(ctx, run.Repo)) {
+	if !found {
 		return CredentialRun{}, "", Errorf(ClassRunNotFound, runID, "no run %q", runID)
 	}
 	if run.Retired() {

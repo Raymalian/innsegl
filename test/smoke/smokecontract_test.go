@@ -64,15 +64,16 @@ func TestOPS005TheREADMEIsWhatTheSmokeCommandRuns(t *testing.T) {
 	}
 	rules := string(makefile)
 
-	if !strings.Contains(rules, "\nsmoke:") {
-		t.Error("the Makefile declares no `smoke` target. doc 08 names `make smoke` " +
+	if !strings.Contains(rules, "\nsmoke:\n") {
+		t.Fatal("the Makefile declares no `smoke` target. doc 08 names `make smoke` " +
 			"as the compatibility surface by that exact spelling.")
 	}
 	// The target must run OPS-004 and nothing renamed. `make smoke` and
 	// TestOPS004FreshCloneBootstrap are two names for one thing; if they ever
 	// stop being, the release gate is measuring a command nobody runs.
-	for _, want := range []string{"./test/smoke", "TestOPS004"} {
-		if !strings.Contains(rules, want) {
+	smokeRecipe := strings.SplitN(strings.SplitN(rules, "\nsmoke:\n", 2)[1], "\n\n", 2)[0]
+	for _, want := range []string{"-tags destructive", "./test/smoke", "TestOPS004"} {
+		if !strings.Contains(smokeRecipe, want) {
 			t.Errorf("the Makefile's smoke target does not mention %q; `make smoke` "+
 				"must run OPS-004 itself", want)
 		}

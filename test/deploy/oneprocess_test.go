@@ -34,6 +34,7 @@ func TestRM207OneProcessKeepsWhatTheFoldedServicesHad(t *testing.T) {
 	t.Setenv("INNSEGL_REBASE_REPOS", "example.test/org/name")
 	t.Setenv("INNSEGL_WRITES_REPOS", "example.test/org/name")
 	t.Setenv("INNSEGL_MCP_ALSO", "")
+	t.Setenv("INNSEGL_CORE_ALSO", "")
 	files := []string{"deploy/compose/innsegl.yml"}
 	separate := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", []string{"separate"}, files...)
 	plain := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", nil, files...)

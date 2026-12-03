@@ -290,7 +290,7 @@ Flags:
   -account string
     	the organisation's id: the ID column of innsegl accounts list
   -body-dir string
-    	the core's captured bodies; the bodies of runs in each erased repository are removed ($INNSEGL_MCP_LOG_DIR)
+        the core's captured bodies; the bodies of runs in each erased repository are removed ($INNSEGL_CORE_LOG_DIR)
   -by string
     	the owner who asked; refused unless they are a live owner (default: the operator)
   -dsn string

@@ -1352,3 +1352,18 @@ func TestHealthLogsAResponseItCouldNotWrite(t *testing.T) {
 		t.Fatalf("a response that could not be written was discarded silently: %q", logged.String())
 	}
 }
+
+func TestENG013ReadinessOmitsRetiredAdminCredential(t *testing.T) {
+	h := healthWithFakes(t, HealthConfig{})
+	ready := h.Ready(t.Context())
+	if !ready.Ready {
+		t.Fatal("healthy dependencies did not produce ready")
+	}
+	body, err := json.Marshal(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"admin_credential"`) {
+		t.Fatal("readiness still reports the retired admin credential")
+	}
+}

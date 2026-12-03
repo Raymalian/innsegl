@@ -184,6 +184,10 @@ func SignPayloadForGateway(
 	}
 	claim, err := cfg.claimFor(ctx, runID)
 	if err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && failure.Class == ClassLedgerUnavailable {
+			return commitpath.SignResponse{}, err
+		}
 		return commitpath.SignResponse{}, Errorf(ClassInvariantViolation, runID,
 			"no claim for run %s: %v", runID, err)
 	}

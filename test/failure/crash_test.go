@@ -5,7 +5,6 @@
 package failure
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,8 +16,10 @@ import (
 	"time"
 
 	"innsegl.dev/innsegl/internal/event"
+	"innsegl.dev/innsegl/internal/identity"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/mcp"
+	"innsegl.dev/innsegl/internal/rundir"
 	"innsegl.dev/innsegl/internal/spire"
 )
 
@@ -894,13 +895,38 @@ func (c *campaign) verifyChainNow(t *testing.T, records []event.Fields) {
 // "adopt the entry an earlier execution created" branch is reached without a
 // crash.
 func TestMCP011PruningTheRecordedReplyReopensTheKeyAndStillMintsOneIdentity(t *testing.T) {
-	c := requireCrashCampaign(t)
+	c := requireCrashDependencies(t)
 	key := c.name("prune")
-	args := c.registerArgs(key)
-
-	original, _ := c.callSucceeds(t, mcp.ToolRegisterAgent, args)
-	var before registerReply
-	decodeInto(t, original, &before)
+	runs, err := rundir.New(rundir.Config{Events: c.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pseudonyms, err := identity.New(identity.ModeLiteral, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	restore, err := mcp.ConfigureRegisterAgent(mcp.RegisterAgentConfig{
+		Runs: runs, Identities: c.admin, Ledger: c.store, Idempotency: c.idem,
+		ParentID: c.stack.parentID, Pseudonyms: pseudonyms,
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	input := mcp.GatewayRegistration{
+		AgentType: crashAgentType, TaskID: crashTaskID, IdempotencyKey: key, Repo: v2Repo, Branch: v2Branch,
+	}
+	register := func() mcp.GatewayRegisteredRun {
+		t.Helper()
+		out, regErr := mcp.RegisterRunForGateway(t.Context(), input)
+		if regErr != nil {
+			t.Fatal(regErr)
+		}
+		return out
+	}
+	before := register()
 	if before.RunID == "" || before.SPIFFEID == "" || before.ExpiresAt == "" {
 		t.Fatalf("register_agent returned %+v; IP §4 requires all three members", before)
 	}
@@ -914,24 +940,20 @@ func TestMCP011PruningTheRecordedReplyReopensTheKeyAndStillMintsOneIdentity(t *t
 
 	// The control's positive half: while the reply IS recorded, a repeat is
 	// answered from it.
-	withStore, _ := c.callSucceeds(t, mcp.ToolRegisterAgent, args)
-	c.sameReply(t, "the sensitivity control", "the original reply and a repeat while it is recorded",
-		original, withStore)
-	c.requireOriginalReply(t, "the sensitivity control", withStore, rec.Response)
+	now = now.Add(time.Minute)
+	if replay := register(); replay != before {
+		t.Fatalf("replay changed the original reply: got %+v, want %+v", replay, before)
+	}
+	var stored registerReply
+	if decodeErr := json.Unmarshal(rec.Response, &stored); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if stored.RunID != before.RunID || stored.SPIFFEID != before.SPIFFEID || stored.ExpiresAt != before.ExpiresAt {
+		t.Fatalf("recorded reply did not match the registration: %+v", stored)
+	}
 
 	c.pruneIdempotency(t, key)
-
-	reran, _ := c.callSucceeds(t, mcp.ToolRegisterAgent, args)
-	var after registerReply
-	decodeInto(t, reran, &after)
-
-	// (1) The comparison the campaign leans on is sensitive.
-	if bytes.Equal(canonical(t, original), canonical(t, reran)) {
-		t.Fatalf("with the recorded reply deleted, register_agent still answered %s — identical "+
-			"to the reply it gave before. Then the campaign's byte-identity check would pass "+
-			"whether or not the store held anything, and it is not measuring the store.",
-			canonical(t, reran))
-	}
+	after := register()
 	if after.ExpiresAt == before.ExpiresAt {
 		t.Fatalf("the re-execution reported the same expires_at %q; it was expected to read a "+
 			"fresh TTL off the entry it adopted", after.ExpiresAt)
@@ -952,13 +974,10 @@ func TestMCP011PruningTheRecordedReplyReopensTheKeyAndStillMintsOneIdentity(t *t
 	if n := countKeyed(records, key); n != 1 {
 		t.Fatalf("%d events carry idempotency_key %q, want exactly 1", n, key)
 	}
-	if !c.hasEntry(t, crashRunRef(before.RunID)) {
-		t.Fatalf("SPIRE holds no entry for run %q after the re-execution", before.RunID)
-	}
+	c.entryCensus(t)
 	c.verifyChainNow(t, records)
-	t.Logf("with the recorded reply pruned, register_agent re-executed and answered %s instead "+
-		"of %s, and the chain still holds exactly one run_registered for %s with exactly one "+
-		"SPIRE entry", canonical(t, reran), canonical(t, original), before.RunID)
+	t.Logf("pruning changed the registration expiry from %s to %s while preserving one event and one SPIRE entry for %s",
+		before.ExpiresAt, after.ExpiresAt, before.RunID)
 }
 
 // ---------------------------------------------------------------------------
