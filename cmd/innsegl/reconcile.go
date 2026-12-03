@@ -263,7 +263,7 @@ func runReconcileLoop(ctx context.Context, args []string, stdout, stderr io.Writ
 				"(#169): the content a run REPORTS writing is checked against the trees it "+
 				"SIGNED, so a reported write becomes falsifiable. Empty leaves it OFF "+
 				"($"+envWritesLogDir+")")
-		toolBodyDir = fs.String("tool-body-dir", os.Getenv(envObserveBodyDir),
+		toolBodyDir = fs.String("tool-body-dir", coreEnv(envObserveBodyDir),
 			"the gateway's retained tool-call bodies, read-only. Turns on the check that "+
 				"every git commit an agent made was signed (#389), and lets the landing "+
 				"report read a commit's own result (#388). Empty leaves the first OFF "+

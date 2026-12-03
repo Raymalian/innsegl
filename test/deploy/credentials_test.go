@@ -174,8 +174,7 @@ func renderAll(t *testing.T, files ...string) deploytest.ComposeDoc {
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(),
 		"INNSEGL_SPIRE_JWT_ISSUER=http://spire-oidc:8080",
-		"INNSEGL_SPIRE_PARENT_ID=unset",
-		"INNSEGL_MCP_ADMIN_LISTEN=0.0.0.0:8090")
+		"INNSEGL_SPIRE_PARENT_ID=unset")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

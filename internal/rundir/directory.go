@@ -208,13 +208,8 @@ func (d *Directory) CredentialRun(ctx context.Context, runID string) (mcp.Creden
 			//
 			// It is required at append today, so every run registered since
 			// ADR-0045 has one. A run registered before it does not, and
-			// refusing that run here would make a tool unable to read history
-			// it has always been able to read. Absent leaves the member empty,
-			// which mcp.adminScopeAdmits refuses under every credential: a run
-			// that cannot be shown to be in a credential's repository is not
-			// in it (#264).
-			//nolint:errcheck // an absent member reads as empty, which is
-			// exactly what a pre-ADR-0045 run has and what the tools refuse.
+			// refusing that run here would make historical records unreadable.
+			//nolint:errcheck // an absent member reads as empty for a pre-ADR-0045 run.
 			run.Repo, _ = rec[event.FieldRepo].(string)
 			// The rest of what a replay of this registration must repeat
 			// exactly (RM-334, #532), read as tolerantly as the repository:

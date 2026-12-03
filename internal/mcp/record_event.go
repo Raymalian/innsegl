@@ -276,7 +276,7 @@ type toolCallLedger interface {
 func appendToolCall(ctx context.Context, runs CredentialRuns, lg toolCallLedger, tc toolCall) (event.Fields, error) {
 	// The one run gate, scoped (#264): a run this caller's credential does
 	// not authorise reads exactly as a run that does not exist.
-	run, spiffeID, err := resolveRun(ctx, runs, tc.runID, runGate{scoped: true})
+	run, spiffeID, err := resolveRun(ctx, runs, tc.runID, runGate{})
 	if err != nil {
 		return nil, err
 	}

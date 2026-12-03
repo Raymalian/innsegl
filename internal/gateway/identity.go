@@ -40,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -784,6 +785,8 @@ func (g *IdentityGuard) refuseErr(step string, err error) *Refusal {
 		return unavailable("the database is unavailable (SQLSTATE " + pgErr.Code + ")")
 	case errors.Is(err, errMappingNotStored):
 		return unavailable("the gateway's run mapping could not be stored")
+	case !classified && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
+		return unavailable("a dependency closed the connection")
 	case errors.As(err, &netErr):
 		return unavailable("a dependency could not be reached")
 	}

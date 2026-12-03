@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,13 +17,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"innsegl.dev/innsegl/internal/commitpath"
 	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/identity"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/mcp"
+	"innsegl.dev/innsegl/internal/mirror"
 	"innsegl.dev/innsegl/internal/reconciler"
 	"innsegl.dev/innsegl/internal/rundir"
 	"innsegl.dev/innsegl/internal/signing"
@@ -41,28 +41,9 @@ import (
 //
 // # How each crash window is produced
 //
-// Both are produced by driving the SHIPPED `sign_commit` tool over the shipped
-// MCP transport, and breaking exactly one thing at the moment ADR-0033 says
-// the window opens.
-//
-//	B → C   the tool's `Ledger` refuses the `commit_recorded` append and
-//	        nothing else. Phase A ran, Phase B ran — a real certificate, a real
-//	        commit object, a real Rekor entry — and Phase C did not. That is
-//	        the same DURABLE residue a SIGKILL between B and C leaves, because
-//	        Phase C's only effect on durable state is that append, and it is
-//	        controllable to the exact boundary rather than to a sleep.
-//	        The residue is then asserted directly, in all four places: the
-//	        intent is on the chain, the commit object exists, Rekor holds its
-//	        entry, and no `commit_recorded` names the intent.
-//
-//	A → B   Fulcio is STOPPED and the tool is handed a Sigstore probe that
-//	        still answers healthy. ADR-0033 gate 7 probes Sigstore before Phase
-//	        A precisely so an outage does not leave an intent behind; a stale
-//	        probe is exactly the physical case it cannot cover, which ADR-0033
-//	        names in as many words — "Fulcio can die between gate 7 and `git
-//	        commit`; that residue is the A → B window". So the outage is real,
-//	        gitsign's failure is real, and the intent is really dangling. It is
-//	        the same shape RM-034 used for SIG-003 (ADR-0032).
+// Both arms call the gateway's commit-sign engine. In the B → C arm, a
+// hosted core keeps the signed object in its mirror before the ledger refuses
+// the record. The local A → B arm stops Fulcio, leaving only the intent.
 
 const (
 	integrationTimeout = 25 * time.Minute
@@ -99,7 +80,8 @@ func (c *crashAtPhaseC) Append(ctx context.Context, body event.Fields) (event.Fi
 		}
 		c.mu.Unlock()
 		if armed {
-			return nil, errors.New("the ledger went away between Phase B and Phase C")
+			return nil, &ledger.StoreError{Class: ledger.ClassLedgerUnavailable, Op: "append", Retryable: true,
+				Err: errors.New("the ledger went away between Phase B and Phase C")}
 		}
 	}
 	return c.store.Append(ctx, body)
@@ -112,14 +94,6 @@ func (c *crashAtPhaseC) Append(ctx context.Context, body event.Fields) (event.Fi
 func (c *crashAtPhaseC) EventByIdempotencyKey(ctx context.Context, key string) (event.Fields, bool, error) {
 	return c.store.EventByIdempotencyKey(ctx, key)
 }
-
-// healthyWhileStopped is ADR-0024's probe, frozen in the "reachable" answer.
-// It stands in for the probe having run a moment before Fulcio died — the one
-// case ADR-0033 gate 7 says it cannot cover, and therefore the A → B window.
-type healthyWhileStopped struct{}
-
-func (healthyWhileStopped) ProbeSigning(context.Context) error      { return nil }
-func (healthyWhileStopped) ProbeTransparency(context.Context) error { return nil }
 
 // openEntries is the SPIRE registration-entry gate. Whether SPIRE still holds
 // an entry is get_credential's and TC-SPI's subject and is measured there; this
@@ -172,15 +146,16 @@ func (m stackMinter) MintJWTSVID(ctx context.Context, spiffeID, audience string)
 
 // world is everything one integration case runs against.
 type world struct {
-	stack   *stack
-	store   *ledger.Store
-	session *sdk.ClientSession
-	root    string
-	crash   *crashAtPhaseC
-	signers mcp.SignCommitSigners
-	runs    mcp.CredentialRuns
-	idem    *mcp.IdempotencyStore
-	sigOK   mcp.HealthSigstore
+	stack      *stack
+	store      *ledger.Store
+	resolver   *adpResolver
+	mirrorRoot string
+	root       string
+	crash      *crashAtPhaseC
+	signers    mcp.SignCommitSigners
+	runs       mcp.CredentialRuns
+	idem       *mcp.IdempotencyStore
+	sigOK      mcp.HealthSigstore
 }
 
 // TestREC001And002And005AgainstRealSigstoreAndARealChain is the whole of this
@@ -215,17 +190,17 @@ func TestREC001And002And005AgainstRealSigstoreAndARealChain(t *testing.T) {
 	// measured against, so it runs first and through the same shipped tool.
 	// -----------------------------------------------------------------------
 	clean := w.run(ctx, t, "run-clean")
-	w.configureSignCommit(t, w.crash.store, w.sigOK)
+	w.configureSignCommit(t, w.crash.store)
 	cleanOut := w.signOK(ctx, t, clean, "the run that never crashed")
 
 	// -----------------------------------------------------------------------
 	// The B → C window, produced by refusing exactly the Phase C append.
 	// -----------------------------------------------------------------------
 	crashed := w.run(ctx, t, "run-crashed")
-	w.configureSignCommit(t, w.crash, w.sigOK)
+	w.configureSignCommit(t, w.crash)
 	w.crash.arm(true)
-	if wire := w.signExpectingFailure(ctx, t, crashed, "the run that crashed"); wire == "" {
-		t.Fatal("sign_commit succeeded with Phase C refused")
+	if _, signErr := w.callSign(ctx, t, crashed, "the run that crashed", true); signErr == nil || mcp.Classify(signErr).Class != mcp.ClassLedgerUnavailable {
+		t.Fatalf("expected a Phase C ledger failure, got %v", signErr)
 	}
 	w.crash.arm(false)
 	if w.crash.fired != 1 {
@@ -238,11 +213,12 @@ func TestREC001And002And005AgainstRealSigstoreAndARealChain(t *testing.T) {
 	if recs := eventsOfType(ctx, t, store, crashed.runID, event.EventTypeCommitRecorded); len(recs) != 0 {
 		t.Fatalf("the crashed run already holds %d commit_recorded events", len(recs))
 	}
-	crashedHead := git(t, crashed.worktree, "rev-parse", "HEAD")
-	if !strings.Contains(git(t, crashed.worktree, "cat-file", "commit", "HEAD"), "gpgsig ") {
-		t.Fatal("the crashed run's commit carries no signature; the B → C window was not reached")
+	crashedMirror := w.mirrorDir(crashed)
+	crashedHead := git(t, crashedMirror, "for-each-ref", "--format=%(objectname)", mirror.SignedRefPrefix)
+	if !strings.Contains(git(t, crashedMirror, "cat-file", "commit", crashedHead), "gpgsig ") {
+		t.Fatal("the mirror is missing a signed commit before Phase C")
 	}
-	crashedTree := git(t, crashed.worktree, "rev-parse", "HEAD^{tree}")
+	crashedTree := git(t, crashedMirror, "rev-parse", crashedHead+"^{tree}")
 	if got := member[string](t, crashedIntent, event.FieldTreeHash); got != crashedTree {
 		t.Fatalf("the intent names tree %s and HEAD's tree is %s", got, crashedTree)
 	}
@@ -256,10 +232,10 @@ func TestREC001And002And005AgainstRealSigstoreAndARealChain(t *testing.T) {
 	if _, serr := st.compose(ctx, st.sigFiles, "stop", "fulcio"); serr != nil {
 		t.Fatalf("stopping fulcio: %v", serr)
 	}
-	w.configureSignCommit(t, w.crash.store, healthyWhileStopped{})
+	w.configureSignCommit(t, w.crash.store)
 	objectsBefore := commitObjects(t, dangling.worktree)
-	if wire := w.signExpectingFailure(ctx, t, dangling, "the run whose CA died"); wire == "" {
-		t.Fatal("sign_commit succeeded with Fulcio stopped")
+	if _, signErr := w.callSign(ctx, t, dangling, "the run whose CA died", false); signErr == nil || mcp.Classify(signErr).Class != mcp.ClassSigningUnavailable {
+		t.Fatalf("expected a Fulcio outage, got %v", signErr)
 	}
 	if got := commitObjects(t, dangling.worktree); got != objectsBefore {
 		t.Fatalf("the repository gained a commit object with Fulcio down: %d -> %d "+
@@ -287,9 +263,13 @@ func TestREC001And002And005AgainstRealSigstoreAndARealChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGitWorkspace: %v", err)
 	}
+	mirrors, err := reconciler.NewMirrorRepos(w.mirrorRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	build := func(expireAfter time.Duration) *reconciler.Reconciler {
 		r, nerr := reconciler.New(reconciler.Config{
-			Ledger: store, Appender: store, Repos: repos, Log: log,
+			Ledger: store, Appender: store, Repos: recoveryRepos{Repos: repos, hosted: mirrors, hostedRepo: crashed.repo}, Log: log,
 			TrustDomain: harnessTrustDomain, ExpireAfter: expireAfter,
 			Alert: func(_ context.Context, f reconciler.Finding) {
 				t.Logf("alert: %s %s: %s", f.Outcome, f.IntentEventID, f.Detail)
@@ -470,7 +450,6 @@ func (p projection) normalise(t *testing.T) []event.Fields {
 		p.run.runID:    "<run_id>",
 		p.run.spiffeID: "<spiffe_id>",
 		p.run.repo:     "<repo>",
-		p.run.key:      "<idempotency_key>",
 		p.commitSHA:    "<commit_sha>",
 		p.rekorUUID:    "<rekor_entry_uuid>",
 	}
@@ -489,7 +468,7 @@ func (p projection) normalise(t *testing.T) []event.Fields {
 	// that must agree, so the digest is replaced and the prefix is not.
 	for _, rec := range p.events {
 		if k, ok := rec[event.FieldIdempotencyKey].(string); ok {
-			if rest, found := strings.CutPrefix(k, "sign_commit/intent/"); found {
+			if rest, found := strings.CutPrefix(k, "commit_sign_payload/intent/"); found {
 				subst[rest] = "<key_digest>"
 			}
 		}
@@ -587,9 +566,7 @@ type testRun struct {
 	spiffeID string
 	repo     string
 	worktree string
-	key      string
 	staged   string
-	taskRef  string
 }
 
 type signResult struct {
@@ -627,10 +604,12 @@ func newWorld(ctx context.Context, t *testing.T, st *stack, store *ledger.Store,
 	t.Cleanup(pool.Close)
 
 	w := &world{
-		stack: st,
-		store: store,
-		root:  t.TempDir(),
-		crash: &crashAtPhaseC{store: store},
+		stack:      st,
+		store:      store,
+		root:       t.TempDir(),
+		mirrorRoot: t.TempDir(),
+		resolver:   &adpResolver{calls: make(map[string]commitpath.RelayedCall)},
+		crash:      &crashAtPhaseC{store: store},
 		signers: mcp.NewGitsignSigners(signing.Config{
 			FulcioURL:   st.fulcioURL,
 			RekorURL:    st.rekorURL,
@@ -643,20 +622,6 @@ func newWorld(ctx context.Context, t *testing.T, st *stack, store *ledger.Store,
 		sigOK: sigstore,
 	}
 
-	srv, err := mcp.New(mcp.Config{Version: "v0.0.0-reconciler"})
-	if err != nil {
-		t.Fatalf("mcp.New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-
-	client := sdk.NewClient(&sdk.Implementation{Name: "innsegl-reconciler-test", Version: "v0"}, nil)
-	session, err := client.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: httpSrv.URL}, nil)
-	if err != nil {
-		t.Fatalf("connecting to %s: %v", httpSrv.URL, err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	w.session = session
 	return w
 }
 
@@ -672,31 +637,46 @@ func literalIdentity(t *testing.T) *identity.Pseudonymiser {
 	return p
 }
 
-func (w *world) configureSignCommit(t *testing.T, appender mcp.SignCommitLedger, probe mcp.HealthSigstore) {
-	t.Helper()
-	workspace, err := mcp.NewWorkspace(w.root)
-	if err != nil {
-		t.Fatalf("NewWorkspace: %v", err)
+type recoveryRepos struct {
+	reconciler.Repos
+	hosted     reconciler.Repos
+	hostedRepo string
+}
+
+func (r recoveryRepos) SignedCommitsWithTree(ctx context.Context, repo, tree string) ([]string, error) {
+	if repo == r.hostedRepo {
+		return r.hosted.SignedCommitsWithTree(ctx, repo, tree)
 	}
-	restore, err := mcp.ConfigureSignCommit(mcp.SignCommitConfig{
-		Runs:        w.runs,
-		Ledger:      appender,
-		Idempotency: w.idem,
-		Workspace:   workspace,
-		Sigstore:    probe,
-		Credentials: mcp.SignCommitThroughGetCredential{},
-		Signers:     w.signers,
-		AuthorName:  testAuthorName,
-		AuthorEmail: testAuthorEmail,
-		// Identity mode `literal`: this harness seeds literal SPIFFE IDs and
-		// asserts against them. RM-079's pseudonymous default is measured in
-		// internal/mcp (PRI-003) and in test/smoke (PRI-004).
-		Pseudonyms: literalIdentity(t),
+	return r.Repos.SignedCommitsWithTree(ctx, repo, tree)
+}
+
+func (w *world) configureSignCommit(t *testing.T, appender mcp.SignCommitLedger) {
+	t.Helper()
+	pseudonyms := literalIdentity(t)
+	restore, err := mcp.ConfigureCommitSigner(mcp.SignCommitConfig{
+		Runs: w.runs, Ledger: appender, Idempotency: w.idem, Sigstore: w.sigOK,
+		Credentials: mcp.SignCommitThroughGetCredential{}, Signers: w.signers, Pseudonyms: pseudonyms,
 	})
 	if err != nil {
-		t.Fatalf("ConfigureSignCommit: %v", err)
+		t.Fatal(err)
 	}
 	t.Cleanup(restore)
+	restoreClaim, err := mcp.ConfigureCommitClaim(mcp.CommitClaimConfig{Runs: w.runs, Pseudonyms: pseudonyms})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restoreClaim)
+	mirrors, err := mirror.New(w.mirrorRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restorePayload, err := mcp.ConfigureSignPayload(mcp.SignPayloadConfig{
+		Resolver: w.resolver, ClaimFor: mcp.CommitClaimForRun, Mirror: mirrors,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restorePayload)
 }
 
 // register seeds one run_registered for runID in repo, and returns the run's
@@ -736,6 +716,7 @@ func (w *world) run(ctx context.Context, t *testing.T, runID string) testRun {
 		t.Fatal(err)
 	}
 	git(t, worktree, "init", "-q", "-b", "main")
+	git(t, worktree, "remote", "add", "origin", "https://"+repo)
 	git(t, worktree, "config", "user.name", testAuthorName)
 	git(t, worktree, "config", "user.email", testAuthorEmail)
 	// A body unique to the run, so two runs can never share a tree hash and
@@ -749,64 +730,48 @@ func (w *world) run(ctx context.Context, t *testing.T, runID string) testRun {
 
 	return testRun{
 		runID: runID, spiffeID: spiffeID, repo: repo, worktree: worktree,
-		key: "sign-" + runID, staged: staged, taskRef: testTaskRef,
+		staged: staged,
 	}
 }
 
-func (w *world) callSign(ctx context.Context, t *testing.T, r testRun, message string) *sdk.CallToolResult {
+func (w *world) mirrorDir(run testRun) string {
+	return filepath.Join(w.mirrorRoot, filepath.FromSlash(run.repo)+".git")
+}
+
+func (w *world) callSign(ctx context.Context, t *testing.T, r testRun, message string, hosted bool) (commitpath.SignResponse, error) {
 	t.Helper()
-	res, err := w.session.CallTool(ctx, &sdk.CallToolParams{
-		Name: string(mcp.ToolSignCommit),
-		Arguments: map[string]any{
-			"run_id":          r.runID,
-			"repo":            r.repo,
-			"staged_ref":      r.staged,
-			"message":         message,
-			"task_ref":        r.taskRef,
-			"idempotency_key": r.key,
-		},
-	})
-	if err != nil {
-		t.Fatalf("tools/call sign_commit: transport failure: %v", err)
+	id := "toolu_" + strings.ReplaceAll(r.runID, "-", "_")
+	call := commitpath.RelayedCall{
+		RunID: r.runID, WorkingDirectory: r.worktree, Tool: "Bash",
+		Input: json.RawMessage(`{"command":"git commit"}`), ObservedAt: time.Now(),
 	}
-	return res
+	if hosted {
+		call.Installation = strings.Repeat("a", 32)
+		dir := w.mirrorDir(r)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "init", "--bare", "-q")
+		git(t, r.worktree, "push", dir, r.staged+":"+commitpath.StagingRef(call.Installation, id))
+	}
+	w.resolver.calls[id] = call
+	claim, err := mcp.CommitClaimForRun(ctx, r.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := rootCommitPayload(t, claim, r.staged, message)
+	return mcp.SignPayloadForGateway(ctx, commitpath.SignRequest{
+		ToolUseID: id, Payload: payload, Args: []string{"--status-fd=2", "-bsau", testAuthorName + " <" + testAuthorEmail + ">"},
+	})
 }
 
 func (w *world) signOK(ctx context.Context, t *testing.T, r testRun, message string) signResult {
 	t.Helper()
-	res := w.callSign(ctx, t, r, message)
-	if res.IsError {
-		t.Fatalf("sign_commit(%s) failed: %v", r.runID, res.StructuredContent)
+	if _, err := w.callSign(ctx, t, r, message, true); err != nil {
+		t.Fatalf("signing %s: %v", r.runID, err)
 	}
-	raw, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("sign_commit returned %T", res.StructuredContent)
-	}
-	commit, isString := raw["commit_sha"].(string)
-	if !isString {
-		t.Fatalf("sign_commit returned no commit_sha: %v", raw)
-	}
-	entry, isObject := raw["rekor_entry"].(map[string]any)
-	if !isObject {
-		t.Fatalf("sign_commit returned no rekor_entry object: %v", raw)
-	}
-	uuid, isString := entry["uuid"].(string)
-	if !isString {
-		t.Fatalf("sign_commit's rekor_entry carries no uuid: %v", raw)
-	}
-	if commit == "" || uuid == "" {
-		t.Fatalf("sign_commit returned no commit or no rekor entry: %v", raw)
-	}
-	return signResult{commit: commit, uuid: uuid}
-}
-
-func (w *world) signExpectingFailure(ctx context.Context, t *testing.T, r testRun, message string) string {
-	t.Helper()
-	res := w.callSign(ctx, t, r, message)
-	if !res.IsError {
-		return ""
-	}
-	return fmt.Sprint(res.StructuredContent)
+	record := onlyEvent(ctx, t, w.store, r.runID, event.EventTypeCommitRecorded)
+	return signResult{commit: member[string](t, record, event.FieldCommitSHA), uuid: member[string](t, record, event.FieldRekorEntryUUID)}
 }
 
 func (c *crashAtPhaseC) arm(on bool) {

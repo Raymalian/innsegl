@@ -465,6 +465,13 @@ func TestTheRepairKeyIsTheOneSignCommitWouldHaveUsed(t *testing.T) {
 	}
 }
 
+func TestTheRepairKeyMatchesTheGatewayCommitSigner(t *testing.T) {
+	got := reconciler.RepairKey("intent-event", "commit_sign_payload/intent/payload-key")
+	if want := "commit_sign_payload/recorded/payload-key"; got != want {
+		t.Fatalf("repair key = %q, want %q", got, want)
+	}
+}
+
 func TestAnIntentWhoseKeyIsNotSignCommitsFallsBackToTheReconcilersOwnNamespace(t *testing.T) {
 	c := &clock{at: time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC)}
 	m := newMemLedger(c.now)

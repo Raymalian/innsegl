@@ -338,7 +338,7 @@ func (c *agentMessageService) store(
 	// The one run gate, scoped (#264). A context carrying no admin scope —
 	// every call internal/gateway makes — admits everything; the scope is
 	// checked for the deployments that DO enforce one.
-	run, spiffeID, err := resolveRun(ctx, c.runs, runID, runGate{scoped: true})
+	run, spiffeID, err := resolveRun(ctx, c.runs, runID, runGate{})
 	if err != nil {
 		return nil, err
 	}

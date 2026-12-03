@@ -42,7 +42,7 @@ func runEraseRepository(ctx context.Context, args []string, stdout, stderr io.Wr
 		mirrorDir = fs.String("mirror-dir", os.Getenv(mirror.EnvDir),
 			"the core's repository mirror; the repository's mirror is removed with its name ($"+mirror.EnvDir+")")
 		actor   = fs.String("actor", "", "who asked, for the audit record")
-		bodyDir = fs.String("body-dir", os.Getenv(envObserveBodyDir),
+		bodyDir = fs.String("body-dir", coreEnv(envObserveBodyDir),
 			"the core's captured bodies; the bodies of runs in the repository are removed ($"+envObserveBodyDir+")")
 	)
 	fs.Usage = func() {

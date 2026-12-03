@@ -14,7 +14,6 @@ doc 05 §1's other seven rows, none of which existed as a compose service before
 | `innsegl-reconciler` | loop in `innsegl-core`; service, `--profile separate` | same binary, `reconcile` |
 | `innsegl-sealer` | loop in `innsegl-core`; service, `--profile separate` | same binary, `seal` |
 | `innsegl-dashboard` | `innsegl-api` | one service since #475: `innsegl api` serves the built UI, the query API and the proof BFF on one origin, and terminates the dashboard's TLS with the certificate the core writes (ADR-0066). It runs its own image — the runtime plus the UI — so a UI change restarts it alone. The row's "No write credentials mounted" holds: the read-only role it reads with cannot write |
-| `demo-agent` | service, `--profile demo` | a curl client of the deprecated MCP wire surface (ADR-0077); runs to completion. Removed with the wire at the next major release |
 
 ## Repositories come from the mirror
 
@@ -79,7 +78,7 @@ SPIFFE ID for a run id SPIRE already holds an entry for.
 
 The path is read from a file rather than a value because compose can mount a
 volume and cannot read one into an environment variable; that is
-`INNSEGL_MCP_SVID_FILE`'s convention, joined rather than re-invented. Supplying
+`INNSEGL_CORE_SVID_FILE`'s convention, joined rather than re-invented. Supplying
 both `INNSEGL_IDENTITY_SECRET` and `INNSEGL_IDENTITY_SECRET_FILE` is refused
 rather than resolved in favour of one.
 
@@ -500,7 +499,6 @@ SPIRE and Sigstore are up:
 make start                  # SPIRE, Sigstore, build, register the MCP, boot the rows
 make innsegl-verify         # ask about the MCP's DB credential and the sealer's store credential
 make innsegl-canary         # SEG-005: prove a sealed segment cannot be deleted
-make innsegl-demo           # register -> sign -> retire, over the deprecated MCP wire
 make innsegl-verify-commit COMMIT=<sha>   # verify with NO route to the ledger
 make innsegl-down
 ```
@@ -553,7 +551,7 @@ mergeable are deliberately not:
 | `innsegl-ledger` (internal) | postgres, db-init, mcp, reconciler, sealer |
 | `innsegl-ledger-readonly` (internal) | postgres, api |
 | `innsegl-objects` (internal) | innsegl-s3, object-init, sealer, canary |
-| `innsegl-mcp-clients` | mcp, demo-agent |
+| `innsegl-mcp-clients` | innsegl-core |
 | `innsegl-dashboard-frontend` | api (it serves the dashboard) |
 
 `innsegl-s3` runs the Filer and the volume server, and binds both on its own

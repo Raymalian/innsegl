@@ -176,7 +176,7 @@ func TestOPS175StatusShowsTheRepositoryMode(t *testing.T) {
 		}
 	}))
 	t.Cleanup(ready.Close)
-	t.Setenv(envMCPHealthListen, strings.TrimPrefix(ready.URL, "http://"))
+	t.Setenv(envCoreHealthListen, strings.TrimPrefix(ready.URL, "http://"))
 	components := coreReadiness(t.Context())
 	var found bool
 	for _, c := range components {
