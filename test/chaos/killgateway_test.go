@@ -9,11 +9,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,6 +65,19 @@ func TestOPS003GatewayReplaysObservedResultAfterCoreRestart(t *testing.T) {
 	}
 
 	c.daemon.kill(t)
+	// Model another fixture claiming the released port before the core restarts.
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", strings.TrimPrefix(g.url, "https://"))
+	if err != nil {
+		t.Fatalf("occupying the previous gateway address: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	other := httptest.NewUnstartedServer(http.NotFoundHandler())
+	if closeErr := other.Listener.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	other.Listener = listener
+	other.StartTLS()
+	t.Cleanup(other.Close)
 	g.start(t, c)
 	result := json.RawMessage(`{"stream":true,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + k9GatewayToolID + `","content":"observed success"}]}]}`)
 	g.post(t, "/v1/messages", http.StatusOK, result)
@@ -120,14 +135,16 @@ func k9GatewayEvents(state k9State, runID, kind string) []event.Fields {
 }
 
 type k9Gateway struct {
-	client  *http.Client
 	ca      string
-	url     string
 	session string
 	env     []string
+
+	mu     sync.RWMutex // workers keep making requests across core restarts
+	url    string
+	client *http.Client
 }
 
-func newK9Gateway(t *testing.T, c *k9Campaign) k9Gateway {
+func newK9Gateway(t *testing.T, c *k9Campaign) *k9Gateway {
 	t.Helper()
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -161,11 +178,11 @@ func newK9Gateway(t *testing.T, c *k9Campaign) k9Gateway {
 		t.Fatal(err)
 	}
 	public := filepath.Join(c.workDir, "gateway-certs")
-	return k9Gateway{
-		ca: filepath.Join(public, gateway.CACertFileName), url: "https://" + c.listenAddr, session: uuid.NewString(),
+	return &k9Gateway{
+		ca: filepath.Join(public, gateway.CACertFileName), session: uuid.NewString(),
 		env: []string{
 			"INNSEGL_LEDGER_DSN=" + c.stack.dsn(),
-			"INNSEGL_GATEWAY_LISTEN=" + c.listenAddr,
+			"INNSEGL_GATEWAY_LISTEN=127.0.0.1:0",
 			"INNSEGL_GATEWAY_UPSTREAM=" + model.URL,
 			"INNSEGL_GATEWAY_CA_KEY_DIR=" + filepath.Join(c.workDir, "gateway-key"),
 			"INNSEGL_GATEWAY_CA_CERT_DIR=" + public,
@@ -178,10 +195,9 @@ func newK9Gateway(t *testing.T, c *k9Campaign) k9Gateway {
 
 func (g *k9Gateway) start(t *testing.T, c *k9Campaign) {
 	t.Helper()
-	if g.client != nil {
-		g.client.CloseIdleConnections()
-	}
-	c.startCore(t, g.env, "-also", "gateway", "-writer-lease-ttl", "2s")
+	addr := c.startCore(t, g.env)
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.client == nil {
 		g.client = commitpath.TrustedHTTPClient(func(name string) string {
 			if name == commitpath.EnvExtraCACerts {
@@ -190,10 +206,13 @@ func (g *k9Gateway) start(t *testing.T, c *k9Campaign) {
 			return ""
 		})
 		t.Cleanup(g.client.CloseIdleConnections)
+	} else {
+		g.client.CloseIdleConnections()
 	}
+	g.url = "https://" + addr
 }
 
-func (g k9Gateway) post(t *testing.T, route string, status int, payload any) string {
+func (g *k9Gateway) post(t *testing.T, route string, status int, payload any) string {
 	t.Helper()
 	code, out, err := g.request(t.Context(), g.session, route, "", payload)
 	if err != nil || code != status {
@@ -202,12 +221,15 @@ func (g k9Gateway) post(t *testing.T, route string, status int, payload any) str
 	return out
 }
 
-func (g k9Gateway) request(ctx context.Context, session, route, statement string, payload any) (int, string, error) {
+func (g *k9Gateway) request(ctx context.Context, session, route, statement string, payload any) (int, string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.url+route, bytes.NewReader(body))
+	g.mu.RLock()
+	url, client := g.url, g.client
+	g.mu.RUnlock()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+route, bytes.NewReader(body))
 	if err != nil {
 		return 0, "", err
 	}
@@ -216,7 +238,7 @@ func (g k9Gateway) request(ctx context.Context, session, route, statement string
 	if statement != "" {
 		req.Header.Set(gateway.StatementHeader, statement)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", err
 	}

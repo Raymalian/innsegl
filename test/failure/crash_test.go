@@ -805,8 +805,14 @@ func (c *campaign) entryCensus(t *testing.T) {
 // A drift found here would also be APPENDED, so a green run is one where the
 // reconciler wrote nothing.
 func (c *campaign) reconcile(t *testing.T) {
+	t.Helper()
+	c.reconcileEntries(t, c.admin)
+}
+
+func (c *campaign) reconcileEntries(t *testing.T, entries spire.EntrySource) {
+	t.Helper()
 	r, err := spire.NewReconciler(spire.ReconcilerConfig{
-		Entries:  c.admin,
+		Entries:  entries,
 		Ledger:   c.store,
 		Appender: c.store,
 		Alert: func(_ context.Context, d spire.Drift) {
