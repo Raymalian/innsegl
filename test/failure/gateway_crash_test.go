@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -103,6 +104,178 @@ func TestENG007GatewayReplaysRegistrationAndRetirementAfterSIGKILL(t *testing.T)
 	c.assertOriginalLifecycleEvent(t, registered)
 	c.assertOriginalLifecycleEvent(t, retired)
 	c.verifyChain(t)
+}
+
+// ENG-007 also covers a kill after SPIRE has created the entry, while the
+// registration reply is still waiting to become durable in PostgreSQL.
+func TestENG007GatewayReplaysRegistrationWithEntryAndPendingReply(t *testing.T) {
+	c := requireCrashCampaign(t)
+	session := uuid.NewString()
+	upstream, modelCA, _ := startGatewayCrashModel(t)
+	proxy := c.stallingProxyToSPIRE(t)
+	core, gatewayHTTP := c.startCrashGateway(t, proxy.addr(), upstream, modelCA, session)
+	gatewayHTTP.stateWorkspace(t)
+	proxy.arm()
+	interrupted := make(chan error, 1)
+	go func() {
+		interrupted <- gatewayHTTP.post(t.Context(), "/v1/messages", http.StatusOK, gatewayCrashMessage())
+	}()
+
+	registered := c.awaitGatewayCrashEvent(t, event.EventTypeRunRegistered, "", proxy)
+	key, runID, _ := gatewayRegistrationFields(t, registered)
+	parked, release := c.parkedOnTheReply(t, key)
+	defer release()
+	if alreadyDone, err := parked(t.Context()); err != nil || alreadyDone {
+		t.Fatalf("lock the registration reply while SPIRE is parked: already done=%t, error=%v", alreadyDone, err)
+	}
+	proxy.resume()
+	if !c.waitForState(t, parked) {
+		t.Fatal("registration did not block on completing its reply")
+	}
+
+	ref := spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: runID}
+	c.cleanupGatewayRegistrationEntry(t, ref)
+	pending, found := c.idemRecord(t, key)
+	if !found || pending.Status != crashInProgress || len(pending.Response) != 0 || !c.hasEntry(t, ref) {
+		t.Fatalf("expected a SPIRE entry and a pending reply before SIGKILL: found=%t, reply=%+v", found, pending)
+	}
+	core.kill(t)
+	c.countKill()
+	proxy.close()
+	if err := <-interrupted; err == nil {
+		t.Fatal("registration succeeded before the interrupted reply was recorded")
+	}
+	release()
+
+	_, replay := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	replay.stateWorkspace(t)
+	c.assertGatewayRegistrationReplay(t, replay, registered, nil)
+}
+
+// Once the registration is durable, the gateway may still die before the
+// caller gets an answer. Replaying must keep the original reply bytes.
+func TestENG007GatewayReplaysRegistrationWithRecordedReply(t *testing.T) {
+	c := requireCrashCampaign(t)
+	session := uuid.NewString()
+	arrived := make(chan struct{})
+	releaseModel := make(chan struct{})
+	defer close(releaseModel)
+	upstream, modelCA, _ := startGatewayCrashModelWithGate(t, func(ctx context.Context) {
+		close(arrived)
+		select {
+		case <-ctx.Done():
+		case <-releaseModel:
+		}
+	})
+	core, client := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	client.stateWorkspace(t)
+	interrupted := make(chan error, 1)
+	go func() {
+		interrupted <- client.post(t.Context(), "/v1/messages", http.StatusOK, gatewayCrashMessage())
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(crashTriggerBudget):
+		t.Fatal("the gateway did not reach the held model response")
+	}
+
+	records := c.chain(t)
+	if len(records) != 1 || records[0][event.FieldEventType] != event.EventTypeRunRegistered {
+		t.Fatalf("expected one registration before the model reply: %v", records)
+	}
+	registered := records[0]
+	key, runID, _ := gatewayRegistrationFields(t, registered)
+	c.cleanupGatewayRegistrationEntry(t, spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: runID})
+	before, found := c.idemRecord(t, key)
+	if !found || before.Status != crashCompleted || len(before.Response) == 0 {
+		t.Fatalf("expected a recorded registration reply before SIGKILL: found=%t, reply=%+v", found, before)
+	}
+	core.kill(t)
+	c.countKill()
+	if err := <-interrupted; err == nil {
+		t.Fatal("the caller received a reply despite the held model response")
+	}
+
+	_, replay := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	replay.stateWorkspace(t)
+	c.assertGatewayRegistrationReplay(t, replay, registered, before.Response)
+}
+
+func (c *campaign) cleanupGatewayRegistrationEntry(t *testing.T, ref spire.RunRef) {
+	t.Helper()
+	t.Cleanup(func() {
+		// These cases use separate ledgers but share the test SPIRE stack.
+		// Release the exact entry so later reconciliation sees only its own run.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := c.admin.RetireRun(ctx, ref); err != nil {
+			t.Errorf("clean up the SPIRE entry for %s: %v", ref.RunID, err)
+		}
+	})
+}
+
+func gatewayRegistrationFields(t *testing.T, registered event.Fields) (key, runID, spiffeID string) {
+	t.Helper()
+	key, keyOK := registered[event.FieldIdempotencyKey].(string)
+	runID, runOK := registered[event.FieldRunID].(string)
+	spiffeID, identityOK := registered[event.FieldSpiffeID].(string)
+	if !keyOK || !runOK || !identityOK || key == "" || runID == "" || spiffeID == "" {
+		t.Fatalf("registration event lacks the replay key or identity: %v", registered)
+	}
+	return key, runID, spiffeID
+}
+
+func (c *campaign) assertGatewayRegistrationReplay(t *testing.T, replay gatewayCrashHTTP, registered event.Fields, originalReply []byte) {
+	t.Helper()
+	key, runID, spiffeID := gatewayRegistrationFields(t, registered)
+	replay.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
+	completed, found := c.idemRecord(t, key)
+	if !found || completed.Status != crashCompleted {
+		t.Fatalf("replay did not complete the original registration: found=%t, reply=%+v", found, completed)
+	}
+	if originalReply != nil && !bytes.Equal(completed.Response, originalReply) {
+		t.Fatal("replay changed the reply recorded before SIGKILL")
+	}
+	var reply registerReply
+	decodeInto(t, json.RawMessage(completed.Response), &reply)
+	if reply.RunID != runID || reply.SPIFFEID != spiffeID || reply.ExpiresAt == "" {
+		t.Fatalf("replay changed the registration identity: %+v, want %s / %s", reply, runID, spiffeID)
+	}
+	replay.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
+	again, found := c.idemRecord(t, key)
+	if !found || !bytes.Equal(again.Response, completed.Response) {
+		t.Fatal("a second request changed the recorded registration reply")
+	}
+	mappings, err := gateway.OpenPostgresMappingStore(t.Context(), c.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mappings.Close()
+	mapping, found, err := mappings.BySessionAgent(t.Context(), replay.sessionID, crashGatewayAgent)
+	if err != nil || !found || mapping.RunID != runID {
+		t.Fatalf("session replay did not map to the original run: mapping=%+v, found=%t, error=%v", mapping, found, err)
+	}
+	c.assertOriginalLifecycleEvent(t, registered)
+	c.live(spiffeID)
+	c.entryCensus(t)
+	c.reconcileEntries(t, crashEntryScope{EntrySource: c.admin, baseline: c.entriesAtStart})
+}
+
+// Each case has its own ledger. Reconcile the real SPIRE entries added since
+// its start, and leave the shared stack's pre-existing entries to their ledgers.
+type crashEntryScope struct {
+	spire.EntrySource
+	baseline []string
+}
+
+func (s crashEntryScope) ListAgentEntries(ctx context.Context) ([]spire.Entry, error) {
+	entries, err := s.EntrySource.ListAgentEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(entries, func(entry spire.Entry) bool {
+		return slices.Contains(s.baseline, entry.SPIFFEID)
+	}), nil
 }
 
 // OPS-178 sends SIGTERM while Gateway registration is parked inside SPIRE.
@@ -214,13 +387,21 @@ func TestGatewayRegistrationFailsClosedDuringSPIREPartition(t *testing.T) {
 
 func startGatewayCrashModel(t *testing.T) (url, root string, hits *atomic.Int64) {
 	t.Helper()
+	return startGatewayCrashModelWithGate(t, nil)
+}
+
+func startGatewayCrashModelWithGate(t *testing.T, holdFirstReply func(context.Context)) (url, root string, hits *atomic.Int64) {
+	t.Helper()
 	hits = &atomic.Int64{}
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 			http.NotFound(w, r)
 			return
 		}
-		hits.Add(1)
+		if hits.Add(1) == 1 && holdFirstReply != nil {
+			holdFirstReply(r.Context())
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if _, err := io.WriteString(w, `{"type":"message","content":[]}`); err != nil {
 			t.Logf("writing the scripted model reply: %v", err)
