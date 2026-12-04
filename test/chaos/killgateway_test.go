@@ -14,8 +14,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,11 +82,50 @@ func TestOPS003GatewayReplaysObservedResultAfterCoreRestart(t *testing.T) {
 	t.Cleanup(other.Close)
 	g.start(t, c)
 	result := json.RawMessage(`{"stream":true,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + k9GatewayToolID + `","content":"observed success"}]}]}`)
-	g.post(t, "/v1/messages", http.StatusOK, result)
-	if !k9WaitFor(15*time.Second, func() bool { return len(k9GatewayEvents(c.chainState(t), before.RunID, event.EventTypeToolCall)) == 1 }) {
-		t.Fatalf("the restarted core did not record the result for %s:\n%s", before.RunID, c.daemon.stderr.String())
+	// Keep the model response from reaching the caller while the recorder
+	// finishes asynchronously. A successful HTTP response cannot establish
+	// this crash boundary.
+	g.holdResult.Store(true)
+	interrupted := make(chan error, 1)
+	go func() {
+		_, _, requestErr := g.request(t.Context(), g.session, "/v1/messages", "", result)
+		interrupted <- requestErr
+	}()
+	var original event.Fields
+	var originalReply []byte
+	var recordKey string
+	if !k9WaitFor(15*time.Second, func() bool {
+		calls := k9GatewayEvents(c.chainState(t), before.RunID, event.EventTypeToolCall)
+		if len(calls) != 1 {
+			return false
+		}
+		key, keyOK := calls[0][event.FieldIdempotencyKey].(string)
+		if !keyOK || key == "" {
+			t.Fatalf("tool call has no recorder claim key: %v", calls[0])
+		}
+		reply, replyFound, lookupErr := c.idem.Lookup(t.Context(), key)
+		if lookupErr != nil {
+			t.Fatalf("reading recorder reply: %v", lookupErr)
+		}
+		if !replyFound || reply.CompletedAt.IsZero() || len(reply.Response) == 0 {
+			return false
+		}
+		original, originalReply, recordKey = calls[0], reply.Response, key
+		return true
+	}) {
+		t.Fatalf("the restarted core did not complete the recording for %s:\n%s", before.RunID, c.daemon.stderr.String())
 	}
+	c.daemon.kill(t)
+	if interruptedErr := <-interrupted; interruptedErr == nil {
+		t.Fatal("the caller received a response while the model was held")
+	}
+	g.holdResult.Store(false)
+	g.start(t, c)
 	g.post(t, "/v1/messages", http.StatusOK, result)
+	replayReply, found, lookupErr := c.idem.Lookup(t.Context(), recordKey)
+	if lookupErr != nil || !found || !bytes.Equal(replayReply.Response, originalReply) {
+		t.Fatalf("replay did not preserve the original recorder reply: found=%t, error=%v", found, lookupErr)
+	}
 	state := c.chainState(t)
 	after, found, err := mappings.BySessionAgent(t.Context(), g.session, "main")
 	if err != nil || !found || after.RunID != before.RunID {
@@ -94,7 +135,7 @@ func TestOPS003GatewayReplaysObservedResultAfterCoreRestart(t *testing.T) {
 		t.Fatalf("replay left %d registration events, want 1", count)
 	}
 	calls := k9GatewayEvents(state, before.RunID, event.EventTypeToolCall)
-	if len(calls) != 1 || calls[0][event.FieldToolName] != "Bash" {
+	if len(calls) != 1 || calls[0][event.FieldToolName] != "Bash" || !reflect.DeepEqual(calls[0], original) {
 		t.Fatalf("replay did not record exactly the original tool call: %+v", calls)
 	}
 	digest, ok := calls[0][event.FieldPayloadDigest].(string)
@@ -139,6 +180,8 @@ type k9Gateway struct {
 	session string
 	env     []string
 
+	holdResult atomic.Bool
+
 	mu     sync.RWMutex // workers keep making requests across core restarts
 	url    string
 	client *http.Client
@@ -146,6 +189,7 @@ type k9Gateway struct {
 
 func newK9Gateway(t *testing.T, c *k9Campaign) *k9Gateway {
 	t.Helper()
+	g := &k9Gateway{session: uuid.NewString()}
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []struct{ Content json.RawMessage }
@@ -167,6 +211,9 @@ func newK9Gateway(t *testing.T, c *k9Campaign) *k9Gateway {
 					return
 				}
 			}
+		} else if g.holdResult.Load() {
+			<-r.Context().Done()
+			return
 		}
 		if _, err := io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"); err != nil {
 			t.Logf("ending fixture response: %v", err)
@@ -178,19 +225,18 @@ func newK9Gateway(t *testing.T, c *k9Campaign) *k9Gateway {
 		t.Fatal(err)
 	}
 	public := filepath.Join(c.workDir, "gateway-certs")
-	return &k9Gateway{
-		ca: filepath.Join(public, gateway.CACertFileName), session: uuid.NewString(),
-		env: []string{
-			"INNSEGL_LEDGER_DSN=" + c.stack.dsn(),
-			"INNSEGL_GATEWAY_LISTEN=127.0.0.1:0",
-			"INNSEGL_GATEWAY_UPSTREAM=" + model.URL,
-			"INNSEGL_GATEWAY_CA_KEY_DIR=" + filepath.Join(c.workDir, "gateway-key"),
-			"INNSEGL_GATEWAY_CA_CERT_DIR=" + public,
-			"INNSEGL_CORE_LOG_DIR=" + filepath.Join(c.workDir, "tool-calls"),
-			"SSL_CERT_FILE=" + modelCA,
-			gateway.EnvSessionEndGrace + "=10ms",
-		},
+	g.ca = filepath.Join(public, gateway.CACertFileName)
+	g.env = []string{
+		"INNSEGL_LEDGER_DSN=" + c.stack.dsn(),
+		"INNSEGL_GATEWAY_LISTEN=127.0.0.1:0",
+		"INNSEGL_GATEWAY_UPSTREAM=" + model.URL,
+		"INNSEGL_GATEWAY_CA_KEY_DIR=" + filepath.Join(c.workDir, "gateway-key"),
+		"INNSEGL_GATEWAY_CA_CERT_DIR=" + public,
+		"INNSEGL_CORE_LOG_DIR=" + filepath.Join(c.workDir, "tool-calls"),
+		"SSL_CERT_FILE=" + modelCA,
+		gateway.EnvSessionEndGrace + "=10ms",
 	}
+	return g
 }
 
 func (g *k9Gateway) start(t *testing.T, c *k9Campaign) {
