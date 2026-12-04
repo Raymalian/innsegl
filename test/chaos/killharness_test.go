@@ -812,9 +812,8 @@ type k9Campaign struct {
 	workDir string
 	repos   string
 
-	listenAddr string
-	gateway    k9Gateway
-	mappings   *gateway.PostgresMappingStore
+	gateway  *k9Gateway
+	mappings *gateway.PostgresMappingStore
 
 	seed    uint64
 	rng     *k9RNG
@@ -944,11 +943,6 @@ func newK9Campaign(t *testing.T) *k9Campaign {
 	c.pemDir = c.writeAdminPEMs(t)
 	c.repos = c.makeWorkspace(t)
 
-	port, err := k9FreePort(ctx)
-	if err != nil {
-		t.Fatalf("reserve the core fixture listening port: %v", err)
-	}
-	c.listenAddr = "127.0.0.1:" + port
 	return c
 }
 
@@ -1125,15 +1119,14 @@ func (b *k9Buffer) String() string {
 	return string(b.buf)
 }
 
-// startDaemon launches one `innsegl serve` on the campaign's fixed address and
-// waits until it accepts a connection.
+// startDaemon launches one `innsegl serve` and updates the gateway endpoint.
 func (c *k9Campaign) startDaemon(t *testing.T) {
 	t.Helper()
 
 	c.gateway.start(t, c)
 }
 
-func (c *k9Campaign) startCore(t *testing.T, env []string, extra ...string) {
+func (c *k9Campaign) startCore(t *testing.T, env []string) string {
 	t.Helper()
 
 	// context.Background rather than the test's: CommandContext kills the
@@ -1164,11 +1157,12 @@ func (c *k9Campaign) startCore(t *testing.T, env []string, extra ...string) {
 		// measures is what survives a SIGKILL — not what the identity says.
 		// PRI-003 and PRI-004 measure `pseudonymous`.
 		"-identity-mode", "literal",
+		"-also", "gateway", "-writer-lease-ttl", "2s",
 	}
-	cmd := exec.CommandContext(context.Background(), c.binary, append(args, extra...)...)
+	cmd := exec.CommandContext(context.Background(), c.binary, args...)
 	cmd.Env = append(os.Environ(), env...)
-	stderr := &k9Buffer{}
-	cmd.Stderr = stderr
+	stdout, stderr := &k9Buffer{}, &k9Buffer{}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting `innsegl serve`: %v", err)
 	}
@@ -1179,27 +1173,22 @@ func (c *k9Campaign) startCore(t *testing.T, env []string, extra ...string) {
 	c.mu.Unlock()
 	t.Cleanup(func() { d.reap() })
 
-	dialer := &net.Dialer{Timeout: 500 * time.Millisecond}
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		dial, cancel := context.WithTimeout(context.Background(), time.Second)
-		conn, err := dialer.DialContext(dial, "tcp", c.listenAddr)
-		cancel()
-		if err == nil {
-			if cerr := conn.Close(); cerr != nil {
-				t.Fatalf("closing the readiness probe's connection: %v", cerr)
-			}
-			return
-		}
-		if cmd.ProcessState != nil {
-			t.Fatalf("`innsegl serve` exited before it served: %s", stderr.String())
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("`innsegl serve` never accepted a connection on %s; stderr:\n%s",
-				c.listenAddr, stderr.String())
-		}
-		time.Sleep(20 * time.Millisecond)
+	// Serve prints its health address first. The gateway prints its own
+	// address after binding and publishing its CA, as in the crash harness.
+	var addr string
+	if !k9WaitFor(90*time.Second, func() bool {
+		_, rest, _ := strings.Cut(stdout.String(), "\n")
+		var complete bool
+		addr, _, complete = strings.Cut(rest, "\n")
+		return complete
+	}) {
+		t.Fatalf("`innsegl serve` never announced a gateway address; stdout:\n%s\nstderr:\n%s",
+			stdout.String(), stderr.String())
 	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		t.Fatalf("invalid gateway address %q: %v", addr, err)
+	}
+	return addr
 }
 
 // kill sends SIGKILL and proves the process died of it.
