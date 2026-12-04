@@ -106,6 +106,74 @@ func TestENG007GatewayReplaysRegistrationAndRetirementAfterSIGKILL(t *testing.T)
 	c.verifyChain(t)
 }
 
+// ENG-007 covers both ends of retirement: a durable signal before any ledger
+// write, and a second signal after the original retirement is complete.
+func TestENG007GatewayReplaysDurableSessionEndAfterSIGKILL(t *testing.T) {
+	c := requireCrashCampaign(t)
+	session := uuid.NewString()
+	upstream, modelCA, _ := startGatewayCrashModel(t)
+	core, client := c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	client.stateWorkspace(t)
+	client.requirePost(t, "/v1/messages", http.StatusOK, gatewayCrashMessage())
+
+	records := c.chain(t)
+	if len(records) != 1 || records[0][event.FieldEventType] != event.EventTypeRunRegistered {
+		t.Fatalf("expected one registration before retirement: %v", records)
+	}
+	registered := records[0]
+	_, runID, _ := gatewayRegistrationFields(t, registered)
+	ref := spire.RunRef{AgentType: crashGatewayAgent, TaskID: crashGatewayTask, RunID: runID}
+	c.cleanupGatewayRegistrationEntry(t, ref)
+
+	ends := gateway.NewPostgresSessionEndStore(c.pool)
+	waitForMark := func(wantOpen bool) {
+		t.Helper()
+		if !c.waitForState(t, func(ctx context.Context) (bool, error) {
+			open, err := ends.Open(ctx, time.Now().Add(-gateway.SessionEndReload))
+			found := slices.ContainsFunc(open, func(mark gateway.SessionEndEvent) bool { return mark.SessionID == session })
+			return found == wantOpen, err
+		}) {
+			t.Fatalf("session-end mark did not reach open=%t", wantOpen)
+		}
+	}
+	end := map[string]string{"session_id": session}
+	client.requirePost(t, "/_gateway/session-end", http.StatusNoContent, end)
+	waitForMark(true)
+	if count := countEvents(c.chain(t), event.EventTypeRunRetired, runID); count != 0 || !c.hasEntry(t, ref) {
+		t.Fatalf("expected a persisted signal before retirement: retired events=%d, run=%s", count, runID)
+	}
+	core.kill(t)
+	c.countKill()
+
+	// Restart without sending another end signal. The restored mark must retire
+	// the original run and be cleared only after that retirement succeeds.
+	core, client = c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	waitForMark(false)
+	records = c.chain(t)
+	retiredIndex := slices.IndexFunc(records, func(row event.Fields) bool {
+		return row[event.FieldEventType] == event.EventTypeRunRetired && row[event.FieldRunID] == runID
+	})
+	if retiredIndex < 0 || c.hasEntry(t, ref) {
+		t.Fatalf("restored mark did not retire %s and remove its SPIRE entry: %v", runID, records)
+	}
+	retired := records[retiredIndex]
+
+	// A repeated end signal may itself survive a crash. Its replay must leave
+	// the original ledger event and timestamp intact and clear the new mark.
+	client.requirePost(t, "/_gateway/session-end", http.StatusNoContent, end)
+	waitForMark(true)
+	core.kill(t)
+	c.countKill()
+	c.startCrashGateway(t, c.stack.socatAddr, upstream, modelCA, session)
+	waitForMark(false)
+	if c.hasEntry(t, ref) {
+		t.Fatalf("replaying retirement recreated the SPIRE entry for %s", runID)
+	}
+	c.assertOriginalLifecycleEvent(t, registered)
+	c.assertOriginalLifecycleEvent(t, retired)
+	c.verifyChain(t)
+}
+
 // ENG-007 also covers a kill after SPIRE has created the entry, while the
 // registration reply is still waiting to become durable in PostgreSQL.
 func TestENG007GatewayReplaysRegistrationWithEntryAndPendingReply(t *testing.T) {
