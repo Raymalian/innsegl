@@ -395,6 +395,16 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 	}
 	closers = append(closers, restoreSigner)
 
+	if o.observeBodyDir != "" {
+		restoreRecorder, recordErr := mcp.ConfigureObserveToolCall(mcp.ObserveToolCallConfig{
+			Runs: runs, Ledger: store, Idempotency: idem, BodyDir: o.observeBodyDir,
+		})
+		if recordErr != nil {
+			return fail("configure the gateway tool-call recorder: %w", recordErr)
+		}
+		closers = append(closers, restoreRecorder)
+	}
+
 	// ---- health -----------------------------------------------------------
 	health, err := mcp.NewHealth(mcp.HealthConfig{
 		Identities:     admin,

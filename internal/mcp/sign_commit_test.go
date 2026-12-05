@@ -1128,16 +1128,6 @@ func TestSignCommitRefusesAClaimThisRunCannotMake(t *testing.T) {
 	}
 }
 
-// TestSignCommitRefusesAMissingRunToken, TestSignCommitRefusesAWrongRunToken,
-// TestSignCommitRefusesTheAdoptedRunsTokenInPlaceOfTheSigningRunsToken and
-// TestSignCommitProceedsWithTheRightRunToken — RM-212.
-//
-// sign_commit's own run-token gate, checked the same way get_credential's is
-// (internal/mcp/get_credential.go): BEFORE anything is looked up, so an
-// unauthenticated caller learns nothing from the refusal beyond "no run %q"
-// (ClassRunNotFound) -- not whether the run exists, not whether it was
-// retired, and not whether the idempotency_key already names a signed commit.
-
 func TestSignCommitRefusesARunItCannotSignFor(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
