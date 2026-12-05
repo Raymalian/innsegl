@@ -185,13 +185,6 @@ const (
 	// from — this only bounds how many slices of it are fired blind.
 	crashSignBlindDefault = 3
 
-	// signHoldGrace bounds how long a sign_commit hold-proxy withholds a
-	// request before giving up on its own. Wide margin over
-	// crashTriggerBudget: the proxy is released explicitly the instant this
-	// harness has read what it needs (signHoldProxy.close), so this is a
-	// backstop against the proxy itself, never the intended release path.
-	signHoldGrace = 2 * time.Minute
-
 	// crashSettleMinStableDuration is the WALL-CLOCK floor settleReads holds
 	// a value to before trusting crashSettleStableReads' streak. RM-093
 	// (#145): crashSettleStableReads alone bounds how many reads agree, not
