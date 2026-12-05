@@ -55,16 +55,22 @@ func TestENG013DefaultServeDoesNotConfigureMCPListener(t *testing.T) {
 	if !ok || code != exitOK {
 		t.Fatalf("valid core options rejected: exit %d, output %s", code, stderr.String())
 	}
-	if opts.listen != "" {
-		t.Fatalf("core still configures a default MCP listener on %s", opts.listen)
+	if opts.healthListen != defaultHealthListen {
+		t.Fatalf("retired settings changed the core health address to %s", opts.healthListen)
 	}
 }
 
-func TestLegacyMCPFixturesMustOptInOnTheCommandLine(t *testing.T) {
+func TestENG013LegacyMCPListenerFlagsAreRefused(t *testing.T) {
 	clearServeEnv(t)
-	var stderr bytes.Buffer
-	opts, code, ok := parseServeFlags(completeServeArgs("-lifecycle-on-agent-listener", "-listen", "127.0.0.1:0")[1:], &stderr)
-	if !ok || code != exitOK || opts.listen != "127.0.0.1:0" {
-		t.Fatalf("legacy fixture could not request a loopback listener: exit %d, output %s", code, stderr.String())
+	for _, arg := range []string{"-lifecycle-on-agent-listener=true", "-listen=127.0.0.1:0", "-trusted-origins=https://example.invalid", "-session-timeout=1s", "-run-token-secret=retired",
+		"-workspace=/retired", "-sign-author-name=retired", "-sign-author-email=retired@example.invalid"} {
+		t.Run(arg, func(t *testing.T) {
+			var stderr bytes.Buffer
+			_, code, ok := parseServeFlags(completeServeArgs(arg)[1:], &stderr)
+			flag, _, _ := strings.Cut(arg, "=")
+			if ok || code != exitUsage || !strings.Contains(stderr.String(), "flag provided but not defined: "+flag) {
+				t.Fatalf("retired option %q: exit %d, output %s", arg, code, stderr.String())
+			}
+		})
 	}
 }

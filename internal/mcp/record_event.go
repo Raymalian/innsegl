@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"regexp"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
 )
@@ -66,8 +64,6 @@ import (
 // stored reply is only consulted for a claim that was taken. Argument
 // validation stays outside the claim: it is a property of the request alone,
 // so a malformed call costs nothing and reserves no key.
-
-func init() { RegisterTool(ToolRecordEvent, bindRecordEvent) }
 
 // recordEventIn is IP §4's argument list, verbatim. The member names are part
 // of the tool contract MCP-003 pins.
@@ -160,17 +156,7 @@ func recordEventMisconfigured(detail string) error {
 	return Errorf(ClassInvariantViolation, "", "record_event configuration: %s", detail)
 }
 
-func bindRecordEvent(s *Server) error {
-	return Bind(s, &sdk.Tool{
-		Name: string(ToolRecordEvent),
-		Description: wireDeprecated("Record one agent tool invocation against a run, by reference only. " +
-			"event_type names the agent tool that was invoked; payload_digest is the " +
-			"sha256: digest of its body, which is never sent and never stored. " +
-			"The same idempotency_key always names the same event."),
-	}, recordEvent)
-}
-
-func recordEvent(ctx context.Context, _ *sdk.CallToolRequest, in recordEventIn) (recordEventOut, error) {
+func recordEvent(ctx context.Context, in recordEventIn) (recordEventOut, error) {
 	svc := installed(&active.recordEvent)
 	if svc == nil {
 		// Alert-level: a bound tool with no dependencies behind it is a defect

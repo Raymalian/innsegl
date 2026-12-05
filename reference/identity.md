@@ -6,9 +6,7 @@ Every agent run gets a short-lived SPIFFE identity from SPIRE, issued only
 by the core, `innsegl serve`, the one process that holds SPIRE admin
 (ADR-0053). The gateway registers a run from its own traffic and the reaper
 or an operator ends it (ADR-0058); both call the identity engine in process.
-The MCP tools in front of that engine are deprecated (ADR-0077). While they
-are served, the identity lifecycle listener admits only a repository-scoped
-admin credential.
+ADR-0084 removes the MCP listener and per-run token.
 
 ## Commands
 
@@ -18,15 +16,6 @@ docker exec innsegl-core innsegl retire <run_id>   # on the core host
 make innsegl-retire RUN=<run_id>                  # the same, from the checkout
 innsegl admin-credential enrol-code -dsn <auth-writer DSN> [-ttl D]
 ```
-
-MCP tools (`internal/mcp/tools.go`; names are protected strings). The whole
-wire surface is deprecated (ADR-0077): every description begins with the
-same notice, the tools keep working, and the binding is removed at the next
-major release.
-
-The main listener serves `get_credential` and `sign_commit` by default.
-The gateway calls the identity lifecycle in process. The legacy demo and
-smoke harness can still opt into the wider tool set during the transition.
 
 `innsegl retire` runs on the core, inside the `innsegl-core` container, and
 calls the retirement engine the gateway uses, in process, under the core's
@@ -43,8 +32,7 @@ passkey. See [dashboard-api.md](dashboard-api.md).
 
 | Flag | Variable | Meaning |
 |---|---|---|
-| `-listen` | `INNSEGL_MCP_LISTEN` | legacy test listener address when explicitly enabled [`127.0.0.1:8080`] |
-| `-lifecycle-on-agent-listener` | — | explicitly enables the legacy listener for the remaining wire test harnesses |
+| `-addr-file` | `INNSEGL_MCP_ADDR_FILE` | publish the bound health address |
 | `-health-listen` | `INNSEGL_CORE_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
 | `-also` | `INNSEGL_CORE_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
 | `-dsn` | `INNSEGL_LEDGER_DSN` | the appending ledger credential |
@@ -52,7 +40,6 @@ passkey. See [dashboard-api.md](dashboard-api.md).
 | `-migrate` | `INNSEGL_MIGRATE` | apply ledger migrations before serving |
 | `-identity-mode` | `INNSEGL_IDENTITY_MODE` | `pseudonymous` or `literal` [`pseudonymous`] |
 | `-identity-secret`, `-identity-secret-file` | `INNSEGL_IDENTITY_SECRET`, `INNSEGL_IDENTITY_SECRET_FILE` | pseudonym key, at least 16 bytes |
-| `-run-token-secret` | `INNSEGL_RUN_TOKEN_SECRET` | per-run token key; unset derives one from the identity secret |
 | `-run-ttl` | `INNSEGL_RUN_TTL` | identity lifetime per run; 0 uses the SPIRE package default |
 | `-abandon-after` | `INNSEGL_ABANDON_AFTER` | how long a withdrawn run may still resume [`720h`] |
 | `-register-rate-calls`, `-register-rate-window` | `INNSEGL_REGISTER_RATE_CALLS`, `INNSEGL_REGISTER_RATE_WINDOW` | register_agent rate limit [`60` per `1m`] |
@@ -63,14 +50,11 @@ passkey. See [dashboard-api.md](dashboard-api.md).
 | `-oidc-issuer` | `INNSEGL_SPIRE_JWT_ISSUER` | the issuer SPIRE stamps and Fulcio believes |
 | `-fulcio-url`, `-rekor-url` | `INNSEGL_FULCIO_URL`, `INNSEGL_REKOR_URL` | probed by `/readyz` |
 | `-gitsign` | `INNSEGL_GITSIGN` | gitsign binary; empty is a PATH lookup |
-| `-workspace` | `INNSEGL_WORKSPACE` | root the `sign_commit` tool signs in; empty leaves the tool unconfigured. The commit path signs without it |
 | `-observe-body-dir` | `INNSEGL_CORE_LOG_DIR` | where tool-call bodies are kept |
-| `-sign-author-name`, `-sign-author-email`, `-sign-author-operators`, `-sign-author-allow-unlinked` | `INNSEGL_SIGN_AUTHOR_*` | commit author and the I6 gate |
+| `-sign-author-operators`, `-sign-author-allow-unlinked` | `INNSEGL_SIGN_AUTHOR_OPERATORS`, `INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED` | I6 author admission for the commit payload |
 | `-idempotency-lease` | `INNSEGL_IDEMPOTENCY_LEASE` | [`1m`] |
-| `-session-timeout`, `-shutdown-timeout` | `INNSEGL_MCP_SESSION_TIMEOUT`, `INNSEGL_CORE_SHUTDOWN_TIMEOUT` | [`0`, `15s`] |
+| `-shutdown-timeout` | `INNSEGL_CORE_SHUTDOWN_TIMEOUT` | graceful shutdown budget [`15s`] |
 | `-clock-skew-bound`, `-health-timeout` | `INNSEGL_CLOCK_SKEW_BOUND`, `INNSEGL_HEALTH_TIMEOUT` | [`0`, `5s`] |
-| `-trusted-origins` | `INNSEGL_TRUSTED_ORIGINS` | browser origins allowed to change state |
-| `-addr-file` | `INNSEGL_MCP_ADDR_FILE` | publish the bound address |
 
 `/readyz` also lists `reports`: scheduled controls' last results, never a
 reason to be unready. With `INNSEGL_CANARY_STATUS_FILE` set (no flag; the
@@ -112,7 +96,7 @@ The gateway's identity guard (`internal/gateway/registrar.go`,
 | `admin-credential` | 18 | REFUSED: the credential is not admissible |
 | `admin-credential` | 19 | UNUSABLE: the command could not do its job |
 
-MCP error classes (`internal/mcp/errors.go`, protected): `ATTESTATION_FAILED`,
+Engine error classes (`internal/mcp/errors.go`, protected): `ATTESTATION_FAILED`,
 `IDENTITY_UNAVAILABLE`, `CREDENTIAL_EXPIRED`, `AUDIENCE_MISMATCH`,
 `LEDGER_UNAVAILABLE`, `SIGNING_UNAVAILABLE`, `TRANSPARENCY_UNAVAILABLE`,
 `RUN_NOT_FOUND`, `RUN_ALREADY_RETIRED`, `DUPLICATE_REQUEST`,
@@ -144,6 +128,7 @@ MCP error classes (`internal/mcp/errors.go`, protected): `ATTESTATION_FAILED`,
 - [ADR-0056](../docs/adr/0056-a-single-machine-deployment-runs-the-loops-in-the-mcp.md) loops run in the MCP
 - [ADR-0058](../docs/adr/0058-an-agents-identity-lifecycle-is-driven-by-its-traffic.md) lifecycle driven by traffic
 - [ADR-0077](../docs/adr/0077-the-mcp-wire-surface-is-deprecated.md) the MCP wire surface is deprecated; retire runs on the core
+- [ADR-0084](../docs/adr/0084-the-mcp-wire-is-removed.md) removes the MCP wire API
 - [ADR-0083](../docs/adr/0083-the-identity-lifecycle-is-served-on-no-listener-by-default.md) the identity lifecycle is served on no listener by default
 - [ADR-0079](../docs/adr/0079-adoption-runs-on-the-commit-path.md) an ended run's uncommitted work is adopted on the commit path; its identity never signs again (see [commit-path.md](commit-path.md))
 

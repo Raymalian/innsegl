@@ -1522,8 +1522,6 @@ func (w *prtWorld) startDaemon(t *testing.T) *prtDaemon {
 		"-rekor-url", w.gate(prtRekor).url(),
 		"-oidc-issuer", prtIssuer,
 		"-gitsign", w.gitsignPath,
-		"-sign-author-name", prtAuthorName,
-		"-sign-author-email", prtAuthorEmail,
 		"-sign-author-allow-unlinked",
 		"-health-listen", "127.0.0.1:0",
 		"-idempotency-lease", prtIdempotencyLease.String(),

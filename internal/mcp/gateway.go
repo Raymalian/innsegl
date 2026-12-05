@@ -69,27 +69,13 @@ type GatewayRegistration struct {
 }
 
 // GatewayRegisteredRun is what RegisterRunForGateway answers.
-//
-// RunToken is held in memory only (RunToken, runtoken.go:45): it is derived
-// fresh from the deployment's identity secret on every call — register_agent
-// recomputes it on the way out rather than reading it from the idempotency
-// store's recorded reply (register_agent.go's register method) — so it is
-// never written to the ledger, never written to the idempotency store, and
-// never persisted anywhere by this wrapper either. Nothing in this file logs
-// it. ADR-0058 decision 10 ("run tokens are held only by the gateway") is
-// exactly this value, handed back in memory and nowhere else.
 type GatewayRegisteredRun struct {
-	SPIFFEID, RunID, ExpiresAt, RunToken string
+	SPIFFEID, RunID, ExpiresAt string
 }
 
-// RegisterRunForGateway reaches register_agent's own configured mint path in
-// process: the same idempotency claim (ADR-0017), the same
-// ledger-before-SPIRE append ordering (ADR-0018), the same parent checks
-// (register_agent.go's checkParent). It is register_agent's tool body,
-// called directly — there is no sdk.CallToolRequest to build and no
-// transport to cross, which is the whole point of calling it from inside
-// this same process rather than back over the wire the gateway itself sits
-// in front of.
+// RegisterRunForGateway calls the configured registration engine in process.
+// It preserves the historical claim key, ledger-before-SPIRE ordering and
+// parent checks.
 //
 // # How this also implements the contract's Restore
 //
@@ -112,18 +98,7 @@ type GatewayRegisteredRun struct {
 //
 // # Every error answered here carries one of IP §4's classes
 //
-// Served over the wire, an unclassified error from a tool body is given one
-// by server.go's own dispatch loop — `return errorResult(Classify(err)),
-// nil, nil` — before it ever reaches a caller. Calling cfg.register directly
-// is calling that tool body WITHOUT that dispatch loop, so this function
-// applies the identical Classify to whatever cfg.register returns. Without
-// it, a failure register_agent's own layers leave unclassified (an ordinary
-// *ledger.StoreError from a database outage, for instance) would reach
-// internal/gateway as a plain error with no class at all — exactly the thing
-// this issue's "errors keep the MCP's error classes" rules out.
-// registerAgentConfigured's own refusal is already a classified *Error and
-// Classify is a no-op on one (errors.go's Classify: "if errors.As(err,
-// &classified) { return classified }").
+
 func RegisterRunForGateway(ctx context.Context, in GatewayRegistration) (GatewayRegisteredRun, error) {
 	cfg, err := registerAgentConfigured()
 	if err != nil {

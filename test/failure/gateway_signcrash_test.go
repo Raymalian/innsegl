@@ -22,6 +22,7 @@ import (
 
 	"innsegl.dev/innsegl/internal/commitpath"
 	"innsegl.dev/innsegl/internal/event"
+	"innsegl.dev/innsegl/internal/signing"
 )
 
 func TestCMT011GatewayRefusesHistoricalSigningAfterSeededCoreKills(t *testing.T) {
@@ -93,6 +94,15 @@ data: {"type":"message_stop"}
 		if err != nil {
 			t.Fatalf("fetch the relayed call's trailers: %v", err)
 		}
+		var runID string
+		for line := range strings.SplitSeq(trailers.Message, "\n") {
+			if value, ok := strings.CutPrefix(line, signing.TrailerAgentRun+": "); ok {
+				runID = value
+			}
+		}
+		if runID == "" {
+			t.Fatal("the relayed call's trailers did not identify a run")
+		}
 		identity := fmt.Sprintf("%s <%s> %d +0000", sigAuthorFullName, sigAuthorEmailAddr, time.Now().Unix())
 		payload := []byte(fmt.Sprintf("tree %s\nauthor %s\ncommitter %s\n\n%s\n", tree, identity, identity, strings.TrimSpace(trailers.Message)))
 		req := commitpath.SignRequest{ToolUseID: toolID, Args: []string{"--status-fd=2", "-bsau", sigAuthorFullName}, Payload: payload}
@@ -116,6 +126,10 @@ data: {"type":"message_stop"}
 			}
 			beforeRestart := c.chain(t)
 			beforeCount := countEventsWithTree(beforeRestart, event.EventTypeCommitRecorded, tree)
+			beforeCredentials := countEvents(beforeRestart, event.EventTypeCredentialIssued, runID)
+			if beforeCredentials > 1 {
+				t.Fatal("the interrupted signing request recorded duplicate credentials")
+			}
 			if beforeCount > 1 {
 				t.Fatal("the first request recorded more than one signature")
 			}
@@ -131,7 +145,11 @@ data: {"type":"message_stop"}
 			if deniedErr == nil || !strings.Contains(deniedErr.Error(), "the core refused (403): no relayed tool call") || len(denied.Signature) != 0 {
 				t.Fatalf("restarted gateway authorized a historical signing request: %v", deniedErr)
 			}
-			if afterCount := countEventsWithTree(c.chain(t), event.EventTypeCommitRecorded, tree); afterCount != beforeCount {
+			afterRestart := c.chain(t)
+			if countEvents(afterRestart, event.EventTypeCredentialIssued, runID) != beforeCredentials {
+				t.Fatal("the refused historical signing request issued a credential")
+			}
+			if afterCount := countEventsWithTree(afterRestart, event.EventTypeCommitRecorded, tree); afterCount != beforeCount {
 				t.Fatalf("refused retry changed the count of recorded signatures from %d to %d", beforeCount, afterCount)
 			}
 			core.reap()
@@ -149,6 +167,9 @@ data: {"type":"message_stop"}
 		core.reap()
 
 		records := c.chain(t)
+		if got := countEvents(records, event.EventTypeCredentialIssued, runID); got != 2 {
+			t.Fatalf("two live signing requests recorded %d credential issuances for %s, want two", got, runID)
+		}
 		intent, intentFound := signEventByTree(records, event.EventTypeCommitIntent, tree)
 		record, recordFound := signEventByTree(records, event.EventTypeCommitRecorded, tree)
 		if !intentFound || !recordFound || countEventsWithTree(records, event.EventTypeCommitIntent, tree) != 1 ||

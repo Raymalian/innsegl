@@ -1,27 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Package mcp implements the in-process identity and signing engine.
 package mcp
 
 import (
-	"fmt"
 	"slices"
-	"sync"
 )
 
-// ToolName is one of the eight MCP tool names of IP §4.
-//
-// The names are a PROTECTED SURFACE (VERSIONING.md surface 4, doc 08 §3). The
-// surface is closed: Bind refuses anything that is not one of these eight, so
-// a ninth tool cannot be advertised by adding a file.
-//
-// It was five until RM-131 (#210). The three ingestion tools were added so a
-// harness other than the reference one can participate: every derivation they
-// perform was previously done in the reference shim, which is why only that
-// shim could produce an activity log. doc 08 surface 4 protects the names
-// against rename and removal; it does not forbid an addition, so opening the
-// surface is not a major release. The new names are not pinned in
-// scripts/protected-surfaces.sh until a second shim has driven them (#209) —
-// a name locked before it has been used is a name locked on a guess.
+// ToolName identifies an engine operation in historical records. ADR-0084
+// retires the public names and reserves their values for historical replay.
 type ToolName string
 
 // The eight tool names of IP §4.
@@ -122,61 +109,5 @@ func AgentTools() []ToolName { return slices.Clone(agentOrder) }
 // Valid reports whether n is one of the eight.
 func (n ToolName) Valid() bool { return slices.Contains(toolOrder, n) }
 
-// ToolBinder attaches one tool to a server, normally with a single call to
-// Bind. It is the seam between this package's transport and the eight tool
-// implementations, which live in eight separate files.
-//
-// A tool file owns exactly one file and registers itself from that file's
-// init, so four agents can add four tools concurrently without any of them
-// editing a shared list:
-//
-//	// internal/mcp/register_agent.go   (RM-022, #30)
-//	func init() { RegisterTool(ToolRegisterAgent, bindRegisterAgent) }
-//
-//	func bindRegisterAgent(s *Server) error {
-//	        return Bind(s, &sdk.Tool{
-//	                Name:        string(ToolRegisterAgent),
-//	                Description: "…",
-//	        }, registerAgent)
-//	}
-//
-//	func registerAgent(ctx context.Context, req *sdk.CallToolRequest, in registerAgentIn) (registerAgentOut, error)
-//
-// Two files claiming one tool name panic at init rather than one silently
-// replacing the other.
-type ToolBinder func(*Server) error
-
-var (
-	toolMu      sync.Mutex
-	toolBinders = make(map[ToolName]ToolBinder)
-)
-
-// RegisterTool records the binder for name, to be run by New.
-//
-// It panics — at init, before any request is served — if name is not one of
-// the eight IP §4 tool names, if bind is nil, or if a binder for name is
-// already registered. All three are programming errors in the tool surface
-// itself, and a server that served a partial or doubled surface would be
-// advertising a contract it does not implement.
-func RegisterTool(name ToolName, bind ToolBinder) {
-	if !name.Valid() {
-		panic(fmt.Sprintf("mcp.RegisterTool: %q is not one of the eight IP §4 tool names %v", string(name), toolOrder))
-	}
-	if bind == nil {
-		panic(fmt.Sprintf("mcp.RegisterTool: nil binder for %s", name))
-	}
-	toolMu.Lock()
-	defer toolMu.Unlock()
-	if _, dup := toolBinders[name]; dup {
-		panic(fmt.Sprintf("mcp.RegisterTool: %s is already registered; two files claim one tool name", name))
-	}
-	toolBinders[name] = bind
-}
-
-// lookupToolBinder returns the registered binder for name.
-func lookupToolBinder(name ToolName) (ToolBinder, bool) {
-	toolMu.Lock()
-	defer toolMu.Unlock()
-	bind, ok := toolBinders[name]
-	return bind, ok
-}
+// ServerName identifies Innsegl in liveness and startup output.
+const ServerName = "innsegl"
