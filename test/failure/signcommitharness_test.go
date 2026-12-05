@@ -7,13 +7,7 @@ package failure
 import (
 	"context"
 	"encoding/json"
-
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,52 +56,14 @@ import (
 // spire_entry_missing drift reconcile exists to catch, so every run this file
 // registers is retired before signCommit returns (signRetireAll).
 //
-// # The two named windows, and how each is driven rather than raced
-//
-// IP §6.5 names them and ADR-0031 fixes where the seam is:
-//
-//	A -> B  a commit_intent and no signature. Reached by holding the
-//	        wrapper's OWN request to Fulcio's certificate endpoint
-//	        (sigFulcioCertPath) — the ONLY thing on that path during a
-//	        signing call, since the trust-material fetch (decision 2) hits
-//	        /api/v1/rootCert, a different path. Once the request arrives at
-//	        the proxy it is recorded before it is held (sigFailProxy's own
-//	        ordering), so observing it is proof the server is parked there —
-//	        the append into Phase A has already happened by construction
-//	        (phases() calls Sign only after the intent is written), and
-//	        nothing durable follows in this window because the certificate
-//	        that would let `git commit` create an object has not arrived.
-//
-//	B -> C  a commit object and a Rekor entry exist, no commit_recorded.
-//	        Reached by holding the wrapper's OWN search
-//	        (sigRekorIndexPath, ADR-0031 decision 6's findRekorEntry) rather
-//	        than gitsign's own upload, which is POST /api/v1/log/entries — a
-//	        different, unheld path, so the object gitsign creates during
-//	        `git commit` is unaffected and the online-mode entry it uploads
-//	        as part of that call is already real and already in Rekor by the
-//	        time our own search would run. Observing the search arrive is
-//	        therefore proof the commit and its transparency entry both
-//	        already exist and only the ledger append is outstanding.
-//
-// Both proxies are exact-path matches against endpoints sigFailProxy's own
-// SIG-004 already names (sigFulcioCertPath, sigRekorIndexPath), so passing
-// through everything else — the trust fetch, gitsign's own upload — needs no
-// new logic.
+// CMT-011 drives the two named signing boundaries through the current commit
+// path. This campaign still exercises seeded blind kills on the legacy wire.
 //
 // # gitsign is a grandchild, and it survives the SIGKILL
 //
-// sigFailProxy's own comment records the fact this file has to act on:
-// gitsign outlives the SIGKILL that hits `innsegl serve`, because
-// exec.CommandContext delivers the signal to the immediate child (`git`) and
-// this process is killed before it can run that cleanup at all. While a
-// held request is still open, the orphaned process is still holding
-// .git/index.lock in the repository THIS shot alone owns (signNewRepo). So a
-// held proxy is closed EXPLICITLY the instant this file has read what it
-// needs from it (never left to the subtest's own t.Cleanup, which would
-// leave it open for the rest of signCommit), and every shot then waits for
-// every lock in its own repository to clear AND for the killed daemon's own
-// process tree to have fully exited (signAwaitLocksClear) before touching
-// that repository again or reading its state to classify a shot.
+// gitsign can outlive the killed core and finish a Git operation in its
+// shot's repository. Wait for the process tree and index locks to clear
+// before inspecting the repository or retrying the request.
 //
 // The lock alone is not enough (RM-072, #95): an orphan that has not yet
 // reached the point of taking it — still doing its own Fulcio or Rekor round
@@ -117,103 +73,6 @@ import (
 // this shot's own orphan misclassified, though — see signNewRepo's own
 // comment for the gap those two seeds actually found, and why the fix is a
 // repository per shot rather than a longer wait.
-type signHoldProxy struct {
-	ln   net.Listener
-	srv  *http.Server
-	rp   *httputil.ReverseProxy
-	path string
-
-	closed chan struct{}
-	once   sync.Once
-
-	mu   sync.Mutex
-	seen int
-}
-
-// newSignHoldProxy forwards every request to backend except requests whose
-// path is EXACTLY path, which it records — proof the caller reached it — and
-// then holds until close (or signHoldGrace, as a backstop against a shot that
-// forgets to call it).
-func newSignHoldProxy(t *testing.T, backend, path string) *signHoldProxy {
-	t.Helper()
-	target, err := url.Parse(backend)
-	if err != nil {
-		t.Fatalf("parsing the hold-proxy backend %q: %v", backend, err)
-	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the sign_commit hold proxy: %v", err)
-	}
-	p := &signHoldProxy{
-		ln:     ln,
-		rp:     httputil.NewSingleHostReverseProxy(target),
-		path:   path,
-		closed: make(chan struct{}),
-	}
-	p.rp.ErrorLog = nopLogger()
-	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second, ErrorLog: nopLogger()}
-	served := make(chan error, 1)
-	go func() { served <- p.srv.Serve(ln) }()
-	t.Cleanup(func() {
-		p.close()
-		if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("the sign_commit hold proxy for %s stopped serving: %v", path, err)
-		}
-	})
-	return p
-}
-
-func (p *signHoldProxy) url() string { return "http://" + p.ln.Addr().String() }
-
-func (p *signHoldProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == p.path {
-		p.mu.Lock()
-		p.seen++
-		p.mu.Unlock()
-		select {
-		case <-r.Context().Done():
-		case <-p.closed:
-		case <-time.After(signHoldGrace):
-		}
-		return
-	}
-	p.rp.ServeHTTP(w, r)
-}
-
-// held reports how many requests to path have arrived (and are being, or
-// were, withheld).
-func (p *signHoldProxy) held() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.seen
-}
-
-// heldTrigger is a killWhen.trigger: it fires the instant a request to path
-// is recorded, which sigFailProxy-style proxies do BEFORE blocking, so seeing
-// it is proof the caller is now parked and not merely about to be.
-func (p *signHoldProxy) heldTrigger() func(context.Context) (bool, error) {
-	return func(context.Context) (bool, error) { return p.held() > 0, nil }
-}
-
-// close releases anything parked in this proxy. Idempotent: called explicitly
-// by every shot the instant it has read `held`, and again (a no-op by then)
-// from the t.Cleanup newSignHoldProxy registered as a backstop.
-func (p *signHoldProxy) close() {
-	p.once.Do(func() {
-		close(p.closed)
-		_ = p.srv.Close()
-	})
-}
-
-// ---------------------------------------------------------------------------
-// sig's SPIRE, reachable from the host.
-// ---------------------------------------------------------------------------
-
-// signParentID polls sig's SPIRE the way startSigStack's own
-// registerSigOIDCProvider does, for the attested node every run this file
-// registers hangs off. Not exposed on *sigStack itself: nothing in
-// sigstoreharness_test.go needs it outside that one call.
 func signParentID(t *testing.T, sig *sigStack) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -762,7 +621,7 @@ func countEventsWithTree(records []event.Fields, eventType, tree string) int {
 // The third return is the SIGKILLed daemon's process group. Every process it
 // started is in it, from fork, so it is the one handle on #95's orphan that has
 // no window in which the orphan is invisible. See signAwaitLocksClear.
-func (c *campaign) fireSign(t *testing.T, f signFlags, args map[string]any, when killWhen) (shot, []int, int) {
+func (c *campaign) fireSign(t *testing.T, f signFlags, args map[string]any, why string, delay time.Duration) (shot, []int, int) {
 	t.Helper()
 	d := c.launchSign(t, f)
 	session := c.connect(t, d, d.addr)
@@ -792,17 +651,10 @@ func (c *campaign) fireSign(t *testing.T, f signFlags, args map[string]any, when
 		done <- outcome{res, err}
 	}()
 
-	s := shot{}
-	if when.trigger != nil {
-		s.triggerFired = c.waitForState(t, when.trigger)
-	} else {
-		remaining := when.after - time.Since(dispatched)
-		if remaining > 0 {
-			time.Sleep(remaining)
-		}
-		s.triggerFired = true
+	if remaining := delay - time.Since(dispatched); remaining > 0 {
+		time.Sleep(remaining)
 	}
-	s.killedAfter = time.Since(dispatched)
+	s := shot{killedAfter: time.Since(dispatched)}
 	d.kill(t)
 	c.countKill()
 	// Stopped only now: the daemon is confirmed dead (d.kill already reaped
@@ -816,7 +668,7 @@ func (c *campaign) fireSign(t *testing.T, f signFlags, args map[string]any, when
 	if out.err == nil && out.res != nil {
 		if out.res.IsError {
 			t.Fatalf("sign_commit(%v) failed on the wire: %v\n(kill was %s after dispatch, intent %q)",
-				args, out.res.StructuredContent, s.killedAfter, when.label)
+				args, out.res.StructuredContent, s.killedAfter, why)
 		}
 		s.delivered = out.res.StructuredContent
 	}
@@ -836,7 +688,7 @@ func (c *campaign) fireSign(t *testing.T, f signFlags, args map[string]any, when
 // (RM-072, #95, third attempt) — see signNewRepo's own comment for why. The
 // run is the shot's own too, registered for that repository (#308).
 func (c *campaign) signShot(
-	t *testing.T, f signFlags, why, target string, delay time.Duration,
+	t *testing.T, f signFlags, why string, delay time.Duration,
 ) string {
 	t.Helper()
 	repoName, repoDir := signNewRepo(t, c, f.workspace)
@@ -847,40 +699,8 @@ func (c *campaign) signShot(
 	tree := signStage(t, repoDir, strings.NewReplacer("/", "-", "_", "-").Replace(key))
 	args := signArgs(runID, repoName, tree, "commit for "+key, key)
 
-	shotFlags := f
-	var hold *signHoldProxy
-	when := killWhen{label: why, after: delay}
-	switch target {
-	case "":
-	case winSignIntentNoObject:
-		// The wrapper's own request to Fulcio's certificate endpoint — see
-		// this file's header comment. Held from dispatch: nothing else on
-		// this path exists before Phase A has already been appended.
-		hold = newSignHoldProxy(t, f.fulcioURL, sigFulcioCertPath)
-		shotFlags.fulcioURL = hold.url()
-		when.trigger = hold.heldTrigger()
-	case winSignObjectNoRecord:
-		// The wrapper's own Rekor SEARCH (ADR-0031 decision 6), not gitsign's
-		// own upload (a different path) — see this file's header comment.
-		hold = newSignHoldProxy(t, f.rekorURL, sigRekorIndexPath)
-		shotFlags.rekorURL = hold.url()
-		when.trigger = hold.heldTrigger()
-	default:
-		t.Fatalf("sign_commit has no trigger for %q", target)
-	}
-
 	before := len(sigCommitObjects(t, repoDir))
-	s, orphans, pgid := c.fireSign(t, shotFlags, args, when)
-	if when.trigger != nil && !s.triggerFired {
-		t.Fatalf("%s: the state to interrupt never appeared within %s (seed %d)",
-			why, crashTriggerBudget, c.seed)
-	}
-	if hold != nil {
-		// Released HERE, not at the subtest's own cleanup: an orphaned
-		// gitsign holds .git/index.lock in THIS shot's own repository, and
-		// the replay below needs that lock free.
-		hold.close()
-	}
+	s, orphans, pgid := c.fireSign(t, f, args, why, delay)
 	// orphans, not nil: this daemon was just SIGKILLed, and whatever it may
 	// have orphaned (#95) has to be confirmed gone before the reads just
 	// below classify this shot — see signAwaitLocksClear's own comment.
@@ -929,7 +749,7 @@ func (c *campaign) signShot(
 	default:
 		window = winSignSeen
 	}
-	c.landed(target, window)
+	c.landed("", window)
 
 	if window == winSignObjectNoRecord {
 		c.signRefusedTakeover(t, why, f, repoName, repoDir, tree, key, runID, before)
@@ -1147,45 +967,16 @@ func (c *campaign) signCommit(t *testing.T) {
 	}
 
 	blind := envInt("INNSEGL_CRASH_SIGN_BLIND", crashSignBlindDefault)
-	// Four fifths of the measured call, where the other four tools use five
-	// quarters. sign_commit is the one tool whose success CONSUMES the thing
-	// its own replay needs: the commit empties the index, so a kill that lands
-	// after the call has actually finished must be classified and replayed
-	// against a tree that may already be at HEAD.
-	//
-	// Narrowing the draw keeps most blind kills inside the call rather than
-	// past it, which is what a blind stratum is for — but it was never what
-	// #95 needed to hold, and does not by itself make it hold: a kill drawn
-	// well inside the call can still leave an orphaned gitsign (git's
-	// grandchild; it survives the parent's SIGKILL, see this file's header
-	// comment) running underneath it, which finishes on its own time and not
-	// on the harness's. signAwaitLocksClear closes the race against THIS
-	// shot's own orphan before its state is read; signNewRepo (see its own
-	// comment) is what closes the race against every OTHER shot's. This
-	// narrowing stays regardless: the landing after completion is not lost coverage
-	// (winSignSeen is reached by the uninterrupted control above, and the two
-	// windows that matter — IP §6.5's A -> B and B -> C — have aimed shots
-	// that drive them rather than hoping a stratum lands there), and keeping
-	// most blind kills inside the call is still the more informative use of a
-	// blind stratum's draw.
+	// The uninterrupted control covers delivery. Draw the blind strata
+	// inside most of the measured duration so they exercise in-flight work.
 	window := took * 4 / 5
 	t.Logf("sign_commit completes uninterrupted in %s (a real Fulcio + Rekor round trip); "+
 		"blind kills are drawn from [0, %s) across %d strata, seed %d", took, window, blind, c.seed)
 
-	// THE AIMED SHOTS GO FIRST (RM-082, #120): both of IP §6.5's named
-	// windows are covered by these shots and by these shots alone. An aimed
-	// shot draws no number from the campaign's generator, so
-	// INNSEGL_CRASH_SEED still replays the identical blind schedule.
-	for _, target := range []string{winSignIntentNoObject, winSignObjectNoRecord} {
-		c.aim(t, target, func(t *testing.T) string {
-			return c.signShot(t, f, "observed trigger for "+target, target, 0)
-		})
-	}
-
 	for i, delay := range c.strata(window, blind) {
 		t.Logf("blind stratum %d/%d: kill %s after dispatch -> %s", i+1, blind, delay,
 			c.signShot(t, f,
-				fmt.Sprintf("blind stratum %d, +%s", i+1, delay), "", delay))
+				fmt.Sprintf("blind stratum %d, +%s", i+1, delay), delay))
 	}
 }
 

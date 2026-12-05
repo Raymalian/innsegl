@@ -70,8 +70,8 @@ import (
 //	                         repaired, because repairing it needs a Rekor
 //	                         search internal/signing keeps unexported on
 //	                         purpose. signcommitharness_test.go carries the
-//	                         Sigstore-capable daemon this needs and the two
-//	                         devices that drive its named windows.
+//	                         Sigstore-capable daemon for the blind strata.
+//	                         CMT-011 covers the named signing boundaries.
 //
 // "no duplicate commit" is IP §6.6's third clause, and this file is what
 // proves it: never a second commit object, in the crash-and-replay case and
@@ -679,7 +679,6 @@ func (c *campaign) census(t *testing.T) {
 	for _, w := range []string{
 		winEventNoEntry, winEntryNoReply, winReplyUnseen,
 		winRecEventNoReply, winRetireNoDelete, winCredNoReply,
-		winSignIntentNoObject, winSignObjectNoRecord,
 	} {
 		switch windowCensus(all, fired, w) {
 		case windowCovered:
@@ -805,8 +804,14 @@ func (c *campaign) entryCensus(t *testing.T) {
 // A drift found here would also be APPENDED, so a green run is one where the
 // reconciler wrote nothing.
 func (c *campaign) reconcile(t *testing.T) {
+	t.Helper()
+	c.reconcileEntries(t, c.admin)
+}
+
+func (c *campaign) reconcileEntries(t *testing.T, entries spire.EntrySource) {
+	t.Helper()
 	r, err := spire.NewReconciler(spire.ReconcilerConfig{
-		Entries:  c.admin,
+		Entries:  entries,
 		Ledger:   c.store,
 		Appender: c.store,
 		Alert: func(_ context.Context, d spire.Drift) {
