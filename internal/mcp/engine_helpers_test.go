@@ -15,8 +15,8 @@ func callEngineForTest[In, Out any](ctx context.Context, operation func(context.
 		return nil, err
 	}
 	var in In
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return nil, err
+	if decodeErr := json.Unmarshal(raw, &in); decodeErr != nil {
+		return nil, decodeErr
 	}
 	out, err := operation(ctx, in)
 	result := &engineTestResult{}

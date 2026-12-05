@@ -482,26 +482,12 @@ func ConfigureSignCommit(cfg SignCommitConfig) (func(), error) {
 // ConfigureCommitSigner installs only the dependencies the gateway's
 // commit-sign path (SignPayloadForGateway) needs, with no workspace and no
 // configured author, and returns a function restoring what was there before.
-// It is what a core started without -workspace installs: the sign_commit
-// tool stays unconfigured and refuses every call, and the gateway still signs
-// commits made in the agent's own checkout.
 func ConfigureCommitSigner(cfg SignCommitConfig) (func(), error) {
 	svc, err := newCommitSigner(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return install(&active.commitSigner, svc), nil
-}
-
-func signCommit(ctx context.Context, in signCommitIn) (signCommitOut, error) {
-	svc := installed(&active.signCommit)
-	if svc == nil {
-		// Alert-level: a bound tool with no dependencies behind it is a defect
-		// in the wiring, and IP §4 has no "internal error" class (ADR-0016).
-		return signCommitOut{}, Errorf(ClassInvariantViolation, in.RunID,
-			"sign_commit is bound but not configured; no commit is signed rather than one signed unrecorded")
-	}
-	return svc.sign(ctx, in)
 }
 
 // ---------------------------------------------------------------------------

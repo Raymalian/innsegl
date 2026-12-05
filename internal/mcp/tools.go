@@ -18,8 +18,7 @@ const (
 	ToolRegisterAgent ToolName = "register_agent"
 	// ToolGetCredential: get_credential(run_id, audience) → {jwt_svid,
 	// expires_at}. RM-023.
-	//nolint:gosec // G101: this is a protected IP §4 tool name, not a credential.
-	ToolGetCredential ToolName = "get_credential"
+	ToolGetCredential ToolName = "get_credential" //nolint:gosec // historical operation name
 	// ToolRecordEvent: record_event(run_id, event_type, payload_digest,
 	// idempotency_key) → {event_id, chain_position}. RM-024.
 	ToolRecordEvent ToolName = "record_event"

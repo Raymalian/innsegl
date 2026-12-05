@@ -48,9 +48,6 @@ const (
 	// otcTool is what the harness observed being invoked. It becomes doc 02
 	// §3's `tool_name`, exactly as record_event's `event_type` argument does.
 	otcTool = "Edit"
-	// otcSecret keys the per-run token. Any string: the property under test is
-	// that a caller cannot derive the token from the public run id.
-	otcSecret = "deployment-secret-for-rm-127"
 )
 
 // otcBody is a tool-call body of the kind the reference shim forwards: a file

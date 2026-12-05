@@ -1416,53 +1416,30 @@ func TestReposDefaultsToTheShippedGitReader(t *testing.T) {
 	}
 }
 
-func TestSignCommitIsNotServedUntilItIsConfigured(t *testing.T) {
-	restore, err := ConfigureSignCommit(newSCWiring().cfg)
-	if err != nil {
-		t.Fatalf("ConfigureSignCommit: %v", err)
-	}
-	restore()
-
-	_, err = signCommit(t.Context(), scIn())
-	requireClass(t, err, ClassInvariantViolation)
-}
-
 func TestConfigureSignCommitRefusesTheIncompleteAndRestoresThePrevious(t *testing.T) {
+	previous := installed(&active.signCommit)
 	w := newSCWiring()
 	bad := w.cfg
 	bad.Signers = nil
 	if _, err := ConfigureSignCommit(bad); err == nil {
 		t.Fatal("an incomplete configuration was installed")
 	}
+	if got := installed(&active.signCommit); got != previous {
+		t.Fatal("an incomplete configuration replaced the previous signer")
+	}
 
 	restore, err := ConfigureSignCommit(w.cfg)
 	if err != nil {
 		t.Fatalf("ConfigureSignCommit: %v", err)
 	}
-	// A malformed request reaches the configured tool and is refused by the
-	// request gate, which is proof the installation took effect: an
-	// unconfigured tool refuses with a different message entirely.
-	in := scIn()
-	in.Repo = "innsegl"
-	e := requireClassed(t, mustSignCommitFail(t, in), ClassInvariantViolation)
-	if strings.Contains(e.Message, "bound but not configured") {
-		t.Fatalf("the tool is still unconfigured: %s", e.Message)
+	t.Cleanup(restore)
+	if got := installed(&active.signCommit); got == nil || got == previous {
+		t.Fatal("the configured signer was not installed")
 	}
-
 	restore()
-	e = requireClassed(t, mustSignCommitFail(t, in), ClassInvariantViolation)
-	if !strings.Contains(e.Message, "bound but not configured") {
-		t.Fatalf("restore did not put the previous configuration back: %s", e.Message)
+	if got := installed(&active.signCommit); got != previous {
+		t.Fatal("restore did not put the previous signer back")
 	}
-}
-
-func mustSignCommitFail(t *testing.T, in signCommitIn) error {
-	t.Helper()
-	_, err := signCommit(t.Context(), in)
-	if err == nil {
-		t.Fatal("sign_commit succeeded where it had to refuse")
-	}
-	return err
 }
 
 // ---------------------------------------------------------------------------
