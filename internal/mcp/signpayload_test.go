@@ -1346,6 +1346,79 @@ func TestCMT010AndCMT012AgainstRealSigstoreAndARealChain(t *testing.T) {
 		requireChainProvesCommit(ctx, t, store, runID, commitSHA, tree)
 	})
 
+	// CMT-011's earlier boundary: a durable intent outlives an interrupted
+	// attempt before Phase B, and retrying the identical payload uses it.
+	t.Run("CMT-011 retry after durable intent", func(t *testing.T) {
+		runID, toolUseID := seed(2)
+		relay(runID, toolUseID)
+		claim := signing.Claim{Identity: runs[runID].SPIFFEID, Run: runID, Task: taskRef}
+		req := commitpath.SignRequest{
+			ToolUseID: toolUseID, Args: args,
+			Payload: buildPayload(claim, "CMT-011: retry after a durable intent"),
+		}
+		objectsBefore := len(cmt011CommitObjects(t, worktree))
+		interrupted := false
+		st := *installed(&active.signPayload)
+		st.sign = func(context.Context, *signing.Signer, signing.PayloadRequest) (signing.PayloadResult, error) {
+			interrupted = true
+			return signing.PayloadResult{}, context.Canceled
+		}
+		resp, firstErr := func() (commitpath.SignResponse, error) {
+			restore := install(&active.signPayload, &st)
+			defer restore()
+			return SignPayloadForGateway(ctx, req)
+		}()
+		if !interrupted || firstErr == nil || len(resp.Signature) != 0 {
+			t.Fatalf("expected interruption at Phase B without a signature: reached=%t, err=%v", interrupted, firstErr)
+		}
+		if got := len(cmt011CommitObjects(t, worktree)); got != objectsBefore {
+			t.Fatalf("interrupted attempt changed the object count from %d to %d", objectsBefore, got)
+		}
+
+		chain, readErr := store.EventsForRun(ctx, runID)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var intentID string
+		for _, rec := range chain {
+			switch scMember[string](t, rec, event.FieldEventType) {
+			case event.EventTypeCommitIntent:
+				if intentID != "" {
+					t.Fatal("interrupted attempt left duplicate intents")
+				}
+				intentID = scMember[string](t, rec, event.FieldEventID)
+			case event.EventTypeCommitRecorded:
+				t.Fatal("interrupted attempt recorded a signature")
+			}
+		}
+		if intentID == "" {
+			t.Fatal("interrupted attempt did not leave a durable intent")
+		}
+
+		resp, retryErr := SignPayloadForGateway(ctx, req)
+		if retryErr != nil || len(resp.Signature) == 0 {
+			t.Fatalf("retry did not produce a real signature: %v", retryErr)
+		}
+		sha := writeSignedPayload(t, worktree, req.Payload, resp.Signature)
+		if got := len(cmt011CommitObjects(t, worktree)); got != objectsBefore+1 {
+			t.Fatalf("successful retry left %d new commit objects, want one", got-objectsBefore)
+		}
+		recorded := requireChainProvesCommit(ctx, t, store, runID, sha, tree)
+		if got := scMember[string](t, recorded, event.FieldIntentEventID); got != intentID {
+			t.Fatalf("retry recorded against intent %s, want original %s", got, intentID)
+		}
+		uuid := scMember[string](t, recorded, event.FieldRekorEntryUUID)
+		body, fetchErr := scGET(ctx, stack.rekorURL+"/api/v1/log/entries/"+uuid)
+		if fetchErr != nil {
+			t.Fatalf("fetch the retry's Rekor entry: %v", fetchErr)
+		}
+		var entries map[string]json.RawMessage
+		if decodeErr := json.Unmarshal(body, &entries); decodeErr != nil || len(entries[uuid]) == 0 {
+			t.Fatalf("Rekor did not return the recorded entry %s: %v", uuid, decodeErr)
+		}
+		t.Logf("retry wrote commit %s against original intent %s with Rekor entry %s", sha, intentID, uuid)
+	})
+
 	// ---- CMT-012: N runs issuing the byte-identical git commit command,
 	//      concurrently, in one repository -------------------------------------
 	t.Run("CMT-012 N concurrent byte-identical git commit calls", func(t *testing.T) {
@@ -1479,7 +1552,7 @@ func writeSignedPayload(t *testing.T, worktree string, payload, signature []byte
 // the same commit.
 func requireChainProvesCommit(
 	ctx context.Context, t *testing.T, store *ledger.Store, runID, commitSHA, tree string,
-) {
+) event.Fields {
 	t.Helper()
 	chain, err := store.EventsForRun(ctx, runID)
 	if err != nil {
@@ -1489,8 +1562,14 @@ func requireChainProvesCommit(
 	for _, rec := range chain {
 		switch scMember[string](t, rec, event.FieldEventType) {
 		case event.EventTypeCommitIntent:
+			if intent != nil {
+				t.Fatalf("run %s: duplicate commit_intent", runID)
+			}
 			intent = rec
 		case event.EventTypeCommitRecorded:
+			if recorded != nil {
+				t.Fatalf("run %s: duplicate commit_recorded", runID)
+			}
 			recorded = rec
 		}
 	}
@@ -1509,6 +1588,7 @@ func requireChainProvesCommit(
 	if got := scMember[string](t, recorded, event.FieldIntentEventID); got != scMember[string](t, intent, event.FieldEventID) {
 		t.Errorf("run %s: commit_recorded does not reference this run's own commit_intent", runID)
 	}
+	return recorded
 }
 
 // One Bash call can make more than one commit: an amend after a commit, or a
