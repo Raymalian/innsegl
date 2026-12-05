@@ -542,7 +542,7 @@ func (w *prtWorld) mixedWorkload(t *testing.T, fx prtFixtures) map[string]prtOut
 	})
 	run(func() prtOutcome {
 		start := time.Now()
-		_, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(ctx, mcp.CredentialRun{RunID: fx.runA}, "")
+		_, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(ctx, mcp.CredentialRun{RunID: fx.runA})
 		return prtEngineResult(prtOpCredential, start, err)
 	})
 	run(func() prtOutcome {

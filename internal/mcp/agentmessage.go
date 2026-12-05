@@ -119,13 +119,8 @@ type AgentMessageRecorderConfig struct {
 	// same failure ObserveToolCallConfig.BodyDir being required already
 	// guards against for tool_call.
 	BodyDir string
-	// IdentitySecret is the per-deployment secret ADR-0061 decision 2 keys
-	// agent_message.payload_digest from — the same secret
-	// DeriveRunTokenSecret already derives the run-token secret from
-	// (RM-212). Required: ADR-0061 gives this member no unkeyed fallback,
-	// so a recorder with no secret to derive from has nothing it may
-	// honestly write and must refuse configuration rather than accept one
-	// it cannot use.
+	// IdentitySecret supplies the key material for agent_message.payload_digest
+	// (ADR-0061 decision 2). It is required.
 	IdentitySecret string
 	// KeyID is the key id in effect for every agent_message this recorder
 	// appends from now on (ADR-0061's 2026-09-28 amendment). Required, and
@@ -158,13 +153,7 @@ type agentMessageService struct {
 // RecordAgentMessageForGateway runs on, and returns a function restoring
 // whatever was installed before.
 //
-// Every dependency is required, unlike ObserveToolCallConfig.RunTokenSecret
-// (observe.go's one optional field, an auth on/off switch an operator may
-// deliberately leave unset). ADR-0061 gives agent_message.payload_digest no
-// equivalent unkeyed path — ConfigureAgentMessageRecorder refuses a config
-// that cannot key that digest rather than install one that would produce a
-// value internal/event's own checkAgentMessagePayloadDigest can never
-// accept.
+
 func ConfigureAgentMessageRecorder(cfg AgentMessageRecorderConfig) (func(), error) {
 	switch {
 	case cfg.Runs == nil:

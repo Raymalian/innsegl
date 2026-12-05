@@ -92,8 +92,7 @@ func TestPRI003NoTicketReferenceReachesAPublicRecord(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Pseudonyms = p
 	})
-	session := raServe(t)
-	out := raCallOK(t, session, map[string]any{
+	out := raCallOK(t, map[string]any{
 		"agent_type":      priAgentType,
 		"task_id":         priTaskRef,
 		"idempotency_key": "pri-003",
@@ -216,8 +215,7 @@ func TestPRI003LiteralModeIsWhatTheSystemDidBefore(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Pseudonyms = p
 	})
-	session := raServe(t)
-	out := raCallOK(t, session, map[string]any{
+	out := raCallOK(t, map[string]any{
 		"agent_type":      raAgentType,
 		"task_id":         raTaskID,
 		"idempotency_key": "pri-003-literal",
@@ -243,7 +241,6 @@ func TestPRI003AReplayMintsTheSameIdentity(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Pseudonyms = p
 	})
-	session := raServe(t)
 	args := map[string]any{
 		"agent_type":      priAgentType,
 		"task_id":         priTaskRef,
@@ -251,8 +248,8 @@ func TestPRI003AReplayMintsTheSameIdentity(t *testing.T) {
 		"repo":            raRepo,
 		"branch":          raBranch,
 	}
-	first := raCallOK(t, session, args)
-	second := raCallOK(t, session, args)
+	first := raCallOK(t, args)
+	second := raCallOK(t, args)
 	if first.SPIFFEID != second.SPIFFEID || first.RunID != second.RunID {
 		t.Errorf("a replay produced %s / %s and then %s / %s; IP §1 allows one identity per run",
 			first.RunID, first.SPIFFEID, second.RunID, second.SPIFFEID)
