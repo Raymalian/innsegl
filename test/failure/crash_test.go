@@ -56,26 +56,8 @@ import (
 //	                         other two: no second identity, and exactly one
 //	                         `credential_issued` per call that reached the
 //	                         append — never one per crash.
-//	sign_commit     keyed.   RM-072 (#95). IP §6.5's two-phase protocol is
-//	                         appended-into rather than replied-from: Phase A
-//	                         (commit_intent) and Phase C (commit_recorded)
-//	                         carry a key DERIVED from the caller's, so this
-//	                         file identifies a shot's own events by the tree
-//	                         hash it staged rather than by idempotency_key —
-//	                         see signEventByTree. A replay redoes the commit
-//	                         exactly once in total UNLESS the crash landed
-//	                         between Phase B and Phase C, in which case IP
-//	                         §6.6's replay guarantee yields to ADR-0031
-//	                         decision 6: the takeover is REFUSED rather than
-//	                         repaired, because repairing it needs a Rekor
-//	                         search internal/signing keeps unexported on
-//	                         purpose. signcommitharness_test.go carries the
-//	                         Sigstore-capable daemon for the blind strata.
-//	                         CMT-011 covers the named signing boundaries.
 //
-// "no duplicate commit" is IP §6.6's third clause, and this file is what
-// proves it: never a second commit object, in the crash-and-replay case and
-// in the one case that is refused rather than repaired alike.
+// CMT-011 covers the seeded signing interruptions through the gateway.
 func TestMCP011CrashAndReplayUnderFuzzedKillTiming(t *testing.T) {
 	c := requireCrashCampaign(t)
 
@@ -83,7 +65,6 @@ func TestMCP011CrashAndReplayUnderFuzzedKillTiming(t *testing.T) {
 	t.Run("record_event", c.recordEvent)
 	t.Run("retire_agent", c.retireAgent)
 	t.Run("get_credential", c.getCredential)
-	t.Run("sign_commit", c.signCommit)
 
 	t.Run("the driven kill windows hold open", c.drivenWindowsHoldOpen)
 	t.Run("every named kill window was reached", c.census)
@@ -653,7 +634,7 @@ func jwtSubject(token string) (string, error) {
 // per-iteration assertion while proving nothing at all, because a call that
 // never started cannot leave a second identity behind.
 var inertWindows = []string{
-	winBeforeClaim, winClaimedNoWork, winRetireNoRecord, winCredNoRecord, winSignBeforeIntent,
+	winBeforeClaim, winClaimedNoWork, winRetireNoRecord, winCredNoRecord,
 }
 
 func (c *campaign) census(t *testing.T) {

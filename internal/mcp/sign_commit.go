@@ -250,6 +250,10 @@ type signCommitOut struct {
 // Dependencies.
 // ---------------------------------------------------------------------------
 
+type signingIdempotency interface {
+	Do(context.Context, Call, func(context.Context) (any, error)) (Outcome, error)
+}
+
 // SignCommitLedger is the ledger surface this tool needs. *ledger.Store
 // satisfies it.
 type SignCommitLedger interface {
@@ -362,7 +366,7 @@ type SignCommitConfig struct {
 	Ledger SignCommitLedger
 	// Idempotency records the reply of each keyed call (ADR-0017). Required: a
 	// replay that re-executed would sign a second commit (IP §6.6).
-	Idempotency *IdempotencyStore
+	Idempotency signingIdempotency
 	// Workspace resolves `repo` to a working tree. Required.
 	Workspace SignCommitWorkspace
 	// Repos reads git plumbing. Nil means GitRepos.
@@ -399,7 +403,7 @@ type signCommitService struct {
 	adoption    SignCommitAdoption
 	runs        CredentialRuns
 	ledger      SignCommitLedger
-	idem        *IdempotencyStore
+	idem        signingIdempotency
 	workspace   SignCommitWorkspace
 	repos       SignCommitRepos
 	sigstore    HealthSigstore

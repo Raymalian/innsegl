@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1417,6 +1418,49 @@ func TestCMT010AndCMT012AgainstRealSigstoreAndARealChain(t *testing.T) {
 			t.Fatalf("Rekor did not return the recorded entry %s: %v", uuid, decodeErr)
 		}
 		t.Logf("retry wrote commit %s against original intent %s with Rekor entry %s", sha, intentID, uuid)
+	})
+
+	// The core has recorded the signature, but the caller has not written
+	// the Git object. Resending the payload must return that same signature.
+	t.Run("CMT-011 retry after recorded signature", func(t *testing.T) {
+		runID, toolUseID := seed(3)
+		relay(runID, toolUseID)
+		claim := signing.Claim{Identity: runs[runID].SPIFFEID, Run: runID, Task: taskRef}
+		req := commitpath.SignRequest{
+			ToolUseID: toolUseID, Args: args,
+			Payload: buildPayload(claim, "CMT-011: retry after a recorded signature"),
+		}
+		first, firstErr := SignPayloadForGateway(ctx, req)
+		if firstErr != nil || len(first.Signature) == 0 {
+			t.Fatalf("first request did not record a signature: %v", firstErr)
+		}
+		replayed, replayErr := SignPayloadForGateway(ctx, req)
+		if replayErr != nil {
+			t.Fatalf("retry: %v", replayErr)
+		}
+		if !bytes.Equal(replayed.Signature, first.Signature) || !bytes.Equal(replayed.Status, first.Status) {
+			t.Fatal("retry returned different signing bytes after the ledger recorded the original")
+		}
+		sha := writeSignedPayload(t, worktree, req.Payload, replayed.Signature)
+		requireChainProvesCommit(ctx, t, store, runID, sha, tree)
+
+		// A signing record from an older build or after reply pruning still
+		// must not trigger a second signature when its original bytes are gone.
+		key := commitPathPhaseKey(commitPathReplyKeyPrefix, req.ToolUseID, req.Payload)
+		if _, deleteErr := idem.pool.Exec(ctx, `DELETE FROM innsegl.idempotency WHERE idempotency_key = $1`, key); deleteErr != nil {
+			t.Fatalf("prune the completed signing reply: %v", deleteErr)
+		}
+		st := *installed(&active.signPayload)
+		st.sign = func(context.Context, *signing.Signer, signing.PayloadRequest) (signing.PayloadResult, error) {
+			t.Fatal("retry against a historical signing record attempted to sign again")
+			return signing.PayloadResult{}, nil
+		}
+		t.Cleanup(install(&active.signPayload, &st))
+		missing, historicalErr := SignPayloadForGateway(ctx, req)
+		if historicalErr == nil || Classify(historicalErr).Class != ClassDuplicateRequest || len(missing.Signature) != 0 {
+			t.Fatalf("historical signing record should refuse a new signature: %v", historicalErr)
+		}
+
 	})
 
 	// ---- CMT-012: N runs issuing the byte-identical git commit command,

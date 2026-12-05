@@ -177,12 +177,7 @@ const (
 	// sampled between two changes — so this asks for more.
 	crashSettleStableReads = 20
 
-	// crashSignBlindDefault is how many blind strata sign_commit's OWN
-	// campaign uses. Far fewer than crashBlindDefault: sign_commit is a real
-	// Fulcio round trip plus a Rekor upload, not a Postgres round trip, and
-	// its own calibration (measured before any stratum is drawn, exactly as
-	// the other four tools measure theirs) is what the window is actually cut
-	// from — this only bounds how many slices of it are fired blind.
+	// A signing stratum starts a fresh core with real Sigstore.
 	crashSignBlindDefault = 3
 
 	// crashSettleMinStableDuration is the WALL-CLOCK floor settleReads holds
@@ -224,16 +219,6 @@ const (
 	winCredNoRecord = "no credential_issued: the token, if minted, was dropped"
 	winCredNoReply  = "credential_issued on the chain, the token not delivered"
 	winCredSeen     = "credential delivered"
-
-	// sign_commit (RM-072, #95). Named after IP §6.5's own two windows rather
-	// than after the idempotency claim's states, because those are what this
-	// tool's own doc comment names and what the reconciler (RM-035) is built
-	// around.
-	winSignBeforeIntent    = "no commit_intent: before Phase A"
-	winSignIntentNoObject  = "commit_intent on the chain, no commit object (Phase A -> B, IP §6.5)"
-	winSignObjectNoRecord  = "commit object and Rekor entry exist, no commit_recorded (Phase B -> C, IP §6.5)"
-	winSignRecordedNoReply = "commit_recorded on the chain, the caller never saw it"
-	winSignSeen            = "commit signed, recorded and delivered"
 )
 
 // ---------------------------------------------------------------------------

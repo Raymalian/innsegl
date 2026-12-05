@@ -514,12 +514,19 @@ type scWiring struct {
 	store   *scSigstore
 }
 
-// newSCWiring builds a sign_commit whose every dependency answers.
-//
-// The idempotency store is a real *IdempotencyStore over no pool: the cases
-// below call the three phases directly, which is the whole tool minus the
-// claim, and the claim needs a Postgres. TestTheClaimIsWhatStopsASecondCommit
-// takes a real one from requirePG and drives the tool through it.
+type scDirectIdempotency struct{}
+
+func (scDirectIdempotency) Do(ctx context.Context, _ Call, fn func(context.Context) (any, error)) (Outcome, error) {
+	result, err := fn(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	response, err := event.Canonicalize(result)
+	return Outcome{Response: response}, err
+}
+
+// newSCWiring builds a signer with direct execution for the unit cases.
+// Replay and claim behavior are exercised against PostgreSQL separately.
 func newSCWiring() *scWiring {
 	phases := &scPhases{}
 	w := &scWiring{
@@ -545,7 +552,7 @@ func newSCWiring() *scWiring {
 	}
 	w.cfg = SignCommitConfig{
 		Runs:        w.runs,
-		Idempotency: NewIdempotencyStore(nil),
+		Idempotency: scDirectIdempotency{},
 		Ledger:      w.ledger,
 		Workspace:   w.space,
 		Repos:       w.repos,
