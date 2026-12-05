@@ -32,7 +32,7 @@ passkey. See [dashboard-api.md](dashboard-api.md).
 
 | Flag | Variable | Meaning |
 |---|---|---|
-| `-addr-file` | `INNSEGL_MCP_ADDR_FILE` | publish the bound health address |
+| `-addr-file` | `INNSEGL_CORE_ADDR_FILE` | publish the bound health address |
 | `-health-listen` | `INNSEGL_CORE_HEALTH_LISTEN` | `/healthz`, `/readyz` [`127.0.0.1:8081`] |
 | `-also` | `INNSEGL_CORE_ALSO` | companions in this process: `seal`, `reconcile`, `reap`, `gateway` |
 | `-dsn` | `INNSEGL_LEDGER_DSN` | the appending ledger credential |

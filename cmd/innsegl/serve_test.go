@@ -24,7 +24,7 @@ import (
 var serveEnv = []string{
 	envLedgerDSN, envSPIREAddress, envTrustDomain, envSPIREServerID, envParentID,
 	envWorkloadAPI, envCoreSVIDFile, envCoreKeyFile, envCoreBundleFile,
-	envFulcioURL, envRekorURL, envCoreHealthListen, envMCPAddrFile,
+	envFulcioURL, envRekorURL, envCoreHealthListen, envCoreAddrFile, legacyCoreEnvName(envCoreAddrFile),
 	envSPIRETimeout, envRunTTL, envIdempotencyLease, envRegisterRateCalls,
 	envRegisterRateWindow, envClockSkewBound,
 	envCoreShutdownTimeout, envHealthTimeout,

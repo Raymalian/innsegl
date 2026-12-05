@@ -75,7 +75,7 @@ const (
 	envRekorURL              = "INNSEGL_REKOR_URL"
 	envCoreAlso              = "INNSEGL_CORE_ALSO"
 	envCoreHealthListen      = "INNSEGL_CORE_HEALTH_LISTEN"
-	envMCPAddrFile           = "INNSEGL_MCP_ADDR_FILE"
+	envCoreAddrFile          = "INNSEGL_CORE_ADDR_FILE"
 	envRunTTL                = "INNSEGL_RUN_TTL"
 	envIdempotencyLease      = "INNSEGL_IDEMPOTENCY_LEASE"
 	envWriterLeaseTTL        = "INNSEGL_WRITER_LEASE_TTL"
@@ -642,8 +642,8 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 				"They are subcommand names, not container names ($"+envCoreAlso+")")
 		healthListen = fs.String("health-listen", envOrDefault(coreEnv, envCoreHealthListen, defaultHealthListen),
 			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envCoreHealthListen+")")
-		addrFile = fs.String("addr-file", os.Getenv(envMCPAddrFile),
-			"file to publish the bound address to, written by rename ($"+envMCPAddrFile+")")
+		addrFile = fs.String("addr-file", coreEnv(envCoreAddrFile),
+			"file to publish the bound address to, written by rename ($"+envCoreAddrFile+")")
 		spireTimeout = fs.Duration("timeout", envDuration(envSPIRETimeout, spire.DefaultTimeout),
 			"bound on one SPIRE admin RPC ($"+envSPIRETimeout+")")
 		runTTL = fs.Duration("run-ttl", envDuration(envRunTTL, 0),
@@ -790,7 +790,7 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		return serveOptions{}, exitUsage, false
 	}
 	warnLegacyCoreEnv(stderr, envCoreSVIDFile, envCoreKeyFile, envCoreBundleFile, envObserveBodyDir,
-		envCoreAlso, envCoreHealthListen, envCoreShutdownTimeout)
+		envCoreAlso, envCoreHealthListen, envCoreAddrFile, envCoreShutdownTimeout)
 	return o, exitOK, true
 }
 
