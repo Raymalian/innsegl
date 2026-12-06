@@ -1120,33 +1120,6 @@ services:
       # Unset, the tool refuses every call by name (#211).
       INNSEGL_CORE_LOG_DIR: /agentlog
 
-      # The working trees the legacy `sign_commit` tool uses. A
-      # repository reader on the core reads the mirror above, never this.
-      INNSEGL_WORKSPACE: /work
-      # THE AUTHOR NAMES THE DEPLOYMENT, NOT THE AGENT.
-      #
-      # Which agent did the work is in the Agent-Identity trailer and in the
-      # certificate, per run. The author is fixed when this file is read, so it
-      # cannot name a run and must not try: two places claiming to say who did
-      # something, one of them stale, is worse than one.
-      #
-      # It said "Innsegl Demo Agent" until 2026-09-08 and that was a bad
-      # default -- it put the word "Demo" into the history of every deployment
-      # that never changed it, including real ones. test/smoke sets its own,
-      # because that one IS a demo.
-      INNSEGL_SIGN_AUTHOR_NAME: ${INNSEGL_SIGN_AUTHOR_NAME:-Innsegl}
-      # THE .invalid DOMAIN IS NOT DECORATION AND MUST NOT BE CHANGED TO A REAL
-      # ONE. It is how I6 holds: "No GitHub contributor is ever added."
-      #
-      # GitHub creates a contributor by resolving a commit's author address to
-      # an account. `.invalid` is reserved by RFC 2606 and can never be
-      # delegated, so there is no account to resolve to and no contributor
-      # appears -- for an agent that never consented to being one, and cannot.
-      #
-      # I6's author gate refuses such an address unless told to admit it, which
-      # is what INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED below does. Setting a real
-      # address here would put an agent's work under a person's name.
-      INNSEGL_SIGN_AUTHOR_EMAIL: ${INNSEGL_SIGN_AUTHOR_EMAIL:-agent@innsegl.invalid}
       INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED: ${INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED:-true}
       # The operator `Name <address>` pairs this deployment admits as a commit
       # author, comma-separated (I6 allows the operator; GH-006 holds the
@@ -1185,9 +1158,6 @@ services:
       # The Workload API socket, from spire.yml's project. Read-write because
       # a Unix socket is connected to, not read.
       - spire-agent-socket:/run/spire/agent-sockets
-      # The working trees the `sign_commit` MCP tool resolves `repo` under,
-      # separate from the mirror that holds connected clients' repositories.
-      - innsegl-workspace:/work
       # READ-ONLY, and the only other mount of this volume is
       # innsegl-identity-init's rw one. One writer, one reader — the control the
       # Fulcio CA key and the Rekor log key have.
@@ -2207,12 +2177,6 @@ volumes:
   # reads a repository from.
   # MOUNTED BY: innsegl-core (rw), innsegl-api (ro), innsegl-reconciler (ro).
   innsegl-mirror:
-  # The working trees the `sign_commit` MCP tool resolves `repo` under (doc 02
-  # §5: `repo` is an identifier, and the tree it names is the DEPLOYMENT's,
-  # not the caller's). No repository reader on the core reads it.
-  # MOUNTED BY: innsegl-core (rw).
-  innsegl-workspace:
-
   # RM-246 (#391) — the gateway's own TLS certificate authority's PRIVATE
   # key. MOUNTED BY: innsegl-core, read-write, and no other running service —
   # a service that could read this could mint a certificate for the gateway's

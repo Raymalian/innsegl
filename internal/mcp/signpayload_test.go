@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1419,6 +1420,49 @@ func TestCMT010AndCMT012AgainstRealSigstoreAndARealChain(t *testing.T) {
 		t.Logf("retry wrote commit %s against original intent %s with Rekor entry %s", sha, intentID, uuid)
 	})
 
+	// The core has recorded the signature, but the caller has not written
+	// the Git object. Resending the payload must return that same signature.
+	t.Run("CMT-011 retry after recorded signature", func(t *testing.T) {
+		runID, toolUseID := seed(3)
+		relay(runID, toolUseID)
+		claim := signing.Claim{Identity: runs[runID].SPIFFEID, Run: runID, Task: taskRef}
+		req := commitpath.SignRequest{
+			ToolUseID: toolUseID, Args: args,
+			Payload: buildPayload(claim, "CMT-011: retry after a recorded signature"),
+		}
+		first, firstErr := SignPayloadForGateway(ctx, req)
+		if firstErr != nil || len(first.Signature) == 0 {
+			t.Fatalf("first request did not record a signature: %v", firstErr)
+		}
+		replayed, replayErr := SignPayloadForGateway(ctx, req)
+		if replayErr != nil {
+			t.Fatalf("retry: %v", replayErr)
+		}
+		if !bytes.Equal(replayed.Signature, first.Signature) || !bytes.Equal(replayed.Status, first.Status) {
+			t.Fatal("retry returned different signing bytes after the ledger recorded the original")
+		}
+		sha := writeSignedPayload(t, worktree, req.Payload, replayed.Signature)
+		requireChainProvesCommit(ctx, t, store, runID, sha, tree)
+
+		// A signing record from an older build or after reply pruning still
+		// must not trigger a second signature when its original bytes are gone.
+		key := commitPathPhaseKey(commitPathReplyKeyPrefix, req.ToolUseID, req.Payload)
+		if _, deleteErr := idem.pool.Exec(ctx, `DELETE FROM innsegl.idempotency WHERE idempotency_key = $1`, key); deleteErr != nil {
+			t.Fatalf("prune the completed signing reply: %v", deleteErr)
+		}
+		st := *installed(&active.signPayload)
+		st.sign = func(context.Context, *signing.Signer, signing.PayloadRequest) (signing.PayloadResult, error) {
+			t.Fatal("retry against a historical signing record attempted to sign again")
+			return signing.PayloadResult{}, nil
+		}
+		t.Cleanup(install(&active.signPayload, &st))
+		missing, historicalErr := SignPayloadForGateway(ctx, req)
+		if historicalErr == nil || Classify(historicalErr).Class != ClassDuplicateRequest || len(missing.Signature) != 0 {
+			t.Fatalf("historical signing record should refuse a new signature: %v", historicalErr)
+		}
+
+	})
+
 	// ---- CMT-012: N runs issuing the byte-identical git commit command,
 	//      concurrently, in one repository -------------------------------------
 	t.Run("CMT-012 N concurrent byte-identical git commit calls", func(t *testing.T) {
@@ -1642,45 +1686,6 @@ func TestCommitPathWorktreeIsTheAgentsOwnRepositoryOnly(t *testing.T) {
 	}
 }
 
-// get_credential requires the run's own token where the deployment keys one
-// (RM-212). The commit path has no caller holding it: the relayed tool call
-// is what authorised this commit, so the core presents the token it derives
-// for that run. A live agent commit was refused as "no run" without it.
-func TestGate4PresentsTheRunsOwnTokenForTheCredential(t *testing.T) {
-	resolver := spResolver{calls: map[string]commitpath.RelayedCall{
-		spToolUseID: spPendingGitCommit(spRunID),
-	}}
-	sc := newSCWiring()
-	sc.runs.run = CredentialRun{
-		RunID: spRunID, AgentType: "demo", TaskID: spTaskID,
-		SPIFFEID: spSPIFFEID(spRunID), Repo: spRepo,
-	}
-	sc.creds.err = errors.New("stop after the credential")
-	sc.cfg.RunTokenSecret = "a-run-token-secret"
-	restoreSC, err := ConfigureSignCommit(sc.cfg)
-	if err != nil {
-		t.Fatalf("ConfigureSignCommit: %v", err)
-	}
-	defer restoreSC()
-	restoreSP, err := ConfigureSignPayload(SignPayloadConfig{Resolver: resolver, ClaimFor: spClaimForOK(t)})
-	if err != nil {
-		t.Fatalf("ConfigureSignPayload: %v", err)
-	}
-	defer restoreSP()
-
-	if _, err := SignPayloadForGateway(context.Background(), commitpath.SignRequest{
-		ToolUseID: spToolUseID,
-		Payload:   spPayload(t, spClaim(spRunID), spAuthor, spAuthor),
-	}); err == nil {
-		t.Fatal("want the stubbed credential refusal")
-	}
-	sc.creds.mu.Lock()
-	defer sc.creds.mu.Unlock()
-	if want := RunToken("a-run-token-secret", spRunID); sc.creds.token != want || want == "" {
-		t.Errorf("the credential was asked with token %q, want the run's own %q", sc.creds.token, want)
-	}
-}
-
 // spWiringSigningWith is spWiringWithRepo with a real gitsign signer factory
 // (a fake gitsign binary, so NewSigner constructs) and Phase B's signing step
 // replaced by sign, so Phases B and C run without Sigstore.
@@ -1741,6 +1746,73 @@ func TestPhaseCRecordsTheSignedCommitAndAnswersTheSignature(t *testing.T) {
 	if recorded[0][event.FieldCommitSHA] != strings.Repeat("c", 40) || recorded[0][event.FieldTreeHash] != tree {
 		t.Errorf("commit_recorded %+v", recorded[0])
 	}
+}
+
+func TestCMT011SigningRefusesAnUnavailableRecordedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		setup  func(*testing.T, *scWiring, commitpath.SignRequest)
+		class  Class
+		detail string
+		before int
+	}{
+		{
+			name: "ledger lookup fails",
+			setup: func(_ *testing.T, sc *scWiring, _ commitpath.SignRequest) {
+				sc.ledger.readErr = errors.New("recorded signature lookup unavailable")
+			},
+			class: ClassInvariantViolation, detail: "recorded signature lookup unavailable",
+		},
+		{
+			name: "signature reply was pruned",
+			setup: func(t *testing.T, _ *scWiring, req commitpath.SignRequest) {
+				// The fixture keeps ledger records and discards replies. A first
+				// successful signature therefore models a pruned reply on retry.
+				if _, err := SignPayloadForGateway(t.Context(), req); err != nil {
+					t.Fatal(err)
+				}
+			},
+			class: ClassDuplicateRequest, detail: "original signature is unavailable", before: 1,
+		},
+		{
+			name: "recorded reply has the wrong shape",
+			setup: func(t *testing.T, _ *scWiring, _ commitpath.SignRequest) {
+				svc := *installed(&active.commitSigner)
+				svc.idem = spStoredReply("[]")
+				t.Cleanup(install(&active.commitSigner, &svc))
+			},
+			class: ClassInvariantViolation, detail: "decoding the recorded signature",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := spResolver{calls: map[string]commitpath.RelayedCall{spToolUseID: spPendingGitCommit(spRunID)}}
+			var signCalls int
+			sc, _, tree := spWiringSigningWith(t, resolver, func(ctx context.Context, signer *signing.Signer, req signing.PayloadRequest) (signing.PayloadResult, error) {
+				signCalls++
+				return spSignedOK(ctx, signer, req)
+			})
+			req := commitpath.SignRequest{
+				ToolUseID: spToolUseID,
+				Payload:   spPayloadWithTree(t, spClaim(spRunID), tree, spAuthor, spAuthor),
+			}
+			tc.setup(t, sc, req)
+
+			got, err := SignPayloadForGateway(t.Context(), req)
+			refused := requireClassed(t, err, tc.class)
+			if !strings.Contains(refused.Message, tc.detail) || len(got.Signature) != 0 {
+				t.Fatalf("got signature %q and refusal %v, want %q", got.Signature, refused, tc.detail)
+			}
+			if records := len(sc.ledger.ofType(event.EventTypeCommitRecorded)); records != tc.before || signCalls != tc.before {
+				t.Fatalf("got %d signing calls and %d records, want %d of each", signCalls, records, tc.before)
+			}
+		})
+	}
+}
+
+type spStoredReply string
+
+func (reply spStoredReply) Do(context.Context, Call, func(context.Context) (any, error)) (Outcome, error) {
+	return Outcome{Response: []byte(reply), Replayed: true}, nil
 }
 
 // A ledger that takes the intent and refuses commit_recorded fails the call,

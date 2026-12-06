@@ -179,7 +179,7 @@ type HealthSigstore interface {
 	ProbeTransparency(ctx context.Context) error
 }
 
-// HealthToolSurface is the advertised tool surface. *Server satisfies it.
+// HealthToolSurface supplies legacy tool metadata for health responses.
 type HealthToolSurface interface {
 	BoundTools() []ToolName
 	MissingTools() []ToolName
@@ -189,10 +189,9 @@ type HealthToolSurface interface {
 // fakes the contract tests use would be free to drift from what health will
 // actually be handed.
 var (
-	_ HealthIdentities  = (*spire.Client)(nil)
-	_ HealthLedger      = (*ledger.Store)(nil)
-	_ HealthSigstore    = (*SigstoreEndpoints)(nil)
-	_ HealthToolSurface = (*Server)(nil)
+	_ HealthIdentities = (*spire.Client)(nil)
+	_ HealthLedger     = (*ledger.Store)(nil)
+	_ HealthSigstore   = (*SigstoreEndpoints)(nil)
 )
 
 const (

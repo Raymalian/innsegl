@@ -26,16 +26,8 @@ import (
 	"innsegl.dev/innsegl/internal/spire"
 )
 
-// `innsegl serve` — the MCP server as a process.
-//
-// IP §1 names this component: "Innsegl MCP server (server name `innsegl`) —
-// remote MCP server (HTTP transport), the only component holding SPIRE server
-// admin credentials." Four of its five tools were built, tested against a real
-// Postgres and a real SPIRE, and until this file nothing constructed the
-// dependencies they run on: `internal/mcp` publishes `ConfigureRegisterAgent`,
-// `ConfigureGetCredential`, `ConfigureRecordEvent` and `ConfigureRetireAgent`,
-// and the only caller in the repository was a throwaway binary built so that
-// MCP-011 had something to SIGKILL.
+// `innsegl serve` runs the core. It owns the SPIRE admin identity, wires the
+// engine operations used by the gateway, and serves dependency health.
 //
 // # What this file is responsible for
 //
@@ -81,18 +73,15 @@ const (
 	envCoreBundleFile        = "INNSEGL_CORE_BUNDLE_FILE"
 	envFulcioURL             = "INNSEGL_FULCIO_URL"
 	envRekorURL              = "INNSEGL_REKOR_URL"
-	envMCPListen             = "INNSEGL_MCP_LISTEN"
 	envCoreAlso              = "INNSEGL_CORE_ALSO"
 	envCoreHealthListen      = "INNSEGL_CORE_HEALTH_LISTEN"
-	envMCPAddrFile           = "INNSEGL_MCP_ADDR_FILE"
+	envCoreAddrFile          = "INNSEGL_CORE_ADDR_FILE"
 	envRunTTL                = "INNSEGL_RUN_TTL"
 	envIdempotencyLease      = "INNSEGL_IDEMPOTENCY_LEASE"
 	envWriterLeaseTTL        = "INNSEGL_WRITER_LEASE_TTL"
 	envRegisterRateCalls     = "INNSEGL_REGISTER_RATE_CALLS"
 	envRegisterRateWindow    = "INNSEGL_REGISTER_RATE_WINDOW"
 	envClockSkewBound        = "INNSEGL_CLOCK_SKEW_BOUND"
-	envTrustedOrigins        = "INNSEGL_TRUSTED_ORIGINS"
-	envMCPSessionTimeout     = "INNSEGL_MCP_SESSION_TIMEOUT"
 	envCoreShutdownTimeout   = "INNSEGL_CORE_SHUTDOWN_TIMEOUT"
 	envHealthTimeout         = "INNSEGL_HEALTH_TIMEOUT"
 	envRequireAppendOnlyRole = "INNSEGL_REQUIRE_APPEND_ONLY_ROLE"
@@ -105,20 +94,6 @@ const (
 	// it without exporting it.
 	envIdentityMode   = "INNSEGL_IDENTITY_MODE"
 	envIdentitySecret = "INNSEGL_IDENTITY_SECRET" //nolint:gosec // the NAME of the variable, not a secret
-
-	// envRunTokenSecret keys the per-run token get_credential, sign_commit and
-	// observe_tool_call require (internal/mcp/runtoken.go).
-	//
-	// UNSET DOES NOT MEAN NO AUTHENTICATION any more (RM-212): resolveRunTokenSecret
-	// derives this from -identity-secret, domain-separated, when the deployment
-	// set neither and an identity secret exists — which is the state every
-	// deployment with pseudonymous identity (RM-079's default) was already in.
-	// Set this explicitly and it always wins over the derivation, for an
-	// operator who wants to rotate the run-token secret independently of the
-	// identity secret. Only a deployment with NEITHER set — most plausibly
-	// `-identity-mode literal` with no secret at all — stays unauthenticated,
-	// and openServer logs that loudly, every start.
-	envRunTokenSecret = "INNSEGL_RUN_TOKEN_SECRET" //nolint:gosec // the NAME of the variable, not a secret
 
 	// envAbandonAfter bounds how long a run whose authorisation the reaper
 	// withdrew may still be restored. See RegisterAgentConfig.AbandonAfter.
@@ -138,38 +113,23 @@ const (
 	envRepoMode    = "INNSEGL_REPO_MODE"
 	envRepoKeyFile = "INNSEGL_REPO_KEY_FILE"
 
-	// sign_commit (RM-033, #41). Every one of these is opt-in: the tool is
-	// bound unconditionally — it is one of IP §4's five — and is CONFIGURED
-	// only when a workspace is named, because a deployment without a gitsign
-	// binary and a working-tree root cannot sign and must say so at start-up
-	// rather than at an agent's first commit.
+	// The reconciler still accepts a workspace root for historical commits.
 	envWorkspace           = "INNSEGL_WORKSPACE"
 	envOIDCIssuer          = "INNSEGL_SPIRE_JWT_ISSUER"
-	envSignAuthorName      = "INNSEGL_SIGN_AUTHOR_NAME"
-	envSignAuthorEmail     = "INNSEGL_SIGN_AUTHOR_EMAIL"
 	envSignAuthorOperators = "INNSEGL_SIGN_AUTHOR_OPERATORS"
 	envSignAllowUnlinked   = "INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED"
 	envGitsignPath         = "INNSEGL_GITSIGN"
 
-	// envObserveBodyDir is the local volume observe_tool_call writes bodies to
-	// (#206, wired by #211). Opt-in for sign_commit's reason: there is no
-	// defensible default, and a guessed one is a confident answer about the
-	// wrong directory on its way into an append-only record.
-	//
-	// It joins INNSEGL_API_LOG_DIR and INNSEGL_WRITES_LOG_DIR rather than
-	// inventing a family: all three name the SAME host directory, mounted once
-	// per service, and this is the only one of the three that is mounted
-	// read-write — the MCP writes the bodies the other two read.
+	// envObserveBodyDir locates the local evidence used for commit adoption.
 	envObserveBodyDir = "INNSEGL_CORE_LOG_DIR"
 )
 
 // Defaults that are this command's own rather than a package's.
 const (
-	// defaultMCPListen and defaultHealthListen are loopback, not 0.0.0.0. This
+	// The health listener defaults to loopback. This
 	// process holds SPIRE admin (IP §1), and a default that published it on
 	// every interface would make an operator's omission the exposure. A
 	// container publishes it deliberately.
-	defaultMCPListen    = "127.0.0.1:8080"
 	defaultHealthListen = "127.0.0.1:8081"
 
 	// defaultShutdownTimeout bounds the orderly stop. Longer than a tool call
@@ -197,30 +157,17 @@ type serveOptions struct {
 	fulcioURL string
 	rekorURL  string
 
-	// observe_tool_call's own configuration (#211). Empty when the deployment
-	// did not opt in, which leaves the tool bound, advertised, and refusing
-	// every call by name — the same shape sign_commit has had since RM-033,
-	// and a decision the wiring records and logs. See toolWiring in
-	// servewiring.go.
 	observeBodyDir string
 
-	// sign_commit's own configuration (RM-033). workspace empty means the
-	// tool is bound and unconfigured.
-	workspace           string
+	// Signing is available when a SPIRE OIDC issuer is configured.
 	oidcIssuer          string
-	signAuthorName      string
-	signAuthorEmail     string
 	signAuthorOperators []signing.Operator
 	signAllowUnlinked   bool
 	gitsignPath         string
 
-	listen string
-	// ADR-0083: serve the identity lifecycle on the agent listener with no
-	// credential, the behaviour before the split was always on.
-	lifecycleOnAgentListener bool
-	also                     []string
-	healthListen             string
-	addrFile                 string
+	also         []string
+	healthListen string
+	addrFile     string
 
 	spireTimeout    time.Duration
 	runTTL          time.Duration
@@ -228,8 +175,6 @@ type serveOptions struct {
 	rateCalls       int
 	rateWindow      time.Duration
 	clockSkewBound  time.Duration
-	trustedOrigins  []string
-	sessionTimeout  time.Duration
 	shutdownTimeout time.Duration
 	healthTimeout   time.Duration
 
@@ -245,15 +190,7 @@ type serveOptions struct {
 	identityMode       string
 	identitySecret     string
 	identitySecretFile string
-	runTokenSecret     string
-	// runTokenSecretDerived is true when resolveRunTokenSecret computed
-	// runTokenSecret from identitySecret rather than reading it from -run-token-secret
-	// (or $INNSEGL_RUN_TOKEN_SECRET). It exists only so openServer's start-up
-	// log can say which of the three states (derived, explicit, neither) this
-	// deployment is in — runTokenSecret alone cannot distinguish "derived" from
-	// "explicit" once it is set.
-	runTokenSecretDerived bool
-	abandonAfter          time.Duration
+	abandonAfter       time.Duration
 
 	// Repository mode and its key (ADR-0080). repoKeyFile is resolved into
 	// repoKey before validate runs, and only in pseudonymous mode.
@@ -396,80 +333,9 @@ func (o *serveOptions) resolveIdentitySecret() string {
 	return ""
 }
 
-// resolveRunTokenSecret derives -run-token-secret from the identity secret
-// when the deployment set neither, so a live stack enforces get_credential's,
-// sign_commit's and observe_tool_call's run-token gate with no new
-// configuration (RM-212).
-//
-// # Why derive rather than require a second secret
-//
-// -identity-secret is the one deployment-wide secret this process already
-// loads (RM-079, #116), and requiring a second one before the run-token gate
-// enforces anything is exactly the friction that shipped every deployment
-// with no -run-token-secret set at all — the state that logged "get_credential
-// is UNAUTHENTICATED" on a live stack whose run ids are printed in every
-// commit. internal/mcp.DeriveRunTokenSecret is what does the deriving, under
-// domain separation, so this is not "the identity secret with a second
-// purpose": it is its own key, and one that cannot be run backwards into the
-// identity secret it came from.
-//
-// # Why an explicit secret still wins
-//
-// An operator who names -run-token-secret (or $INNSEGL_RUN_TOKEN_SECRET) said
-// so on purpose — rotating it independently of the identity secret, or
-// running literal identity with a token secret set on its own — and a
-// derivation that overrode that would silently disagree with a deployment's
-// own configuration.
-//
-// # Why this call has to come after resolveIdentitySecret
-//
-// identitySecret may still be empty here and be filled a moment later from
-// -identity-secret-file; deriving before that resolves would leave a
-// perfectly good deployment unauthenticated for want of ordering, and it is
-// runServe's job to get that order right, not this method's to guess at it.
-//
-// # Nothing already minted is affected
-//
-// A token is RunToken(secret, run_id) — a pure function of the two — so a run
-// registered before this change gets a token derived from whichever secret is
-// configured now, and that is correct: nothing about a run's own identity
-// depends on which secret produced its token.
-func (o *serveOptions) resolveRunTokenSecret() {
-	if o.runTokenSecret != "" || o.identitySecret == "" {
-		return
-	}
-	o.runTokenSecret = mcp.DeriveRunTokenSecret(o.identitySecret)
-	o.runTokenSecretDerived = true
-}
-
-// runTokenSecretAnnouncement is the run-token secret decision, rendered as the
-// line openServer logs at every start so an operator can see which of the
-// three states this deployment is in without reading source. It is a pure
-// function of serveOptions — and so testable without a live SPIRE or
-// Postgres — because the decision itself was already made by
-// resolveRunTokenSecret, before validate ever ran.
-func runTokenSecretAnnouncement(o serveOptions) (msg string, loud bool) {
-	switch {
-	case o.runTokenSecretDerived:
-		return "run-token secret DERIVED from the identity secret (RM-212), domain-separated: " +
-			"get_credential, sign_commit and observe_tool_call require the token register_agent " +
-			"issued for a run, with no -run-token-secret set", false
-	case o.runTokenSecret != "":
-		return "run-token secret is EXPLICIT (-run-token-secret or $" + envRunTokenSecret + "): " +
-			"get_credential, sign_commit and observe_tool_call require the token register_agent " +
-			"issued for a run", false
-	default:
-		return "get_credential, sign_commit and observe_tool_call are UNAUTHENTICATED: no " +
-			"-run-token-secret is set and no -identity-secret is set to derive one from, so any " +
-			"caller that can reach " + o.listen + " can mint a credential, sign, or record a " +
-			"tool call for any run_id, and run ids are public. Set $" + envRunTokenSecret + " or $" +
-			envIdentitySecret + " to require the token register_agent issues.", true
-	}
-}
-
 // serveLog is the server's log. It is structured because a deployment ships
 // these lines to something that indexes them, and because
-// `internal/mcp`'s transport, health handler and rate limiter all take a
+// the engine's health handler and rate limiter both take a
 // *slog.Logger — one logger for the process, not three formats on one stream.
 type serveLog struct {
 	w      io.Writer
@@ -493,13 +359,10 @@ func (l *serveLog) error(msg string, args ...any) { l.logger.Error(msg, args...)
 // SPIRE; openServer is the production implementation, and what it wires to
 // what is asserted end to end against real dependencies.
 type servedMCP interface {
-	// Addr is the bound health address, or the opted-in legacy transport address.
+	// Addr is the address published on startup.
 	Addr() string
 	// HealthAddr is the bound health address.
 	HealthAddr() string
-	// BoundTools and MissingTools are the advertised IP §4 surface.
-	BoundTools() []mcp.ToolName
-	MissingTools() []mcp.ToolName
 	// Serve runs until ctx is done or a listener fails.
 	Serve(ctx context.Context) error
 	// Close releases everything the server opened.
@@ -646,7 +509,6 @@ func runServe(parent context.Context, args []string, stdout, stderr io.Writer, d
 	// the health listener address without parsing log lines.
 	fprintf(stdout, "%s\n", srv.Addr())
 
-	reportToolSurface(log, srv)
 	log.info("serving",
 		"health", srv.HealthAddr(),
 		"live_path", mcp.LivePath,
@@ -729,38 +591,6 @@ func startCompanions(ctx context.Context, names []string, run func(string) int, 
 	return fail, wg.Wait
 }
 
-// reportToolSurface names what is advertised and what is not.
-//
-// ADR-0024: "An incomplete tool surface is reported and does not gate
-// readiness." RM-033 (#41) bound `sign_commit`, so the shipped surface is now
-// all five of IP §4 and the warning below is silent — which is the point of
-// reporting the surface rather than asserting it: `Server.MissingTools` is
-// derived from the binders that registered themselves, so if a tool ever stops
-// registering, an operator reads it here and in both health endpoints instead
-// of concluding the server is broken.
-func reportToolSurface(log *serveLog, srv servedMCP) {
-	bound := srv.BoundTools()
-	log.info("tool surface", "bound", names(bound), "count", len(bound))
-
-	missing := srv.MissingTools()
-	if len(missing) == 0 {
-		return
-	}
-	log.warn("tools MISSING from the IP §4 surface: no binder is registered for them, "+
-		"and a call to one is refused as an unknown tool",
-		"missing", names(missing),
-		"reported_at", mcp.LivePath+" and "+mcp.ReadyPath,
-		"note", "a missing tool never gates readiness (ADR-0024)")
-}
-
-func names(tools []mcp.ToolName) string {
-	out := make([]string, len(tools))
-	for i, t := range tools {
-		out[i] = string(t)
-	}
-	return strings.Join(out, ",")
-}
-
 // parseServeFlags resolves the command line and the environment behind it.
 func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) {
 	fs := flag.NewFlagSet("innsegl serve", flag.ContinueOnError)
@@ -789,17 +619,9 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"base URL of the configured Fulcio, probed by "+mcp.ReadyPath+" ($"+envFulcioURL+")")
 		rekorURL = fs.String("rekor-url", os.Getenv(envRekorURL),
 			"base URL of the configured Rekor, probed by "+mcp.ReadyPath+" ($"+envRekorURL+")")
-		workspace = fs.String("workspace", os.Getenv(envWorkspace),
-			"absolute root of the working trees sign_commit signs in; host/org/name is "+
-				"resolved beneath it. Empty leaves sign_commit unconfigured ($"+envWorkspace+")")
 		oidcIssuer = fs.String("oidc-issuer", os.Getenv(envOIDCIssuer),
 			"the OIDC issuer SPIRE stamps and Fulcio believes; all three must agree "+
 				"(ADR-0029 decision 3) ($"+envOIDCIssuer+")")
-		signAuthorName = fs.String("sign-author-name", os.Getenv(envSignAuthorName),
-			"commit author and committer name ($"+envSignAuthorName+")")
-		signAuthorEmail = fs.String("sign-author-email", os.Getenv(envSignAuthorEmail),
-			"commit author and committer email; the I6 gate admits it or refuses to start "+
-				"($"+envSignAuthorEmail+")")
 		signAuthorOperators = fs.String("sign-author-operators", os.Getenv(envSignAuthorOperators),
 			"comma-separated identities this deployment attributes commits to (I6), each "+
 				"`Name <address>` in git's own syntax. The display name is PINNED to the "+
@@ -813,21 +635,15 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		gitsignPath = fs.String("gitsign", os.Getenv(envGitsignPath),
 			"the gitsign binary. Empty is a PATH lookup ($"+envGitsignPath+")")
 		observeBodyDir = fs.String("observe-body-dir", coreEnv(envObserveBodyDir),
-			"the local volume observe_tool_call writes tool-call bodies to. They carry file "+
-				"contents and commands and are sent nowhere else, ever (doc 05). Empty leaves "+
-				"observe_tool_call unconfigured ($"+envObserveBodyDir+")")
-		listen = fs.String("listen", envOr(envMCPListen, defaultMCPListen),
-			"address for the explicitly enabled legacy MCP test listener ($"+envMCPListen+")")
+			"local evidence volume used by the gateway and commit adoption ($"+envObserveBodyDir+")")
 		also = fs.String("also", coreEnv(envCoreAlso),
 			"companion subcommands to run in THIS process, comma separated: seal, "+
 				"reconcile, reap, gateway. Empty runs none, which is one container per service as before. "+
 				"They are subcommand names, not container names ($"+envCoreAlso+")")
-		lifecycleOnAgentListener = fs.Bool("lifecycle-on-agent-listener", false,
-			"enable the deprecated MCP listener for the legacy test harnesses")
 		healthListen = fs.String("health-listen", envOrDefault(coreEnv, envCoreHealthListen, defaultHealthListen),
 			"address "+mcp.LivePath+" and "+mcp.ReadyPath+" listen on ($"+envCoreHealthListen+")")
-		addrFile = fs.String("addr-file", os.Getenv(envMCPAddrFile),
-			"file to publish the bound address to, written by rename ($"+envMCPAddrFile+")")
+		addrFile = fs.String("addr-file", coreEnv(envCoreAddrFile),
+			"file to publish the bound address to, written by rename ($"+envCoreAddrFile+")")
 		spireTimeout = fs.Duration("timeout", envDuration(envSPIRETimeout, spire.DefaultTimeout),
 			"bound on one SPIRE admin RPC ($"+envSPIRETimeout+")")
 		runTTL = fs.Duration("run-ttl", envDuration(envRunTTL, 0),
@@ -843,10 +659,6 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 			"the window -register-rate-calls is measured over ($"+envRegisterRateWindow+")")
 		clockSkewBound = fs.Duration("clock-skew-bound", envDuration(envClockSkewBound, 0),
 			"IP §6.8's skew bound, surfaced in "+mcp.ReadyPath+"; 0 reports it unconfigured ($"+envClockSkewBound+")")
-		trustedOrigins = fs.String("trusted-origins", os.Getenv(envTrustedOrigins),
-			"comma-separated browser origins allowed to make state-changing requests ($"+envTrustedOrigins+")")
-		sessionTimeout = fs.Duration("session-timeout", envDuration(envMCPSessionTimeout, 0),
-			"close MCP sessions idle this long; 0 never closes them ($"+envMCPSessionTimeout+")")
 		shutdownTimeout = fs.Duration("shutdown-timeout", durationOr(coreEnv(envCoreShutdownTimeout), defaultShutdownTimeout),
 			"bound on the orderly shutdown after SIGINT or SIGTERM ($"+envCoreShutdownTimeout+")")
 		healthTimeout = fs.Duration("health-timeout", envDuration(envHealthTimeout, mcp.DefaultHealthTimeout),
@@ -871,14 +683,6 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 				"without this an abandoned identity stays mintable forever. Deliberately "+
 				"DAYS: a short timer here is the bug this replaced, which killed working "+
 				"agents. 0 disables the horizon ($"+envAbandonAfter+")")
-		runTokenSecret = fs.String("run-token-secret", os.Getenv(envRunTokenSecret),
-			"the deployment secret the per-run token is keyed with. UNSET DERIVES ONE "+
-				"FROM -identity-secret (RM-212), domain-separated, so a deployment "+
-				"running pseudonymous identity enforces the token with no new "+
-				"configuration; set this to use a secret independent of the identity "+
-				"one, or run -identity-mode literal with neither set to stay "+
-				"unauthenticated as before. Set and every caller must present the "+
-				"token register_agent returned for that run ($"+envRunTokenSecret+")")
 		identitySecretFile = fs.String("identity-secret-file", os.Getenv(envIdentitySecretFile),
 			"file holding that secret, for a deployment that generates one into a volume "+
 				"and so has nothing to put in the variable above. Leading and trailing "+
@@ -949,28 +753,23 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 		serverID: *serverID, parentID: *parentID,
 		workloadAPI: *workloadAPI, svidFile: *svidFile, keyFile: *keyFile, bundleFile: *bundleFile,
 		fulcioURL: *fulcioURL, rekorURL: *rekorURL,
-		observeBodyDir: *observeBodyDir,
-		workspace:      *workspace, oidcIssuer: *oidcIssuer,
-		signAuthorName: *signAuthorName, signAuthorEmail: *signAuthorEmail,
+		observeBodyDir:      *observeBodyDir,
+		oidcIssuer:          *oidcIssuer,
 		signAuthorOperators: operators,
 		signAllowUnlinked:   *signAllowUnlinked,
 		gitsignPath:         *gitsignPath,
-		listen:              *listen, also: alsoRun,
-		lifecycleOnAgentListener: *lifecycleOnAgentListener,
-		healthListen:             *healthListen, addrFile: *addrFile,
+		also:                alsoRun,
+		healthListen:        *healthListen, addrFile: *addrFile,
 		spireTimeout: *spireTimeout, runTTL: *runTTL, lease: *lease, writerLeaseTTL: *writerLeaseTTL,
 		rateCalls: *rateCalls, rateWindow: *rateWindow,
-		clockSkewBound: *clockSkewBound, trustedOrigins: splitOrigins(*trustedOrigins),
-		sessionTimeout: *sessionTimeout, shutdownTimeout: *shutdownTimeout,
-		healthTimeout: *healthTimeout, requireRole: *requireRole, migrate: *migrate,
+		clockSkewBound:  *clockSkewBound,
+		shutdownTimeout: *shutdownTimeout,
+		healthTimeout:   *healthTimeout, requireRole: *requireRole, migrate: *migrate,
 		identityMode: *identityMode, identitySecret: *identitySecret,
 		identitySecretFile: *identitySecretFile,
-		runTokenSecret:     *runTokenSecret,
-		abandonAfter:       *abandonAfter,
-		repoMode:           *repoMode, repoKeyFile: *repoKeyFile,
-	}
-	if !o.lifecycleOnAgentListener {
-		o.listen = ""
+
+		abandonAfter: *abandonAfter,
+		repoMode:     *repoMode, repoKeyFile: *repoKeyFile,
 	}
 	if problem := o.resolveRepoKey(); problem != "" {
 		fprintf(stderr, "innsegl serve: %s\n", problem)
@@ -985,13 +784,13 @@ func parseServeFlags(args []string, stderr io.Writer) (serveOptions, int, bool) 
 	}
 	// After resolveIdentitySecret, so a secret supplied via -identity-secret-file
 	// is already in identitySecret by the time this reads it (RM-212).
-	o.resolveRunTokenSecret()
+
 	if problem := o.validate(); problem != "" {
 		fprintf(stderr, "innsegl serve: %s\n", problem)
 		return serveOptions{}, exitUsage, false
 	}
 	warnLegacyCoreEnv(stderr, envCoreSVIDFile, envCoreKeyFile, envCoreBundleFile, envObserveBodyDir,
-		envCoreAlso, envCoreHealthListen, envCoreShutdownTimeout)
+		envCoreAlso, envCoreHealthListen, envCoreAddrFile, envCoreShutdownTimeout)
 	return o, exitOK, true
 }
 
@@ -1015,23 +814,6 @@ func (o serveOptions) validate() string {
 	case o.parentID == "":
 		return "-parent-id (or $" + envParentID + ") is required: an entry with no reachable " +
 			"parent is an entry no workload can ever match"
-	case o.workspace != "" && o.oidcIssuer == "":
-		return "-oidc-issuer (or $" + envOIDCIssuer + ") is required when -workspace is set: " +
-			"Fulcio believes exactly one issuer and a verifier has to be told which " +
-			"(ADR-0029 decision 3)"
-	case o.workspace != "" && (o.signAuthorName == "" || o.signAuthorEmail == ""):
-		return "-sign-author-name and -sign-author-email (or $" + envSignAuthorName + " and $" +
-			envSignAuthorEmail + ") are required when -workspace is set: the author line is " +
-			"part of the bytes that get signed, and I6 gates the address"
-	case o.workspace != "" && len(o.signAuthorOperators) == 0 && !o.signAllowUnlinked:
-		return "-sign-author-operators (or $" + envSignAuthorOperators + "), or " +
-			"-sign-author-allow-unlinked, is required when -workspace is set: the I6 author " +
-			"policy is an allowlist whose zero value admits nothing, on purpose (ADR-0028)"
-	// E11's three (#211). Each is opt-in and each is refused here when it is
-	// set to something that cannot be true, rather than at the first call by a
-	// harness: a relative path resolves against whatever directory this
-	// process happens to be standing in, which is not a thing an operator can
-	// have meant by any of them.
 	case o.observeBodyDir != "" && !filepath.IsAbs(o.observeBodyDir):
 		return "-observe-body-dir (or $" + envObserveBodyDir + ") " + o.observeBodyDir +
 			" is not an absolute path: a body volume that moved with the working directory " +
@@ -1042,8 +824,6 @@ func (o serveOptions) validate() string {
 	case o.rekorURL == "":
 		return "-rekor-url (or $" + envRekorURL + ") is required: " + mcp.ReadyPath +
 			" reports Sigstore reachability and there is no default pair to fall back to (ADR-0010)"
-	case o.lifecycleOnAgentListener && o.listen == "":
-		return "-listen (or $" + envMCPListen + ") is required"
 	case o.healthListen == "":
 		return "-health-listen (or $" + envCoreHealthListen + ") is required: IP §6.6 requires " +
 			"the health endpoints, and a replica with none cannot be taken out of rotation"

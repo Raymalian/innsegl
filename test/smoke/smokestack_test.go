@@ -926,13 +926,10 @@ func (s *stack) startCore(ctx context.Context, t *testing.T) error {
 		// The deployment's own migration step. Nothing else has a route to
 		// the ledger at this point, by design.
 		"--env", "INNSEGL_MIGRATE=1",
-		"--env", "INNSEGL_WORKSPACE=" + smokeWorkMount,
 		"--env", "INNSEGL_HOST_PROJECTS=" + smokeWorkMount,
 		"--env", "INNSEGL_SPIRE_JWT_ISSUER=" + jwtIssuer,
-		"--env", "INNSEGL_SIGN_AUTHOR_NAME=" + smokeAuthorName,
 		// A .invalid address: I6's author gate admits a reserved, undelegatable
 		// domain only when told to, and a smoke fixture cannot claim a real person.
-		"--env", "INNSEGL_SIGN_AUTHOR_EMAIL=" + smokeAuthorEmail,
 		"--env", "INNSEGL_SIGN_AUTHOR_ALLOW_UNLINKED=true",
 		"--env", "INNSEGL_GITSIGN=/innsegl/gitsign",
 		// RM-079 (#116). Pseudonymous identity is the shipped default, so the
