@@ -1748,6 +1748,73 @@ func TestPhaseCRecordsTheSignedCommitAndAnswersTheSignature(t *testing.T) {
 	}
 }
 
+func TestCMT011SigningRefusesAnUnavailableRecordedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		setup  func(*testing.T, *scWiring, commitpath.SignRequest)
+		class  Class
+		detail string
+		before int
+	}{
+		{
+			name: "ledger lookup fails",
+			setup: func(_ *testing.T, sc *scWiring, _ commitpath.SignRequest) {
+				sc.ledger.readErr = errors.New("recorded signature lookup unavailable")
+			},
+			class: ClassInvariantViolation, detail: "recorded signature lookup unavailable",
+		},
+		{
+			name: "signature reply was pruned",
+			setup: func(t *testing.T, _ *scWiring, req commitpath.SignRequest) {
+				// The fixture keeps ledger records and discards replies. A first
+				// successful signature therefore models a pruned reply on retry.
+				if _, err := SignPayloadForGateway(t.Context(), req); err != nil {
+					t.Fatal(err)
+				}
+			},
+			class: ClassDuplicateRequest, detail: "original signature is unavailable", before: 1,
+		},
+		{
+			name: "recorded reply has the wrong shape",
+			setup: func(t *testing.T, _ *scWiring, _ commitpath.SignRequest) {
+				svc := *installed(&active.commitSigner)
+				svc.idem = spStoredReply("[]")
+				t.Cleanup(install(&active.commitSigner, &svc))
+			},
+			class: ClassInvariantViolation, detail: "decoding the recorded signature",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := spResolver{calls: map[string]commitpath.RelayedCall{spToolUseID: spPendingGitCommit(spRunID)}}
+			var signCalls int
+			sc, _, tree := spWiringSigningWith(t, resolver, func(ctx context.Context, signer *signing.Signer, req signing.PayloadRequest) (signing.PayloadResult, error) {
+				signCalls++
+				return spSignedOK(ctx, signer, req)
+			})
+			req := commitpath.SignRequest{
+				ToolUseID: spToolUseID,
+				Payload:   spPayloadWithTree(t, spClaim(spRunID), tree, spAuthor, spAuthor),
+			}
+			tc.setup(t, sc, req)
+
+			got, err := SignPayloadForGateway(t.Context(), req)
+			refused := requireClassed(t, err, tc.class)
+			if !strings.Contains(refused.Message, tc.detail) || len(got.Signature) != 0 {
+				t.Fatalf("got signature %q and refusal %v, want %q", got.Signature, refused, tc.detail)
+			}
+			if records := len(sc.ledger.ofType(event.EventTypeCommitRecorded)); records != tc.before || signCalls != tc.before {
+				t.Fatalf("got %d signing calls and %d records, want %d of each", signCalls, records, tc.before)
+			}
+		})
+	}
+}
+
+type spStoredReply string
+
+func (reply spStoredReply) Do(context.Context, Call, func(context.Context) (any, error)) (Outcome, error) {
+	return Outcome{Response: []byte(reply), Replayed: true}, nil
+}
+
 // A ledger that takes the intent and refuses commit_recorded fails the call,
 // so git writes no commit the chain has not recorded.
 func TestPhaseCRefusesWhenCommitRecordedCannotBeAppended(t *testing.T) {
