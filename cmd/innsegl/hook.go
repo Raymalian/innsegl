@@ -5,11 +5,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"innsegl.dev/innsegl/internal/client"
 	"innsegl.dev/innsegl/internal/commitpath"
@@ -165,7 +168,12 @@ func runHookPreToolUse(stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if addIdentity {
-		assignments = append(assignments, authorIdentityAssignments(repo, event.Cwd, stderr)...)
+		identity, authorErr := authorIdentityAssignments(repo, event.Cwd, stderr)
+		if authorErr != nil {
+			writeDeny(stdout, authorErr.Error())
+			return exitOK
+		}
+		assignments = append(assignments, identity...)
 	}
 	// Nothing above is fatal to this branch: an unresolved binary path or an
 	// unsafe one just leaves the command without its `-c` options and the
@@ -302,23 +310,24 @@ func agentIdentityAssignments() []string {
 // git user.email, when that is a GitHub noreply address, with the address's
 // login as the name. Nothing is typed, and user.name is never read. A typed
 // identity (`innsegl author operator`) overrides it. A repository with no
-// usable address keeps the agent identity and says so on stderr; the commit
-// is never blocked for it.
+// usable address keeps the agent identity and says so on stderr. On an
+// enrolled machine the hook confirms the derived pair before Git starts.
 //
 // The values are single-quoted: a noreply login and address hold no quote,
 // and client.Authors stores no typed identity holding a quote or a control
 // character, so nothing inside needs escaping.
-func authorIdentityAssignments(repo, cwd string, stderr io.Writer) []string {
+func authorIdentityAssignments(repo, cwd string, stderr io.Writer) ([]string, error) {
 	if repo == "" {
-		return agentIdentityAssignments()
+		return agentIdentityAssignments(), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return agentIdentityAssignments()
+		return agentIdentityAssignments(), nil
 	}
-	authors, err := client.ReadAuthors(client.ClientPaths(home))
+	paths := client.ClientPaths(home)
+	authors, err := client.ReadAuthors(paths)
 	if err != nil || !authors.IsOperator(repo) {
-		return agentIdentityAssignments()
+		return agentIdentityAssignments(), nil
 	}
 	name, email, ok := authors.OperatorFor(repo)
 	if !ok {
@@ -326,7 +335,15 @@ func authorIdentityAssignments(repo, cwd string, stderr io.Writer) []string {
 		if err != nil {
 			fprintf(stderr, "innsegl hook: this repository is in operator mode, but %v; "+
 				"this commit is authored as the agent\n", err)
-			return agentIdentityAssignments()
+			return agentIdentityAssignments(), nil
+		}
+		// Operator mode authorizes the derived noreply pair. The enrolled
+		// client can establish a missing pin or confirm an existing one.
+		// A standalone core admits authors through its own configuration.
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if _, pinErr := reportOperatorAuthor(ctx, paths, name, email); pinErr != nil && !errors.Is(pinErr, client.ErrNotEnrolled) {
+			return nil, fmt.Errorf("innsegl hook: unable to confirm the operator author before Git starts: %w", pinErr)
 		}
 	}
 	quoted := func(s string) string { return "'" + s + "'" }
@@ -335,7 +352,7 @@ func authorIdentityAssignments(repo, cwd string, stderr io.Writer) []string {
 		"GIT_AUTHOR_EMAIL=" + quoted(email),
 		"GIT_COMMITTER_NAME=" + quoted(name),
 		"GIT_COMMITTER_EMAIL=" + quoted(email),
-	}
+	}, nil
 }
 
 // gitIdentityAssignment matches an assignment of any of the four identity

@@ -45,7 +45,7 @@ func runEraseOrganisation(ctx context.Context, args []string, stdout, stderr io.
 		by        = fs.String("by", "", "the owner who asked; refused unless they are a live owner (default: the operator)")
 		mirrorDir = fs.String("mirror-dir", os.Getenv(mirror.EnvDir),
 			"the core's repository mirror; each erased repository's mirror is removed ($"+mirror.EnvDir+")")
-		bodyDir = fs.String("body-dir", os.Getenv(envObserveBodyDir),
+		bodyDir = fs.String("body-dir", coreEnv(envObserveBodyDir),
 			"the core's captured bodies; the bodies of runs in each erased repository are removed ($"+envObserveBodyDir+")")
 	)
 	fs.Usage = func() {

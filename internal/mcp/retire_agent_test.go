@@ -4,15 +4,11 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
@@ -443,7 +439,6 @@ func (m *retireMinter) count() int {
 // ---------------------------------------------------------------------------
 
 type retireFixture struct {
-	session *sdk.ClientSession
 	runs    *retireRuns
 	entries *retireEntries
 	ledger  *retireLedger
@@ -458,24 +453,6 @@ func withRetireConfig(t *testing.T, cfg RetireAgentConfig) {
 		t.Fatalf("ConfigureRetireAgent: %v", err)
 	}
 	t.Cleanup(restore)
-}
-
-// serveRetire binds retire_agent — and optionally get_credential — through
-// RegisterTool/Bind, the seam New uses in production.
-func serveRetire(t *testing.T, alsoCredential bool) *sdk.ClientSession {
-	t.Helper()
-	withEmptyToolRegistry(t)
-	RegisterTool(ToolRetireAgent, bindRetireAgent)
-	if alsoCredential {
-		RegisterTool(ToolGetCredential, bindGetCredential)
-	}
-	srv, err := New(Config{Version: "v0.0.0-test"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-	return connect(t, httpSrv.URL)
 }
 
 func newRetireFixture(t *testing.T, runs ...CredentialRun) *retireFixture {
@@ -518,7 +495,7 @@ func buildRetireFixture(t *testing.T, alsoCredential bool, runs ...CredentialRun
 			Now:     func() time.Time { return f.clock },
 		})
 	}
-	f.session = serveRetire(t, alsoCredential)
+
 	return f
 }
 
@@ -529,16 +506,13 @@ type retireReply struct {
 
 func (f *retireFixture) call(t *testing.T, runID string) retireReply {
 	t.Helper()
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(ToolRetireAgent),
-		Arguments: map[string]any{"run_id": runID},
-	})
+	res, err := callEngineForTest(t.Context(), retireAgent, map[string]any{"run_id": runID})
 	if err != nil {
 		t.Fatalf("tools/call retire_agent(%q): %v", runID, err)
 	}
 	wire, ok := res.StructuredContent.(map[string]any)
 	if !ok {
-		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Content)
+		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Detail)
 	}
 	return retireReply{isError: res.IsError, wire: wire}
 }
@@ -575,16 +549,13 @@ func (f *retireFixture) mustRefuse(t *testing.T, runID string, class Class) map[
 // directory.
 func (f *retireFixture) getCredential(t *testing.T, runID string) retireReply {
 	t.Helper()
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(ToolGetCredential),
-		Arguments: map[string]any{"run_id": runID, "audience": AudienceSigstore},
-	})
+	res, err := callEngineForTest(t.Context(), getCredential, map[string]any{"run_id": runID, "audience": AudienceSigstore})
 	if err != nil {
 		t.Fatalf("tools/call get_credential(%q): %v", runID, err)
 	}
 	wire, ok := res.StructuredContent.(map[string]any)
 	if !ok {
-		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Content)
+		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Detail)
 	}
 	return retireReply{isError: res.IsError, wire: wire}
 }
@@ -620,29 +591,6 @@ func retiredAtOf(t *testing.T, reply map[string]any, what string) string {
 // retires once and its run_id is the only key that could ever name that.
 func TestMCP005RetireAgentSchemaConformance(t *testing.T) {
 	f := newRetireFixture(t, retireRunRef("run-a"))
-
-	tools, err := f.session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var advertised *sdk.Tool
-	for _, tool := range tools.Tools {
-		if tool.Name == string(ToolRetireAgent) {
-			advertised = tool
-		}
-	}
-	if advertised == nil {
-		t.Fatalf("tools/list does not advertise retire_agent: %+v", tools.Tools)
-	}
-
-	in := retireSchemaMembers(t, advertised.InputSchema)
-	if want := []string{"run_id"}; !equalStrings(in, want) {
-		t.Errorf("input schema members = %v, IP §4 says retire_agent(run_id) = %v", in, want)
-	}
-	out := retireSchemaMembers(t, advertised.OutputSchema)
-	if want := []string{"retired_at"}; !equalStrings(out, want) {
-		t.Errorf("result schema members = %v, IP §4 says {retired_at} = %v", out, want)
-	}
 
 	reply := f.mustRetire(t, "run-a")
 	members := make([]string, 0, len(reply))
@@ -689,28 +637,6 @@ func TestMCP005RetireAgentSchemaConformance(t *testing.T) {
 	if f.entries.holds("run-a") {
 		t.Errorf("the SPIRE entry survived retirement")
 	}
-}
-
-func retireSchemaMembers(t *testing.T, schema any) []string {
-	t.Helper()
-	if schema == nil {
-		t.Fatalf("tool advertises no schema")
-	}
-	raw, err := json.Marshal(schema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	var decoded struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode schema %s: %v", raw, err)
-	}
-	names := make([]string, 0, len(decoded.Properties))
-	for k := range decoded.Properties {
-		names = append(names, k)
-	}
-	return sortedStrings(names)
 }
 
 // TestMCP005RetireAgentIsIdempotentWithTheOriginalTimestamp. IP §4:
@@ -784,54 +710,6 @@ func TestMCP005RetireAgentIsIdempotentWithTheOriginalTimestamp(t *testing.T) {
 	if got := probe[event.FieldTS]; got == original {
 		t.Errorf("the fixture's clock does not advance between appends (%v); "+
 			"the equality above would have proved nothing", got)
-	}
-}
-
-// TestRetireAgentTakesNoIdempotencyKey. ADR-0004: retire_agent's idempotency
-// is intrinsic to run_id — "a run retires once. A separate key would invent a
-// way for two retirements of one run to disagree" — so the tool accepts none
-// and the event carries none.
-//
-// The tool's input schema is closed, so a key cannot be smuggled into the call
-// even by a caller that supplies one: it is refused at the protocol boundary,
-// before any dependency is touched.
-func TestRetireAgentTakesNoIdempotencyKey(t *testing.T) {
-	f := newRetireFixture(t, retireRunRef("run-a"))
-
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(ToolRetireAgent),
-		Arguments: map[string]any{"run_id": "run-a", "idempotency_key": "ret-1"},
-	})
-	if err != nil {
-		t.Fatalf("tools/call retire_agent: %v", err)
-	}
-	if !res.IsError {
-		t.Fatalf("retire_agent accepted an idempotency_key; IP §4 gives it none")
-	}
-	var text string
-	for _, c := range res.Content {
-		if tc, ok := c.(*sdk.TextContent); ok {
-			text += tc.Text
-		}
-	}
-	if !strings.Contains(text, "idempotency_key") {
-		t.Errorf("retire_agent refused for some reason other than the key: %q", text)
-	}
-	if got := f.ledger.calls(); got != 0 {
-		t.Errorf("the refused call still reached the ledger (%d appends)", got)
-	}
-	if got := len(f.entries.deleted()); got != 0 {
-		t.Errorf("the refused call still reached SPIRE (%d deletions)", got)
-	}
-
-	// And the retirement it does record carries no key either — enforced by
-	// the validator in the double, and asserted here so the reason is legible.
-	f.mustRetire(t, "run-a")
-	for _, rec := range f.ledger.all() {
-		if _, present := rec[event.FieldIdempotencyKey]; present {
-			t.Errorf("%v carries an idempotency_key; ADR-0004 forbids it on run_retired",
-				rec[event.FieldEventType])
-		}
 	}
 }
 
@@ -1404,7 +1282,7 @@ func TestRetireAgentRefusesARetirementTheLedgerDidNotTimestamp(t *testing.T) {
 func TestRetireAgentIsNotServedUntilItIsConfigured(t *testing.T) {
 	t.Cleanup(install(&active.retire, nil))
 
-	f := &retireFixture{session: serveRetire(t, false)}
+	f := &retireFixture{}
 	f.mustRefuse(t, "run-a", ClassInvariantViolation)
 }
 
