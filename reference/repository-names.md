@@ -35,7 +35,7 @@ Flags:
   -actor string
     	who asked, for the audit record
   -body-dir string
-    	the core's captured bodies; the bodies of runs in the repository are removed ($INNSEGL_MCP_LOG_DIR)
+        the core's captured bodies; the bodies of runs in the repository are removed ($INNSEGL_CORE_LOG_DIR)
   -dsn string
     	the ledger database as its OWNER; the append role cannot delete an alias ($INNSEGL_LEDGER_DSN)
   -mirror-dir string

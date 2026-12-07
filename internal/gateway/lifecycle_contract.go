@@ -122,11 +122,9 @@ type RegisterInput struct {
 	ForkedFromRunID string
 }
 
-// RegisteredRun is what registration answers. RunToken is held in memory
-// only; it is derived from the identity secret (mcp.RunToken), so it is
-// re-derived after a restart and never persisted.
+// RegisteredRun identifies the run created or restored by registration.
 type RegisteredRun struct {
-	SPIFFEID, RunID, ExpiresAt, RunToken string
+	SPIFFEID, RunID, ExpiresAt string
 }
 
 // Registrar reaches register_agent and retire_agent in process, through the

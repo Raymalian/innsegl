@@ -89,6 +89,5 @@ func registerThrough(ctx context.Context, in RegisterInput) (RegisteredRun, erro
 		SPIFFEID:  out.SPIFFEID,
 		RunID:     out.RunID,
 		ExpiresAt: out.ExpiresAt,
-		RunToken:  out.RunToken,
 	}, nil
 }

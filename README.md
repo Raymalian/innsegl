@@ -99,9 +99,9 @@ registers the agent's run, records what the run does, and ends the run, all
 from that traffic (ADR-0057, ADR-0058). The commit hook adds the run's
 trailers to an agent's `git commit` and has the core sign it (ADR-0059).
 
-innsegl also serves eight MCP tools. No shipped client calls them, and that
-wire surface is deprecated (ADR-0077): the tools still work, and they are
-removed at the next major release.
+Innsegl's MCP listener was removed in ADR-0084. Remove any manual Innsegl
+MCP server entry from the harness when upgrading. The gateway and commit
+hook handle capture and signing.
 
 Agent commits are authored as an unlinked agent address by default. To author
 them as yourself in one repository, run `innsegl author repo <path> operator`

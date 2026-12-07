@@ -5,12 +5,9 @@ package rundir
 import (
 	"context"
 	"fmt"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/mcp"
@@ -52,8 +49,8 @@ import (
 // the gate's arithmetic in the test, and a fixture that computes the answer
 // cannot fail for the production code's reason. So this drives the SHIPPED
 // directory, over a chain it really reads, underneath the SHIPPED
-// `get_credential` served over its own transport, and asserts the outcome an
-// agent gets: restored, or refused.
+// credential issuance seam used by the commit path, and asserts whether the
+// latest lapse can be restored.
 //
 // # How it is kept from passing vacuously
 //
@@ -98,7 +95,7 @@ func TestMCP078HorizonIsMeasuredFromTheLapseBeingRestored(t *testing.T) {
 	minter := &horizonMinter{now: now}
 	sink := &horizonLedger{}
 
-	session := horizonServe(t, mcp.CredentialConfig{
+	if err := mcp.ConfigureGetCredential(mcp.CredentialConfig{
 		Runs:         directory,
 		Entries:      entries,
 		Restorer:     restorer,
@@ -106,24 +103,20 @@ func TestMCP078HorizonIsMeasuredFromTheLapseBeingRestored(t *testing.T) {
 		Ledger:       sink,
 		AbandonAfter: horizonTestAbandonAfter,
 		Now:          func() time.Time { return now },
-	})
-
-	res, err := session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(mcp.ToolGetCredential),
-		Arguments: map[string]any{"run_id": testRunID, "audience": mcp.AudienceSigstore},
-	})
-	if err != nil {
-		t.Fatalf("tools/call get_credential: %v", err)
+	}); err != nil {
+		t.Fatalf("ConfigureGetCredential: %v", err)
 	}
 
-	if res.IsError {
-		t.Errorf("a run that lapsed at %s, worked at %s and lapsed again at %s — one hour "+
-			"before the call — was refused restore at %s under a %s horizon: %v\n"+
-			"The horizon is being measured from the EARLIEST run_expired, so a run that "+
-			"survived one quiet spell is abandoned by the clock rather than by silence. "+
-			"The only lapse it can mean is the one being restored from",
-			horizonFirstLapseTS, horizonWorkedTS, horizonSecondLapseTS, horizonNowTS,
-			horizonTestAbandonAfter, res.StructuredContent)
+	run, found, err := directory.CredentialRun(t.Context(), testRunID)
+	if err != nil || !found {
+		t.Fatalf("reading the registered run: found=%t, error=%v", found, err)
+	}
+	issued, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(t.Context(), run)
+	if err != nil {
+		t.Fatalf("restoring the lapse at %s under a %s horizon: %v", horizonSecondLapseTS, horizonTestAbandonAfter, err)
+	}
+	if issued.Token == "" || issued.SPIFFEID != run.SPIFFEID {
+		t.Error("credential issuance returned no token or the wrong run identity")
 	}
 	if got := restorer.count(); got != 1 {
 		t.Errorf("the restorer ran %d times, want 1: the entry SPIRE had withdrawn was "+
@@ -248,33 +241,4 @@ func (l *horizonLedger) Append(_ context.Context, body event.Fields) (event.Fiel
 	rec[event.FieldEventID] = "01930000-0000-7000-8000-000000000099"
 	l.appends = append(l.appends, rec)
 	return rec, nil
-}
-
-// horizonServe binds get_credential alone — Config.Tools selects the surface —
-// and serves it over the HTTP transport the MCP really uses, so the gate under
-// test is reached the way a caller reaches it.
-func horizonServe(t *testing.T, cfg mcp.CredentialConfig) *sdk.ClientSession {
-	t.Helper()
-	if err := mcp.ConfigureGetCredential(cfg); err != nil {
-		t.Fatalf("ConfigureGetCredential: %v", err)
-	}
-	srv, err := mcp.New(mcp.Config{
-		Version: "v0.0.0-test",
-		Tools:   []mcp.ToolName{mcp.ToolGetCredential},
-	})
-	if err != nil {
-		t.Fatalf("mcp.New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
-	client := sdk.NewClient(&sdk.Implementation{Name: "innsegl-rundir-test", Version: "v0"}, nil)
-	session, err := client.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: httpSrv.URL}, nil)
-	if err != nil {
-		t.Fatalf("connecting to %s: %v", httpSrv.URL, err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
 }

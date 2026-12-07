@@ -19,7 +19,7 @@
  * URL), reused inside whichever row currently shows a diff.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { truncateIdentifier } from "../../components/common/identifier";
 import { Link } from "../../app/router";
@@ -35,7 +35,9 @@ import {
   headingTextFor,
   newestFirst,
   planStepRows,
+  sessionStepFilters,
   stepFailed,
+  stepWroteFile,
   stepWitnessesAgree, toolDisplayName } from "./derive";
 import type { SessionStepFilter as Filter } from "./derive";
 import { CommitIcon, OutcomeFailedIcon, OutcomeOkIcon } from "./icons";
@@ -88,6 +90,16 @@ import type { RecordStep, RunRecord } from "./types";
 
 const STEP_PAGE = 100;
 
+function subscribeToStepLinks(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
+function linkedStepNumber(): number | undefined {
+  const link = /^#step-(\d+)$/.exec(window.location.hash);
+  return link === null ? undefined : Number(link[1]);
+}
+
 export interface StepsSectionProps {
   readonly record: RunRecord;
   readonly role: "session" | "subagent";
@@ -95,6 +107,8 @@ export interface StepsSectionProps {
   readonly branch: string;
   readonly diffMode: DiffMode;
   readonly onDiffModeChange: (mode: DiffMode) => void;
+  readonly filter: Filter;
+  readonly onFilterChange: (filter: Filter) => void;
   readonly fetchStepDiff: FetchStepDiff;
   readonly fetchProof: FetchProof;
   readonly fetchStep: FetchStep;
@@ -107,21 +121,33 @@ export function StepsSection({
   branch,
   diffMode,
   onDiffModeChange,
+  filter,
+  onFilterChange,
   fetchStepDiff,
   fetchProof,
   fetchStep,
 }: StepsSectionProps) {
   const [withOutput, setWithOutput] = useState(false);
-  const [filter, setFilter] = useState<Filter>("all");
   const [flipped, setFlipped] = useState<ReadonlySet<number>>(new Set());
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<number>>(new Set());
   const [shown, setShown] = useState(STEP_PAGE);
-
-  const ordered = role === "session" ? newestFirst(filterSteps(record.steps, filter)) : [...record.steps];
+  const linkedStep = useSyncExternalStore(subscribeToStepLinks, linkedStepNumber);
+  const filesOnly = filter === "files";
+  const filtered = filesOnly
+    ? record.steps.filter((step) => stepWroteFile(record, step))
+    : filterSteps(record.steps, role === "session" ? filter : "all");
+  const ordered = role === "session" ? newestFirst(filtered) : filtered;
   const page = ordered.slice(0, shown);
-  const left = ordered.length - page.length;
-  const allOpen = role === "subagent" && withOutput;
-  const plan = planStepRows(record, page, allOpen);
+  const linkedOutsidePage = !page.some((step) => step.n === linkedStep)
+    ? record.steps.find((step) => step.n === linkedStep)
+    : undefined;
+  const left = ordered.length - page.length - (ordered.some((step) => step === linkedOutsidePage) ? 1 : 0);
+  const allOpen = role === "subagent" && withOutput && !filesOnly;
+  const plan = planStepRows(record, page, allOpen, linkedStep);
+
+  useEffect(() => {
+    if (linkedStep !== undefined) document.getElementById(`step-${linkedStep}`)?.scrollIntoView?.();
+  }, [linkedStep]);
 
   const toggleRow = (n: number) =>
     setFlipped((prev) => {
@@ -132,40 +158,70 @@ export function StepsSection({
     });
   const isOpen = (step: RecordStep, planOpen: boolean) => (allOpen ? true : flipped.has(step.n) ? !planOpen : planOpen);
   const expandGroup = (key: number) => setExpandedGroups((prev) => new Set(prev).add(key));
+  const chooseView = (next: Filter) => {
+    if (next !== filter) setShown(STEP_PAGE);
+    onFilterChange(next);
+  };
+
+  const renderStep = (step: RecordStep, open: boolean) => (
+    <StepRow
+      key={step.n}
+      record={record}
+      step={step}
+      open={isOpen(step, open)}
+      onToggle={() => toggleRow(step.n)}
+      runId={runId}
+      branch={branch}
+      diffMode={diffMode}
+      fetchStepDiff={fetchStepDiff}
+      fetchProof={fetchProof}
+      fetchStep={fetchStep}
+    />
+  );
 
   return (
     <>
       <div className={sectionHeadRow}>
         <h2 className={sectionHeading}>
-          {role === "session" ? strings.agentPage.whatItRanSession(ordered.length) : strings.agentPage.whatItRanSubagent(ordered.length)}
+          {filesOnly
+            ? strings.agentPage.filterFiles
+            : role === "session" ? strings.agentPage.whatItRanSession(ordered.length) : strings.agentPage.whatItRanSubagent(ordered.length)}
         </h2>
         {role === "subagent" ? (
           <div role="group" aria-label={strings.agentPage.commandsToggle} className={toggleGroup}>
             <button
               type="button"
-              aria-pressed={!withOutput}
-              onClick={() => setWithOutput(false)}
-              className={`${toggleButton} ${!withOutput ? toggleButtonSelected : toggleButtonIdle}`}
+              aria-pressed={!filesOnly && !withOutput}
+              onClick={() => { chooseView("all"); setWithOutput(false); }}
+              className={`${toggleButton} ${!filesOnly && !withOutput ? toggleButtonSelected : toggleButtonIdle}`}
             >
               {strings.agentPage.commandsToggle}
             </button>
             <button
               type="button"
-              aria-pressed={withOutput}
-              onClick={() => setWithOutput(true)}
-              className={`${toggleButton} ${withOutput ? toggleButtonSelected : toggleButtonIdle}`}
+              aria-pressed={!filesOnly && withOutput}
+              onClick={() => { chooseView("all"); setWithOutput(true); }}
+              className={`${toggleButton} ${!filesOnly && withOutput ? toggleButtonSelected : toggleButtonIdle}`}
             >
               {strings.agentPage.withOutputToggle}
             </button>
+            <button
+              type="button"
+              aria-pressed={filesOnly}
+              onClick={() => chooseView("files")}
+              className={`${toggleButton} ${filesOnly ? toggleButtonSelected : toggleButtonIdle}`}
+            >
+              {strings.agentPage.filterFiles}
+            </button>
           </div>
         ) : (
-          <div role="group" aria-label={strings.agentPage.filterAll} className={toggleGroup}>
-            {(["all", "spawned", "commits", "failed"] as const).map((f) => (
+          <div role="group" aria-label={strings.agentPage.filterView} className={toggleGroup}>
+            {sessionStepFilters.map((f) => (
               <button
                 key={f}
                 type="button"
                 aria-pressed={filter === f}
-                onClick={() => setFilter(f)}
+                onClick={() => chooseView(f)}
                 className={`${toggleButton} ${filter === f ? toggleButtonSelected : toggleButtonIdle}`}
               >
                 {filterLabel(f)}
@@ -178,10 +234,16 @@ export function StepsSection({
         ) : null}
       </div>
 
-      {record.steps.length === 0 ? <p className="text-micro text-ink-secondary">{strings.timeline.noSteps}</p> : null}
+      {ordered.length === 0 ? (
+        <p className="text-micro text-ink-secondary">
+          {record.steps.length === 0 && !filesOnly
+            ? strings.timeline.noSteps
+            : filesOnly ? strings.agentPage.noFileChanges : strings.agentPage.noMatchingSteps}
+        </p>
+      ) : null}
 
       <section className={stepTable}>
-        {role === "subagent" ? (
+        {role === "subagent" && !filesOnly ? (
           <div className={stepTableHeadRow}>
             <span className={rowCellN}>{strings.agentPage.colN}</span>
             <span className={rowCellTool}>{strings.agentPage.colTool}</span>
@@ -191,25 +253,14 @@ export function StepsSection({
           </div>
         ) : null}
 
-        {plan.map((item) => {
+        {linkedOutsidePage === undefined ? null : renderStep(linkedOutsidePage, true)}
+        {filesOnly ? page.map((step) => step.n === linkedStep ? renderStep(step, true) : (
+          <FileChange key={step.n} record={record} step={step} mode={diffMode} fetchStepDiff={fetchStepDiff} />
+        )) : plan.map((item) => {
           if (item.kind === "group") {
             const key = Math.min(...item.steps.map((s) => s.n));
             if (expandedGroups.has(key)) {
-              return item.steps.map((step) => (
-                <StepRow
-                  key={step.n}
-                  record={record}
-                  step={step}
-                  open={isOpen(step, false)}
-                  onToggle={() => toggleRow(step.n)}
-                  runId={runId}
-                  branch={branch}
-                  diffMode={diffMode}
-                  fetchStepDiff={fetchStepDiff}
-                  fetchProof={fetchProof}
-                  fetchStep={fetchStep}
-                />
-              ));
+              return item.steps.map((step) => renderStep(step, false));
             }
             const { a, b, atA, atB } = groupRange(item.steps);
             return (
@@ -222,21 +273,7 @@ export function StepsSection({
               </div>
             );
           }
-          return (
-            <StepRow
-              key={item.step.n}
-              record={record}
-              step={item.step}
-              open={isOpen(item.step, item.open)}
-              onToggle={() => toggleRow(item.step.n)}
-              runId={runId}
-              branch={branch}
-              diffMode={diffMode}
-              fetchStepDiff={fetchStepDiff}
-              fetchProof={fetchProof}
-              fetchStep={fetchStep}
-            />
-          );
+          return renderStep(item.step, item.open);
         })}
       </section>
 
@@ -250,10 +287,49 @@ export function StepsSection({
 }
 
 function filterLabel(f: Filter): string {
+  if (f === "files") return strings.agentPage.filterFiles;
   if (f === "spawned") return strings.agentPage.filterSpawned;
   if (f === "commits") return strings.agentPage.filterCommits;
   if (f === "failed") return strings.agentPage.filterFailed;
   return strings.agentPage.filterAll;
+}
+
+function FileChange({ record, step, mode, fetchStepDiff }: {
+  readonly record: RunRecord;
+  readonly step: RecordStep;
+  readonly mode: DiffMode;
+  readonly fetchStepDiff: FetchStepDiff;
+}) {
+  const paths = record.written.filter((file) => file.step === step.n).map((file) => file.path);
+  const changed = step.witnesses.snapshot === "changed";
+  const written = changed ? null : writtenContentOf(record, step);
+  return (
+    <details id={`step-${step.n}`} className="border-b border-line last:border-0" open>
+      <summary className="cursor-pointer px-4 py-2.5 text-body font-medium text-ink hover:bg-hover">
+        {paths.length > 0 ? (
+          <>
+            <span className="break-all font-mono">{paths.join(", ")}</span>
+            {" "}
+            <span className="ml-2 whitespace-nowrap text-micro text-ink-secondary">{strings.agentPage.stepN(step.n)}</span>
+          </>
+        ) : strings.agentPage.stepN(step.n)}
+      </summary>
+      {changed ? (
+        <StepDiffBlock
+          runId={record.run.run_id}
+          step={step.n}
+          mode={mode}
+          fetchStepDiff={fetchStepDiff}
+          treeBefore={step.tree_before}
+          treeAfter={step.tree_after}
+        />
+      ) : written !== null ? (
+        <WrittenPreview path={written.path} isNew={written.isNew} content={written.content} />
+      ) : (
+        <p className="px-4 pb-3 text-micro text-ink-secondary">{strings.agentPage.noFileDiff}</p>
+      )}
+    </details>
+  );
 }
 
 function utcTime(iso: string): string {
@@ -410,8 +486,8 @@ function StepBody({
     <>
       {!agrees ? <WitnessGrid step={step} /> : null}
 
-      {step.observation_incomplete ? (
-        <p role="alert" className={stepRefusedNote}>{strings.timeline.responseObservationIncomplete}</p>
+      {step.observation_incomplete || step.observation_gap ? (
+        <p role="alert" className={stepRefusedNote}>{step.observation_gap || strings.timeline.responseObservationIncomplete}</p>
       ) : null}
 
       {written !== null ? (

@@ -267,7 +267,11 @@ func envOr(name, fallback string) string {
 // falls back rather than failing: the flag it defaults is still explicit on
 // the command line, and flag.Parse reports a bad -flag value itself.
 func envDuration(name string, fallback time.Duration) time.Duration {
-	v, err := time.ParseDuration(os.Getenv(name))
+	return durationOr(os.Getenv(name), fallback)
+}
+
+func durationOr(value string, fallback time.Duration) time.Duration {
+	v, err := time.ParseDuration(value)
 	if err != nil {
 		return fallback
 	}

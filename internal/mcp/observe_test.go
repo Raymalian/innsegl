@@ -8,15 +8,12 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
@@ -51,9 +48,6 @@ const (
 	// otcTool is what the harness observed being invoked. It becomes doc 02
 	// §3's `tool_name`, exactly as record_event's `event_type` argument does.
 	otcTool = "Edit"
-	// otcSecret keys the per-run token. Any string: the property under test is
-	// that a caller cannot derive the token from the public run id.
-	otcSecret = "deployment-secret-for-rm-127"
 )
 
 // otcBody is a tool-call body of the kind the reference shim forwards: a file
@@ -164,32 +158,15 @@ func (l *otcSpyLedger) sent(t *testing.T) []byte {
 	return []byte(b.String())
 }
 
-// otcServe binds observe_tool_call through the seam of ADR-0016 §5 and serves
-// it over the real HTTP transport, so what a test calls is what a shim calls.
-func otcServe(t *testing.T) *sdk.ClientSession {
-	t.Helper()
-	withEmptyToolRegistry(t)
-	RegisterTool(ToolObserveToolCall, bindObserveToolCall)
-	srv, err := New(Config{Version: "v0.0.0-test"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-	return connect(t, httpSrv.URL)
-}
-
 func otcArgs() map[string]any {
 	return map[string]any{"run_id": otcRunID, "tool": otcTool, "body": otcBody}
 }
 
-func otcCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk.CallToolResult {
+func otcCall(t *testing.T, args map[string]any) *engineTestResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := session.CallTool(ctx, &sdk.CallToolParams{
-		Name: string(ToolObserveToolCall), Arguments: args,
-	})
+	res, err := callEngineForTest(ctx, observeToolCall, args)
 	if err != nil {
 		t.Fatalf("tools/call observe_tool_call: %v", err)
 	}
@@ -197,9 +174,9 @@ func otcCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk
 }
 
 // otcCallOK decodes a successful reply into IP §4's documented result shape.
-func otcCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) observeToolCallOut {
+func otcCallOK(t *testing.T, args map[string]any) observeToolCallOut {
 	t.Helper()
-	res := otcCall(t, session, args)
+	res := otcCall(t, args)
 	if res.IsError {
 		t.Fatalf("observe_tool_call failed where it had to succeed: %#v", res.StructuredContent)
 	}
@@ -217,16 +194,16 @@ func otcCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) ob
 // otcCallFail returns the IP §4 structured error a failing call produced,
 // having checked the class. Asserting the CLASS is the point: a refusal that
 // happened for an unrelated reason would pass every "it was rejected" check.
-func otcCallFail(t *testing.T, session *sdk.ClientSession, args map[string]any, want Class) map[string]any {
+func otcCallFail(t *testing.T, args map[string]any, want Class) map[string]any {
 	t.Helper()
-	res := otcCall(t, session, args)
+	res := otcCall(t, args)
 	if !res.IsError {
 		t.Fatalf("observe_tool_call succeeded where it had to fail: %#v", res.StructuredContent)
 	}
 	wire, ok := res.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("structuredContent is %T, want IP §4's error object: %+v",
-			res.StructuredContent, res.Content)
+			res.StructuredContent, res.Detail)
 	}
 	if got := wire["error_class"]; got != string(want) {
 		t.Fatalf("error_class is %v, want %s (message: %v)", got, want, wire["message"])
@@ -314,9 +291,8 @@ func (e *otcEnv) storedFiles(t *testing.T) []string {
 // "Digest returned; body written under the MCP volume; exactly one event."
 func TestMCP044ObserveToolCallStoresABodyAndAppendsOneToolCall(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
-	out := otcCallOK(t, session, otcArgs())
+	out := otcCallOK(t, otcArgs())
 
 	// The digest is doc 02 §1's hash form over the body's own bytes — the same
 	// construction `shasum -a 256` gave the shim, so a body digested by either
@@ -376,42 +352,6 @@ func TestMCP044ObserveToolCallStoresABodyAndAppendsOneToolCall(t *testing.T) {
 	}
 }
 
-// TestObserveToolCallAdvertisesTheDocumentedSchemas holds the advertised
-// surface to doc 01 §4's argument list and result shape. It is E4's first line
-// of defence at the tool: a member doc 01 §4 does not name is not advertised.
-func TestObserveToolCallAdvertisesTheDocumentedSchemas(t *testing.T) {
-	otcSetup(t, nil)
-	session := otcServe(t)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var tool *sdk.Tool
-	for _, candidate := range res.Tools {
-		if candidate.Name == string(ToolObserveToolCall) {
-			tool = candidate
-		}
-	}
-	if tool == nil {
-		t.Fatalf("tools/list does not advertise observe_tool_call: %+v", res.Tools)
-	}
-	// RM-142 (#226) added session_id, and cwd and agent_type with it: a call
-	// that registers a session on first sight needs exactly what a start needs.
-	// RM-156 (#259) added parent_session_id for the same reason — a first-sight
-	// registration that could name no parent made every run it registered a
-	// root run, on the one path a harness reaches when its start was refused.
-	// Arguments are additive and are not a protected surface; tool names and
-	// error classes are, and neither moved.
-	assertSchemaProperties(t, "inputSchema", tool.InputSchema,
-		[]string{"run_id", "session_id", "tool", "body", "cwd", "agent_type", "run_token",
-			"parent_session_id"})
-	assertSchemaProperties(t, "outputSchema", tool.OutputSchema,
-		[]string{"digest", "stored"})
-}
-
 // ---------------------------------------------------------------------------
 // MCP-045 — a replay is one observation, not two.
 // ---------------------------------------------------------------------------
@@ -422,14 +362,13 @@ func TestObserveToolCallAdvertisesTheDocumentedSchemas(t *testing.T) {
 // one observed call.
 func TestMCP045AReplayReturnsTheStoredResultAndAppendsNothing(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
-	first := otcCallOK(t, session, otcArgs())
+	first := otcCallOK(t, otcArgs())
 	if n := len(env.toolCalls(t)); n != 1 {
 		t.Fatalf("the first call appended %d tool_call events, want 1", n)
 	}
 
-	second := otcCallOK(t, session, otcArgs())
+	second := otcCallOK(t, otcArgs())
 	if first != second {
 		t.Errorf("the replay returned %+v, the original returned %+v", second, first)
 	}
@@ -444,7 +383,7 @@ func TestMCP045AReplayReturnsTheStoredResultAndAppendsNothing(t *testing.T) {
 	// its own digest, its own file and its own event.
 	other := otcArgs()
 	other["body"] = `{"tool_name":"Bash","tool_input":{"command":"ls"}}`
-	third := otcCallOK(t, session, other)
+	third := otcCallOK(t, other)
 	if third.Digest == first.Digest {
 		t.Fatalf("two different bodies produced one digest %q", third.Digest)
 	}
@@ -460,13 +399,12 @@ func TestMCP045AReplayReturnsTheStoredResultAndAppendsNothing(t *testing.T) {
 // a tool the caller never named.
 func TestObserveToolCallRefusesAKeyThatNamesADifferentRequest(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
-	otcCallOK(t, session, otcArgs())
+	otcCallOK(t, otcArgs())
 
 	other := otcArgs()
 	other["tool"] = "Bash"
-	otcCallFail(t, session, other, ClassDuplicateRequest)
+	otcCallFail(t, other, ClassDuplicateRequest)
 
 	if n := len(env.toolCalls(t)); n != 1 {
 		t.Errorf("the ledger holds %d tool_call events, want 1", n)
@@ -487,9 +425,8 @@ func TestObserveToolCallRefusesAKeyThatNamesADifferentRequest(t *testing.T) {
 // ledger, what the idempotency store recorded, and the reply itself.
 func TestMCP046TheBodyNeverLeavesTheMachine(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
-	res := otcCall(t, session, otcArgs())
+	res := otcCall(t, otcArgs())
 	if res.IsError {
 		t.Fatalf("observe_tool_call failed: %#v", res.StructuredContent)
 	}
@@ -527,11 +464,8 @@ func TestMCP046TheBodyNeverLeavesTheMachine(t *testing.T) {
 	if strings.Contains(string(raw), otcSecretBytes) {
 		t.Errorf("the body is in the reply: %s", raw)
 	}
-	for _, c := range res.Content {
-		text, ok := c.(*sdk.TextContent)
-		if ok && strings.Contains(text.Text, otcSecretBytes) {
-			t.Errorf("the body is in the reply's text content: %s", text.Text)
-		}
+	if strings.Contains(res.Detail, otcSecretBytes) {
+		t.Errorf("the body is in the reply's text content: %s", res.Detail)
 	}
 
 	// 4. And it IS on the volume — otherwise every assertion above passes on a
@@ -572,82 +506,6 @@ func TestMCP046TheToolHasNoOutboundPathAtAll(t *testing.T) {
 // MCP-047 — the run token, and the refusal that is not an oracle.
 // ---------------------------------------------------------------------------
 
-// TestMCP047ABadRunTokenIsAnsweredExactlyLikeAnUnknownRun. Doc 07 MCP-047:
-// "Refused before any lookup, answered identically to an unknown run."
-//
-// A run_id is public — it is in the Agent-Run trailer of every commit — so a
-// refusal that distinguished "wrong token" from "no such run" would tell an
-// unauthenticated caller which run ids are real. This is get_credential's rule
-// and get_credential's implementation of it, unchanged.
-func TestMCP047ABadRunTokenIsAnsweredExactlyLikeAnUnknownRun(t *testing.T) {
-	env := otcSetup(t, func(cfg *ObserveToolCallConfig) { cfg.RunTokenSecret = otcSecret })
-	session := otcServe(t)
-
-	absent := otcArgs()
-
-	wrong := otcArgs()
-	wrong["run_token"] = RunToken(otcSecret, "run-somebody-else")
-
-	// A well-formed token for a run the directory has never heard of. The
-	// answer must be the same as the two above, and the run id is the same in
-	// all three so the messages are comparable at all.
-	unknown := otcArgs()
-	unknown["run_id"] = otcRunID
-	unknown["run_token"] = "0" + strings.Repeat("f", 63)
-
-	messages := map[string]string{}
-	for name, args := range map[string]map[string]any{
-		"no token":    absent,
-		"wrong token": wrong,
-		"bad token":   unknown,
-	} {
-		messages[name] = reMessage(t, otcCallFail(t, session, args, ClassRunNotFound))
-	}
-	// One refusal, character for character. A caller learns the same thing
-	// from all three, which is nothing it did not already know.
-	for name, msg := range messages {
-		if msg != messages["no token"] {
-			t.Errorf("the refusals differ and are therefore an oracle:\n  no token: %q\n  %s: %q",
-				messages["no token"], name, msg)
-		}
-	}
-
-	// Refused BEFORE any lookup: the run directory was never asked, so nothing
-	// about which runs exist was consulted, let alone reported.
-	env.runs.mu.Lock()
-	calls := env.runs.calls
-	env.runs.mu.Unlock()
-	if calls != 0 {
-		t.Errorf("the run directory was consulted %d times on a refused token", calls)
-	}
-	if n := env.count(t); n != 0 {
-		t.Errorf("the ledger holds %d events after three refusals", n)
-	}
-	if files := env.storedFiles(t); len(files) != 0 {
-		t.Errorf("the volume holds %v after three refusals", files)
-	}
-
-	// POSITIVE CONTROL — the run's own token, and the same call succeeds.
-	ok := otcArgs()
-	ok["run_token"] = RunToken(otcSecret, otcRunID)
-	if out := otcCallOK(t, session, ok); !out.Stored {
-		t.Fatalf("the positive control did not store: %+v", out)
-	}
-}
-
-// TestObserveToolCallRequiresNoTokenWhenNoSecretIsConfigured. Empty means no
-// authentication, which is the state every deployment before run tokens was
-// in. Enabling it is an operator's decision and not a silent break of every
-// running shim.
-func TestObserveToolCallRequiresNoTokenWhenNoSecretIsConfigured(t *testing.T) {
-	otcSetup(t, nil)
-	session := otcServe(t)
-
-	if out := otcCallOK(t, session, otcArgs()); !out.Stored {
-		t.Fatalf("a call with no token was refused where no secret is configured: %+v", out)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // MCP-048 — an oversized body.
 // ---------------------------------------------------------------------------
@@ -661,11 +519,10 @@ func TestObserveToolCallRequiresNoTokenWhenNoSecretIsConfigured(t *testing.T) {
 // in one call.
 func TestMCP048AnOversizedBodyIsRefusedAndNothingIsStored(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	args := otcArgs()
 	args["body"] = strings.Repeat("x", MaxObservedBodyBytes+1)
-	wire := otcCallFail(t, session, args, ClassInvariantViolation)
+	wire := otcCallFail(t, args, ClassInvariantViolation)
 
 	msg := reMessage(t, wire)
 	if !strings.Contains(msg, fmt.Sprint(MaxObservedBodyBytes)) {
@@ -687,7 +544,7 @@ func TestMCP048AnOversizedBodyIsRefusedAndNothingIsStored(t *testing.T) {
 	// POSITIVE CONTROL — a body of exactly the bound is stored.
 	atBound := otcArgs()
 	atBound["body"] = strings.Repeat("x", MaxObservedBodyBytes)
-	if out := otcCallOK(t, session, atBound); !out.Stored {
+	if out := otcCallOK(t, atBound); !out.Stored {
 		t.Fatalf("a body of exactly the bound was refused: %+v", out)
 	}
 }
@@ -697,11 +554,10 @@ func TestMCP048AnOversizedBodyIsRefusedAndNothingIsStored(t *testing.T) {
 // operator's disk that proves nothing about what the agent did.
 func TestObserveToolCallRefusesAnEmptyBody(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	args := otcArgs()
 	args["body"] = ""
-	otcCallFail(t, session, args, ClassInvariantViolation)
+	otcCallFail(t, args, ClassInvariantViolation)
 
 	if files := env.storedFiles(t); len(files) != 0 {
 		t.Errorf("the volume holds %v after an empty body was refused", files)
@@ -734,9 +590,8 @@ func TestMCP049AnUnwritableVolumeAppendsNoToolCall(t *testing.T) {
 	env := otcSetup(t, func(cfg *ObserveToolCallConfig) {
 		cfg.BodyDir = filepath.Join(blocked, "bodies")
 	})
-	session := otcServe(t)
 
-	wire := otcCallFail(t, session, otcArgs(), ClassLedgerUnavailable)
+	wire := otcCallFail(t, otcArgs(), ClassLedgerUnavailable)
 	if msg := reMessage(t, wire); !strings.Contains(msg, "body") {
 		t.Errorf("the refusal does not say the body could not be stored: %q", msg)
 	}
@@ -757,7 +612,6 @@ func TestMCP049AnUnwritableVolumeAppendsNoToolCall(t *testing.T) {
 func TestObserveToolCallReportsAVolumeItCannotWriteInto(t *testing.T) {
 	t.Run("the run directory refuses a new file", func(t *testing.T) {
 		env := otcSetup(t, nil)
-		session := otcServe(t)
 
 		runDir := filepath.Join(env.bodyDir, otcRunID)
 		if err := os.MkdirAll(runDir, 0o700); err != nil {
@@ -772,7 +626,7 @@ func TestObserveToolCallReportsAVolumeItCannotWriteInto(t *testing.T) {
 			}
 		})
 
-		otcCallFail(t, session, otcArgs(), ClassLedgerUnavailable)
+		otcCallFail(t, otcArgs(), ClassLedgerUnavailable)
 		if n := env.count(t); n != 0 {
 			t.Errorf("the ledger holds %d events although no body was stored (I3)", n)
 		}
@@ -780,7 +634,6 @@ func TestObserveToolCallReportsAVolumeItCannotWriteInto(t *testing.T) {
 
 	t.Run("the body's own path is a directory", func(t *testing.T) {
 		env := otcSetup(t, nil)
-		session := otcServe(t)
 
 		// Something else already holds the name the body must take. The
 		// temporary file is written, and the move onto it fails.
@@ -789,7 +642,7 @@ func TestObserveToolCallReportsAVolumeItCannotWriteInto(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		otcCallFail(t, session, otcArgs(), ClassLedgerUnavailable)
+		otcCallFail(t, otcArgs(), ClassLedgerUnavailable)
 		if n := env.count(t); n != 0 {
 			t.Errorf("the ledger holds %d events although no body was stored (I3)", n)
 		}
@@ -811,7 +664,6 @@ func TestObserveToolCallReportsAVolumeItCannotWriteInto(t *testing.T) {
 // could be and is not.
 func TestObserveToolCallRefusesARunIDThatNamesNoRun(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	// "empty" is gone from this table, deliberately. RM-142 (#226) made an
 	// empty run_id legal when a session_id names the run, so an empty one with
@@ -827,7 +679,7 @@ func TestObserveToolCallRefusesARunIDThatNamesNoRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			args := otcArgs()
 			args["run_id"] = runID
-			otcCallFail(t, session, args, ClassRunNotFound)
+			otcCallFail(t, args, ClassRunNotFound)
 		})
 	}
 	if n := env.count(t); n != 0 {
@@ -842,10 +694,9 @@ func TestObserveToolCallRefusesARunIDThatNamesNoRun(t *testing.T) {
 // never the record. A retired run's history stays readable; it stops growing.
 func TestObserveToolCallRefusesARetiredRun(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	env.runs.retire(otcRunID, time.Now())
-	otcCallFail(t, session, otcArgs(), ClassRunAlreadyRetired)
+	otcCallFail(t, otcArgs(), ClassRunAlreadyRetired)
 
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events for a retired run", n)
@@ -861,10 +712,9 @@ func TestObserveToolCallRefusesARetiredRun(t *testing.T) {
 // attributed to another run's identity (I2).
 func TestObserveToolCallRefusesADirectoryThatAnsweredForAnotherRun(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	env.runs.putAs(otcRunID, credRun("run-somebody-else"))
-	otcCallFail(t, session, otcArgs(), ClassInvariantViolation)
+	otcCallFail(t, otcArgs(), ClassInvariantViolation)
 
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after a misattributed answer", n)
@@ -877,7 +727,6 @@ func TestObserveToolCallRefusesADirectoryThatAnsweredForAnotherRun(t *testing.T)
 // short, has no line breaks, and is not one of doc 02 §3's event types.
 func TestObserveToolCallRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	names := map[string]string{
 		"empty":                    "",
@@ -893,7 +742,7 @@ func TestObserveToolCallRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			args := otcArgs()
 			args["tool"] = tool
-			wire := otcCallFail(t, session, args, ClassInvariantViolation)
+			wire := otcCallFail(t, args, ClassInvariantViolation)
 			if msg := reMessage(t, wire); strings.Contains(msg, otcSecretBytes) {
 				t.Errorf("the refusal quotes the body back: %q", msg)
 			}
@@ -907,7 +756,7 @@ func TestObserveToolCallRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 	}
 
 	// POSITIVE CONTROL — the same call with a name.
-	if out := otcCallOK(t, session, otcArgs()); !out.Stored {
+	if out := otcCallOK(t, otcArgs()); !out.Stored {
 		t.Fatalf("the positive control did not store: %+v", out)
 	}
 }
@@ -922,13 +771,12 @@ func TestObserveToolCallRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 // with no body is a permanent claim about evidence that never existed.
 func TestObserveToolCallReportsALedgerItCannotAppendTo(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	env.ledger.fail(&ledger.StoreError{
 		Class: ledger.ClassLedgerUnavailable, Op: "append", Retryable: true,
 		Err: fmt.Errorf("connection refused"),
 	})
-	otcCallFail(t, session, otcArgs(), ClassLedgerUnavailable)
+	otcCallFail(t, otcArgs(), ClassLedgerUnavailable)
 
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events although the append failed", n)
@@ -937,7 +785,7 @@ func TestObserveToolCallReportsALedgerItCannotAppendTo(t *testing.T) {
 	// The claim was released, so the retry that follows a retryable refusal
 	// actually runs the tool again rather than replaying a failure.
 	env.ledger.fail(nil)
-	if out := otcCallOK(t, session, otcArgs()); !out.Stored {
+	if out := otcCallOK(t, otcArgs()); !out.Stored {
 		t.Fatalf("the retry after a retryable failure did not succeed: %+v", out)
 	}
 	if n := len(env.toolCalls(t)); n != 1 {
@@ -950,13 +798,12 @@ func TestObserveToolCallReportsALedgerItCannotAppendTo(t *testing.T) {
 // ledger's own classification rather than reclassified here.
 func TestObserveToolCallReportsARunDirectoryItCannotRead(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	env.runs.fail(&ledger.StoreError{
 		Class: ledger.ClassLedgerUnavailable, Op: "events", Retryable: true,
 		Err: fmt.Errorf("connection refused"),
 	})
-	otcCallFail(t, session, otcArgs(), ClassLedgerUnavailable)
+	otcCallFail(t, otcArgs(), ClassLedgerUnavailable)
 
 	if files := env.storedFiles(t); len(files) != 0 {
 		t.Errorf("the volume holds %v although the run could not be resolved", files)
@@ -973,8 +820,7 @@ func TestObserveToolCallReportsARunDirectoryItCannotRead(t *testing.T) {
 func TestObserveToolCallIsNotServedUntilItIsConfigured(t *testing.T) {
 	t.Cleanup(install(&active.observe, nil))
 
-	session := otcServe(t)
-	otcCallFail(t, session, otcArgs(), ClassInvariantViolation)
+	otcCallFail(t, otcArgs(), ClassInvariantViolation)
 }
 
 // TestConfigureObserveToolCallRefusesAnIncompleteConfiguration. Each
@@ -1031,7 +877,6 @@ func TestConfigureObserveToolCallRefusesAnIncompleteConfiguration(t *testing.T) 
 // as a different request.
 func TestObserveToolCallRefusesAStoredReplyItCannotRead(t *testing.T) {
 	env := otcSetup(t, nil)
-	session := otcServe(t)
 
 	digest := event.Digest([]byte(otcBody))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -1051,7 +896,7 @@ func TestObserveToolCallRefusesAStoredReplyItCannotRead(t *testing.T) {
 		t.Fatalf("seeding the store: %v", err)
 	}
 
-	otcCallFail(t, session, otcArgs(), ClassInvariantViolation)
+	otcCallFail(t, otcArgs(), ClassInvariantViolation)
 }
 
 // TestObserveToolCallErrorClassMatrix. Doc 07 MCP-006, this tool's row: every
@@ -1067,33 +912,33 @@ func TestObserveToolCallErrorClassMatrix(t *testing.T) {
 		ClassInvariantViolation,
 	}
 	env := otcSetup(t, nil)
-	session := otcServe(t)
+
 	seen := map[Class]bool{}
 
 	// RUN_NOT_FOUND — a run nothing knows.
 	unknown := otcArgs()
 	unknown["run_id"] = "run-nobody"
-	otcCallFail(t, session, unknown, ClassRunNotFound)
+	otcCallFail(t, unknown, ClassRunNotFound)
 	seen[ClassRunNotFound] = true
 
 	// INVARIANT_VIOLATION — a body where a tool name belongs.
 	named := otcArgs()
 	named["tool"] = otcBody
-	otcCallFail(t, session, named, ClassInvariantViolation)
+	otcCallFail(t, named, ClassInvariantViolation)
 	seen[ClassInvariantViolation] = true
 
 	// DUPLICATE_REQUEST — one derived key, two different observations.
-	otcCallOK(t, session, otcArgs())
+	otcCallOK(t, otcArgs())
 	dup := otcArgs()
 	dup["tool"] = "Bash"
-	otcCallFail(t, session, dup, ClassDuplicateRequest)
+	otcCallFail(t, dup, ClassDuplicateRequest)
 	seen[ClassDuplicateRequest] = true
 
 	// RUN_ALREADY_RETIRED.
 	env.runs.retire(otcRunID, time.Now())
 	retired := otcArgs()
 	retired["body"] = `{"tool_name":"Read","tool_input":{"file_path":"/w/a.go"}}`
-	otcCallFail(t, session, retired, ClassRunAlreadyRetired)
+	otcCallFail(t, retired, ClassRunAlreadyRetired)
 	seen[ClassRunAlreadyRetired] = true
 
 	// LEDGER_UNAVAILABLE — the directory reads the chain and it is down.
@@ -1103,7 +948,7 @@ func TestObserveToolCallErrorClassMatrix(t *testing.T) {
 	})
 	down := otcArgs()
 	down["body"] = `{"tool_name":"Read","tool_input":{"file_path":"/w/b.go"}}`
-	otcCallFail(t, session, down, ClassLedgerUnavailable)
+	otcCallFail(t, down, ClassLedgerUnavailable)
 	seen[ClassLedgerUnavailable] = true
 
 	for _, c := range want {

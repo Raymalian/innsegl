@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"innsegl.dev/innsegl/internal/event"
 )
 
@@ -153,9 +151,9 @@ func rlChain(t *testing.T, env *raEnv) []event.Fields {
 
 // rlRefused asserts that one call was refused the way IP §4 requires, and
 // returns the wire object so the caller can read the rest of it.
-func rlRefused(t *testing.T, session *sdk.ClientSession, args map[string]any) map[string]any {
+func rlRefused(t *testing.T, args map[string]any) map[string]any {
 	t.Helper()
-	wire := raCallFail(t, session, args)
+	wire := raCallFail(t, args)
 	if got := wire["error_class"]; got != string(ClassIdentityUnavailable) {
 		t.Fatalf("error_class = %v, want %s (ADR-0025)", got, ClassIdentityUnavailable)
 	}
@@ -183,12 +181,11 @@ func TestMCP013RegisterAgentFloodFromOneCallerTripsTheLimit(t *testing.T) {
 	clock, alerts := newRLClock(), &rlAlerts{}
 	lim := rlLimiter(t, clock, alerts, 0)
 	env := rlSetup(t, lim)
-	session := raServe(t)
 
 	// 1. Every call within the limit SUCCEEDS, and each one is its own run.
 	runs := make(map[string]bool, rlCalls)
 	for i := range rlCalls {
-		out := raCallOK(t, session, raArgs(rlKey(i)))
+		out := raCallOK(t, raArgs(rlKey(i)))
 		if runs[out.RunID] {
 			t.Fatalf("call %d returned run_id %q again; distinct keys must name distinct runs",
 				i+1, out.RunID)
@@ -209,7 +206,7 @@ func TestMCP013RegisterAgentFloodFromOneCallerTripsTheLimit(t *testing.T) {
 	// 2. The very next call — the boundary — is refused, and so is the rest of
 	//    the flood.
 	for i := rlCalls; i < rlCalls+rlFlood; i++ {
-		wire := rlRefused(t, session, raArgs(rlKey(i)))
+		wire := rlRefused(t, raArgs(rlKey(i)))
 		msg, isText := wire["message"].(string)
 		if !isText || !strings.Contains(msg, "rate limit") {
 			t.Errorf("call %d refused with message %q, which does not say why", i+1, msg)
@@ -293,20 +290,19 @@ func TestMCP013TheLimitIsPerCallerAndNotGlobal(t *testing.T) {
 	clock, alerts := newRLClock(), &rlAlerts{}
 	lim := rlLimiter(t, clock, alerts, 0)
 	env := rlSetup(t, lim)
-	session := raServe(t)
 
 	for i := range rlCalls + rlFlood {
 		args := raArgs(rlKey(i))
 		if i < rlCalls {
-			raCallOK(t, session, args)
+			raCallOK(t, args)
 			continue
 		}
-		rlRefused(t, session, args)
+		rlRefused(t, args)
 	}
 
 	// The second caller, mid-flood, is untouched by the first caller's limit.
 	for i := range rlCalls {
-		out := raCallOK(t, session, rlArgs(rlOtherAgentType, rlOtherTaskID, "other-"+strconv.Itoa(i)))
+		out := raCallOK(t, rlArgs(rlOtherAgentType, rlOtherTaskID, "other-"+strconv.Itoa(i)))
 		if !strings.Contains(out.SPIFFEID, "/"+rlOtherAgentType+"/") {
 			t.Errorf("second caller got spiffe_id %q, which is not its own identity", out.SPIFFEID)
 		}
@@ -328,16 +324,15 @@ func TestMCP013TheLimitRecoversAndTheAlertRearms(t *testing.T) {
 	clock, alerts := newRLClock(), &rlAlerts{}
 	lim := rlLimiter(t, clock, alerts, 0)
 	env := rlSetup(t, lim)
-	session := raServe(t)
 
 	call := 0
 	flood := func(wantTrips int) {
 		t.Helper()
 		for range rlCalls {
-			raCallOK(t, session, raArgs(rlKey(call)))
+			raCallOK(t, raArgs(rlKey(call)))
 			call++
 		}
-		rlRefused(t, session, raArgs(rlKey(call)))
+		rlRefused(t, raArgs(rlKey(call)))
 		call++
 		if got := alerts.all(); len(got) != wantTrips {
 			t.Fatalf("%d alerts, want %d: %+v", len(got), wantTrips, got)
@@ -369,11 +364,10 @@ func TestMCP013AReplayIsNeverRateLimited(t *testing.T) {
 	clock, alerts := newRLClock(), &rlAlerts{}
 	lim := rlLimiter(t, clock, alerts, 0)
 	env := rlSetup(t, lim)
-	session := raServe(t)
 
-	first := raCallOK(t, session, raArgs("replayed"))
+	first := raCallOK(t, raArgs("replayed"))
 	for range rlCalls + rlFlood {
-		again := raCallOK(t, session, raArgs("replayed"))
+		again := raCallOK(t, raArgs("replayed"))
 		if again != first {
 			t.Fatalf("replay returned %+v, want the original %+v", again, first)
 		}

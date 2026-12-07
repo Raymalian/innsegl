@@ -207,7 +207,11 @@ func TestOPS202AResealIsRefusedForAWrongSet(t *testing.T) {
 	if err = f.c.ConfirmReseal(ctx, ResealConfirm{Material: opened, Check: check, SetDigest: SetDigest([]string{a})}); !errors.Is(err, ErrSetMismatch) {
 		t.Errorf("confirm for another set: %v; want %v", err, ErrSetMismatch)
 	}
-	if err = f.c.ConfirmReseal(ctx, ResealConfirm{Material: opened, Check: "00" + check[2:], SetDigest: staged.SetDigest}); !errors.Is(err, ErrNotOpened) {
+	checkFirstDigit := "0"
+	if check[0] == '0' {
+		checkFirstDigit = "1"
+	}
+	if err = f.c.ConfirmReseal(ctx, ResealConfirm{Material: opened, Check: checkFirstDigit + check[1:], SetDigest: staged.SetDigest}); !errors.Is(err, ErrNotOpened) {
 		t.Errorf("confirm without the staged copy's check: %v; want %v", err, ErrNotOpened)
 	}
 	if !bytes.Equal(readFile(t, f.c.MaterialPath()), old) {

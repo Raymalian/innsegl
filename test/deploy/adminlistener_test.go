@@ -4,9 +4,6 @@ package deploy
 
 import (
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -54,28 +51,66 @@ func TestOPS215TheStacksRunNoAdminListener(t *testing.T) {
 	}
 }
 
-// OPS-215 (#604) — `make -n innsegl-demo` is a dry run: it starts no demo
-// agent and recreates no core. The demo's recipe line also calls $(MAKE), and
-// make runs such a line even under -n, so a dry run on a host whose docker
-// has compose ran the demo for real against that host's core. A fake docker
-// on PATH records every call; under -n there must be none.
-func TestOPS215DemoDryRunRunsNothing(t *testing.T) {
-	bin := t.TempDir()
-	calls := filepath.Join(t.TempDir(), "calls")
-	fake := "#!/bin/sh\necho \"docker $*\" >> '" + calls + "'\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
+func TestENG013ComposeIgnoresRetiredAdminListener(t *testing.T) {
+	ctx := t.Context()
+	if err := deploytest.ComposeUsable(ctx); err != nil {
+		t.Skipf("skipping ENG-013: %v", err)
 	}
-	for _, mode := range []string{"dev", "live"} {
-		cmd := exec.CommandContext(t.Context(), "make", "-n", "--no-print-directory", "innsegl-demo")
-		cmd.Dir = deploytest.RepoRoot(t)
-		cmd.Env = deploytest.StackEnv(t.TempDir(), mode, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Errorf("make -n innsegl-demo (%s): %v\n%s", mode, err, out)
+	t.Setenv("INNSEGL_MCP_ADMIN_LISTEN", "127.0.0.1:8090")
+	t.Setenv("INNSEGL_MCP_ADMIN_JWKS_FILE", "/unused.json")
+	cfg := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", []string{"separate"}, "deploy/compose/innsegl.yml")
+	if _, ok := cfg.Services["innsegl-admin-credential-init"]; ok {
+		t.Error("retired credentials initializer is still in the stack")
+	}
+	for _, name := range []string{"INNSEGL_MCP_ADMIN_LISTEN", "INNSEGL_MCP_ADMIN_JWKS_FILE"} {
+		if _, ok := cfg.Env("innsegl-core", name); ok {
+			t.Errorf("the core still receives %s", name)
 		}
-		if b, rerr := os.ReadFile(calls); rerr == nil {
-			t.Fatalf("make -n innsegl-demo (%s) ran docker:\n%s\n%s", mode, b, out)
+	}
+	for _, port := range cfg.Service(t, "innsegl-core").Ports {
+		if port.Target == 8090 {
+			t.Errorf("retired admin listener is still published: %+v", port)
 		}
+	}
+}
+
+func TestENG013ComposeHasNoLegacyDemoProfile(t *testing.T) {
+	ctx := t.Context()
+	if err := deploytest.ComposeUsable(ctx); err != nil {
+		t.Skipf("skipping ENG-013: %v", err)
+	}
+	cfg := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", []string{"*"}, "deploy/compose/innsegl.yml")
+	if _, ok := cfg.Services["demo-agent"]; ok {
+		t.Error("the retired MCP demo-agent remains in the Compose stack")
+	}
+	if _, ok := cfg.Env("innsegl-core", "INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER"); ok {
+		t.Error("the core still receives the demo's lifecycle listener override")
+	}
+}
+
+func TestENG013ComposeKeepsGatewayAndHealthWithoutPublishingMCP(t *testing.T) {
+	ctx := t.Context()
+	if err := deploytest.ComposeUsable(ctx); err != nil {
+		t.Skipf("skipping ENG-013: %v", err)
+	}
+	t.Setenv("INNSEGL_MCP_PORT", "28080")
+	t.Setenv("INNSEGL_MCP_LISTEN", "0.0.0.0:8080")
+	cfg := deploytest.InterpolateComposeProfiles(ctx, t, "innsegl-segments", nil, "deploy/compose/innsegl.yml")
+	if _, ok := cfg.Env("innsegl-core", "INNSEGL_MCP_LISTEN"); ok {
+		t.Error("the core still receives an MCP bind address")
+	}
+	var gateway, health bool
+	for _, port := range cfg.Service(t, "innsegl-core").Ports {
+		switch port.Target {
+		case 8080, 8090:
+			t.Errorf("the core publishes a legacy MCP listener: %+v", port)
+		case 8095:
+			gateway = true
+		case 8081:
+			health = true
+		}
+	}
+	if !gateway || !health {
+		t.Errorf("core ports do not include both gateway and health: gateway=%t, health=%t", gateway, health)
 	}
 }

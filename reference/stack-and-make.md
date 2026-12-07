@@ -43,7 +43,6 @@ Every target with a `##` help line:
 | `make rekor-reindex` | backfill the log's search index from the whole log |
 | `make innsegl-verify` | ask Postgres and the object store what the credentials can do |
 | `make innsegl-canary` | SEG-005: the object store refuses to delete a segment |
-| `make innsegl-demo` | register an identity, sign a commit under it, retire it, over the deprecated MCP wire (ADR-0077); dev stack only, it recreates the core with `-lifecycle-on-agent-listener` (ADR-0083) |
 | `make innsegl-retire` | end a run an operator knows is over, on the core: `RUN=<run_id>` |
 | `make innsegl-init` | run `innsegl init` as a one-shot workload: `REPO=<path> ARGS='...'` |
 | `make innsegl-verify-commit` | verify a commit with no route to the ledger: `COMMIT=<sha>` |
@@ -179,7 +178,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_IMAGE` | verify-commit | [`innsegl:local`] |
 | `REPO` | up-here, innsegl-init | `host/org/name`, default from `origin`; for innsegl-init a host path |
 | `INNSEGL_MCP_ADMIN_LISTEN` | up-here | [empty: the identity lifecycle is served on no listener, ADR-0083] |
-| `INNSEGL_MCP_ALSO` | up-here | empty keeps the compose default |
+| `INNSEGL_CORE_ALSO` | up-here | empty keeps the compose default |
 | `INNSEGL_REBASE_BRANCH`, `INNSEGL_REBASE_REPOS` | up-here | both or neither |
 | `INNSEGL_WRITES_LOG_DIR`, `INNSEGL_WRITES_REPOS` | up-here | [`/harness-log`, empty] |
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
@@ -221,10 +220,10 @@ to remove a trust volume.
 Containers (live names; dev adds `-dev`): SPIRE `innsegl-spire-*`; Sigstore
 `innsegl-sigstore-*`; innsegl `innsegl-postgres`, `innsegl-db-init`,
 `innsegl-s3`, `innsegl-s3-identities`, `innsegl-object-init`,
-`innsegl-identity-init`, `innsegl-admin-credential-init`, `innsegl-core`,
+`innsegl-identity-init`, `innsegl-core`,
 `innsegl-api`, `innsegl-backup`; by profile `innsegl-init` (`init`),
 `innsegl-reconciler` and `innsegl-sealer` (`separate`),
-`innsegl-trust-backup` (`trust-backup`), `innsegl-demo-agent` (`demo`),
+`innsegl-trust-backup` (`trust-backup`),
 `innsegl-canary` (`canary`).
 
 The core is `innsegl-core` (`innsegl-dev-core` on a dev stack): it runs
@@ -240,7 +239,7 @@ The first `make update` onto RM-346 removes the old container
 there yet. The compose project (`innsegl-core`), volume names, network names
 and SPIFFE ID are unchanged.
 
-Host ports (all `127.0.0.1` unless `INNSEGL_BIND`): MCP `28080`, health
+Host ports (all `127.0.0.1` unless `INNSEGL_BIND`): health
 `28081`, gateway `28095` (bind), dashboard `8082` and `8443`
 (bind), Fulcio `5555`, Rekor `23000`, SPIRE OIDC `28443`, admin relay `18081`.
 

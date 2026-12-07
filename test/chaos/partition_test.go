@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -57,14 +57,13 @@ import (
 //	get_credential   ledger(PG) -> SPIRE -> SPIRE -> ledger(PG)
 //	record_event     idempotency(PG) -> ledger(PG) -> ledger(PG)
 //	retire_agent     ledger(PG) -> ledger(PG) -> SPIRE
-//	sign_commit      idempotency(PG) -> ledger(PG) -> [Fulcio+Rekor probe]
-//	                 -> SPIRE -> Phase A(PG) -> Phase B(Fulcio+Rekor) -> Phase C(PG)
+//	Git commit-sign  claim(PG) -> run lookup(PG) -> SPIRE -> Phase A(PG)
+//	                 -> Phase B(Fulcio+Rekor) -> Phase C(PG)
 //
 // Two consequences fall straight out of that order and are asserted as such.
 // Postgres shadows every other class, because every tool reaches the ledger or
-// the idempotency store before anything else. And Sigstore shadows SPIRE in
-// sign_commit, because IP §6.5 puts the reachability probe BEFORE Phase A on
-// purpose: there is no point appending an intent that cannot be fulfilled.
+// the idempotency store before anything else. Git signing needs a SPIRE
+// credential before it can append an intent and sign through Sigstore.
 //
 // A cell whose observed class disagreed with this table would be one of two
 // things and both are findings: the code changed which dependency it touches
@@ -196,21 +195,19 @@ func prtExpect(op string, c prtCell) string {
 			return prtOK
 		}
 
-	// IP §6.3, both clauses, plus §6.5's ordering: the Sigstore reachability
-	// probe runs BEFORE Phase A, so a Fulcio or Rekor partition is reported
-	// before any credential is minted and before any intent is appended.
-	// Fulcio shadows Rekor when both are down — internal/mcp/health.go reports
-	// SIGNING_UNAVAILABLE for the both-down case, deliberately.
+	// The Git signer resolves its claim and obtains a credential before
+	// Phase A. Phase B reports a Fulcio or Rekor failure before returning
+	// signature bytes to Git.
 	case prtOpSign:
 		switch {
 		case c.has(prtPostgres):
 			return string(mcp.ClassLedgerUnavailable)
+		case c.has(prtSPIRE):
+			return string(mcp.ClassIdentityUnavailable)
 		case c.has(prtFulcio):
 			return string(mcp.ClassSigningUnavailable)
 		case c.has(prtRekor):
 			return string(mcp.ClassTransparencyUnavailable)
-		case c.has(prtSPIRE):
-			return string(mcp.ClassIdentityUnavailable)
 		default:
 			return prtOK
 		}
@@ -239,8 +236,8 @@ func TestOPS001DependencyPartitionMatrix(t *testing.T) {
 	}
 
 	// IP §6.5 through a partition rather than through a crash: the one window
-	// the cells above cannot reach, because every cell partitions BEFORE the
-	// call starts and the Sigstore probe then refuses ahead of Phase A.
+	// the cells above cannot reach, because every cell partitions before the
+	// call starts.
 	t.Run("mid-flight partition after Phase A", func(t *testing.T) {
 		prtMidFlightRekorPartition(t, w)
 	})
@@ -447,10 +444,6 @@ type prtFixtures struct {
 	runA string
 	// runB is retired, so retirement cannot race the other three.
 	runB string
-	// stagedRef is a tree object id: `git write-tree` over a freshly staged
-	// file, which is the only form sign_commit's StagedTree accepts (the tree
-	// it names must equal the index, and must differ from HEAD).
-	stagedRef string
 	// records are the ledger events this cell's seal covers.
 	records []event.Fields
 	// sealed is the segment_sealed body the anchorer anchors.
@@ -465,7 +458,7 @@ func (w *prtWorld) prepare(t *testing.T, cell string) prtFixtures {
 	fx := prtFixtures{cell: cell}
 	fx.runA = w.mustRegister(ctx, t, "a")
 	fx.runB = w.mustRegister(ctx, t, "b")
-	fx.stagedRef = w.stage(t)
+	w.stage(t)
 
 	// A segment to seal, taken off the chain the server has actually written.
 	// A synthesised one would seal fine against a partitioned store and prove
@@ -544,41 +537,25 @@ func (w *prtWorld) mixedWorkload(t *testing.T, fx prtFixtures) map[string]prtOut
 	}
 
 	run(func() prtOutcome {
-		return w.call(ctx, prtOpRegister, mcp.ToolRegisterAgent, map[string]any{
-			"agent_type":      prtAgentType,
-			"task_id":         prtTaskID,
-			"idempotency_key": w.key("reg"),
-			"repo":            v2Repo, "branch": v2Branch,
-		})
+		_, outcome := w.register(ctx, v2Repo, w.key("reg"))
+		return outcome
 	})
 	run(func() prtOutcome {
-		return w.call(ctx, prtOpCredential, mcp.ToolGetCredential, map[string]any{
-			"run_id":   fx.runA,
-			"audience": "sigstore",
-		})
+		start := time.Now()
+		_, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(ctx, mcp.CredentialRun{RunID: fx.runA})
+		return prtEngineResult(prtOpCredential, start, err)
 	})
 	run(func() prtOutcome {
-		return w.call(ctx, prtOpRecord, mcp.ToolRecordEvent, map[string]any{
-			"run_id":          fx.runA,
-			"event_type":      "partition-probe",
-			"payload_digest":  "",
-			"idempotency_key": w.key("rec"),
-		})
+		start := time.Now()
+		body := []byte(fmt.Sprintf(`{"result":%q}`, w.key("rec")))
+		_, err := mcp.RecordGatewayToolCall(ctx, mcp.GatewayToolCallInput{RunID: fx.runA, Tool: "Bash", Body: body})
+		return prtEngineResult(prtOpRecord, start, err)
 	})
+	run(func() prtOutcome { return w.sign(ctx, fx.runA, "OPS-001 "+fx.cell) })
 	run(func() prtOutcome {
-		return w.call(ctx, prtOpSign, mcp.ToolSignCommit, map[string]any{
-			"run_id":          fx.runA,
-			"repo":            prtRepo,
-			"staged_ref":      fx.stagedRef,
-			"message":         "OPS-001 " + fx.cell,
-			"task_ref":        prtTaskID,
-			"idempotency_key": w.key("sign"),
-		})
-	})
-	run(func() prtOutcome {
-		return w.call(ctx, prtOpRetire, mcp.ToolRetireAgent, map[string]any{
-			"run_id": fx.runB,
-		})
+		start := time.Now()
+		_, err := mcp.RetireRunForGateway(ctx, fx.runB)
+		return prtEngineResult(prtOpRetire, start, err)
 	})
 	run(func() prtOutcome { return w.seal(ctx, fx) })
 	run(func() prtOutcome { return w.anchor(ctx, fx) })
@@ -605,7 +582,7 @@ func (w *prtWorld) seal(ctx context.Context, fx prtFixtures) prtOutcome {
 		class = prtSealMisreadAsEmpty
 	}
 	_ = ctx
-	return prtOutcome{op: prtOpSeal, fail: prtWireError{Class: class, Message: err.Error()}, took: took}
+	return prtOutcome{op: prtOpSeal, fail: prtOperationError{Class: class, Message: err.Error()}, took: took}
 }
 
 // anchor asks the anchorer to put one sealed segment's Merkle root into Rekor,
@@ -622,7 +599,7 @@ func (w *prtWorld) anchor(ctx context.Context, fx prtFixtures) prtOutcome {
 	signer, err := segment.GenerateAnchorSigner()
 	if err != nil {
 		return prtOutcome{op: prtOpAnchor, took: time.Since(started),
-			fail: prtWireError{Class: "SEGMENT_ANCHOR_CONFIG", Message: err.Error()}}
+			fail: prtOperationError{Class: "SEGMENT_ANCHOR_CONFIG", Message: err.Error()}}
 	}
 	a := &segment.Anchorer{
 		Log:    &segment.RekorClient{BaseURL: w.gate(prtRekor).url(), Signer: signer},
@@ -634,7 +611,7 @@ func (w *prtWorld) anchor(ctx context.Context, fx prtFixtures) prtOutcome {
 		return prtOutcome{op: prtOpAnchor, ok: true, took: took}
 	}
 	return prtOutcome{op: prtOpAnchor, took: took,
-		fail: prtWireError{Class: "SEGMENT_ANCHOR_FAILED", Message: err.Error()}}
+		fail: prtOperationError{Class: "SEGMENT_ANCHOR_FAILED", Message: err.Error()}}
 }
 
 // ---------------------------------------------------------------------------
@@ -711,6 +688,9 @@ func (w *prtWorld) healAndConfirm(t *testing.T, cell prtCell) {
 			t.Fatalf("%s: the route to %s was restored and still does not carry "+
 				"traffic: %v", cell.name(), dep, last)
 		}
+	}
+	if cell.has(prtSPIRE) && !prtWaitFor(30*time.Second, func() bool { return w.probeEngineSPIRE(ctx) }) {
+		t.Fatalf("%s: SPIRE routes recovered but the engine's gRPC clients did not", cell.name())
 	}
 	// And a route that carries the HARNESS's traffic is still not a healed
 	// SYSTEM. MEASURED: with the SPIRE route back and answering a TCP dial,
@@ -1012,12 +992,9 @@ func (w *prtWorld) awaitReady(t *testing.T, within time.Duration) error {
 
 // The window the fifteen cells above cannot reach.
 //
-// Every cell partitions BEFORE the call starts, and sign_commit's Sigstore
-// probe then refuses ahead of Phase A — which is correct, and which means no
-// cell above ever leaves a dangling `commit_intent`. The partial-failure gap of
-// IP §6.5 opens only when the dependency goes away AFTER the intent is
-// appended, so this case waits for the intent to appear on the chain and cuts
-// Rekor at that instant.
+// Every cell partitions before the call starts. Here, Rekor starts healthy.
+// Wait for the intent to appear on the chain and cut Rekor before the signer
+// finishes.
 
 // prtMidFlightAttempts bounds how many times the window is chased.
 //
@@ -1033,29 +1010,19 @@ const (
 	prtMidFlightBudget   = 60 * time.Second
 )
 
-// prtIntentKey rebuilds the idempotency key sign_commit derives for its Phase A
-// append, so the trigger can watch for ONE indexed row instead of re-reading
-// the whole chain every two milliseconds.
-//
-// internal/mcp keeps the derivation unexported, so it is transcribed. That is
-// deliberate rather than regrettable: if the derivation ever changes, this
-// trigger stops firing and the case FAILS saying the window never opened,
-// which is the loud outcome. A test that read the key through the code that
-// wrote it could not notice.
-func prtIntentKey(callerKey string) string {
-	digest := strings.TrimPrefix(event.Digest([]byte(strconv.Quote(callerKey))), event.HashPrefix)
-	return "sign_commit/intent/" + digest[:32]
-}
-
 func prtMidFlightRekorPartition(t *testing.T, w *prtWorld) {
 	t.Helper()
 
 	for attempt := 1; attempt <= prtMidFlightAttempts; attempt++ {
 		landed, o := prtChaseTheIntent(t, w, attempt)
 		if !landed {
+			if !o.ok {
+				t.Fatalf("signing failed before Rekor was cut: %s", o)
+			}
 			t.Logf("attempt %d: sign_commit finished before the cut landed; retrying", attempt)
 			continue
 		}
+		w.healAndConfirm(t, prtCell{down: []string{prtRekor}})
 		if o.transport != nil {
 			t.Fatalf("sign_commit did not answer: %v", o.transport)
 		}
@@ -1070,10 +1037,7 @@ func prtMidFlightRekorPartition(t *testing.T, w *prtWorld) {
 				o.fail.Class, mcp.ClassTransparencyUnavailable, o.fail.Message)
 		}
 
-		// Heal, reconcile, converge. This is doc 07 OPS-001's second clause
-		// with something actually at stake: the only intent in this file that
-		// is left dangling by a partition rather than resolved inside the call.
-		w.healAndConfirm(t, prtCell{down: []string{prtRekor}})
+		// Reconcile the intent left behind by the interrupted signing attempt.
 		prtRequireConverged(t, w, "after the mid-flight Rekor partition")
 		w.verifyChain(t, "after the mid-flight Rekor partition")
 		return
@@ -1097,19 +1061,10 @@ func prtChaseTheIntent(t *testing.T, w *prtWorld, attempt int) (landed bool, out
 	defer cancel()
 
 	fx := w.prepare(t, fmt.Sprintf("mid-flight attempt %d", attempt))
-	callerKey := w.key("midflight")
-	intentKey := prtIntentKey(callerKey)
 
 	done := make(chan prtOutcome, 1)
 	go func() {
-		done <- w.call(ctx, prtOpSign, mcp.ToolSignCommit, map[string]any{
-			"run_id":          fx.runA,
-			"repo":            prtRepo,
-			"staged_ref":      fx.stagedRef,
-			"message":         "OPS-001 mid-flight Rekor partition",
-			"task_ref":        prtTaskID,
-			"idempotency_key": callerKey,
-		})
+		done <- w.sign(ctx, fx.runA, "OPS-001 mid-flight Rekor partition")
 	}()
 
 	deadline := time.Now().Add(prtMidFlightBudget)
@@ -1121,11 +1076,11 @@ func prtChaseTheIntent(t *testing.T, w *prtWorld, attempt int) (landed bool, out
 			return false, o
 		default:
 		}
-		_, found, err := w.store.EventByIdempotencyKey(ctx, intentKey)
+		rows, err := w.store.EventsForRun(ctx, fx.runA)
 		if err != nil {
-			t.Fatalf("reading the chain for %s: %v", intentKey, err)
+			t.Fatalf("reading the chain for %s: %v", fx.runA, err)
 		}
-		if found {
+		if slices.ContainsFunc(rows, func(row event.Fields) bool { return row[event.FieldEventType] == event.EventTypeCommitIntent }) {
 			if serr := w.gate(prtRekor).sever(); serr != nil {
 				t.Fatalf("severing Rekor mid-flight: %v", serr)
 			}
@@ -1133,14 +1088,14 @@ func prtChaseTheIntent(t *testing.T, w *prtWorld, attempt int) (landed bool, out
 				t.Fatalf("Rekor was severed mid-flight and its route still accepts " +
 					"connections; the partition this case depends on did not happen")
 			}
-			t.Logf("attempt %d: Rekor severed after commit_intent %s reached the chain",
-				attempt, intentKey)
+			t.Logf("attempt %d: Rekor severed after the commit_intent for %s reached the chain",
+				attempt, fx.runA)
 			return true, <-done
 		}
 		time.Sleep(prtMidFlightPoll)
 	}
 	t.Fatalf("no commit_intent appeared under %s within %s, and sign_commit had not "+
-		"returned either", intentKey, prtMidFlightBudget)
+		"returned either", fx.runA, prtMidFlightBudget)
 	return false, prtOutcome{}
 }
 
@@ -1172,11 +1127,7 @@ func prtGateFidelity(t *testing.T, w *prtWorld) {
 	// The gate's answer.
 	fxGate := w.prepare(t, "gate severance")
 	w.severAndConfirm(t, prtCell{down: []string{prtFulcio}})
-	viaGate := w.call(ctx, prtOpSign, mcp.ToolSignCommit, map[string]any{
-		"run_id": fxGate.runA, "repo": prtRepo, "staged_ref": fxGate.stagedRef,
-		"message": "OPS-001 fulcio via gate", "task_ref": prtTaskID,
-		"idempotency_key": w.key("gate"),
-	})
+	viaGate := w.sign(ctx, fxGate.runA, "OPS-001 fulcio via gate")
 	w.healAndConfirm(t, prtCell{down: []string{prtFulcio}})
 
 	// The real outage's answer.
@@ -1201,11 +1152,7 @@ func prtGateFidelity(t *testing.T, w *prtWorld) {
 		t.Fatalf("fulcio was stopped and %s still serves trust material; the outage "+
 			"this case depends on did not happen", w.fulcioDirect)
 	}
-	viaOutage := w.call(ctx, prtOpSign, mcp.ToolSignCommit, map[string]any{
-		"run_id": fxReal.runA, "repo": prtRepo, "staged_ref": fxReal.stagedRef,
-		"message": "OPS-001 fulcio really down", "task_ref": prtTaskID,
-		"idempotency_key": w.key("real"),
-	})
+	viaOutage := w.sign(ctx, fxReal.runA, "OPS-001 fulcio really down")
 
 	if _, err := w.compose(ctx, w.sigFiles, "start", "fulcio"); err != nil {
 		t.Fatalf("restarting fulcio: %v", err)
@@ -1236,11 +1183,7 @@ func prtGateFidelity(t *testing.T, w *prtWorld) {
 
 	// The negative control: with Fulcio back, the same call signs.
 	fxBack := w.prepare(t, "after the real outage")
-	back := w.call(ctx, prtOpSign, mcp.ToolSignCommit, map[string]any{
-		"run_id": fxBack.runA, "repo": prtRepo, "staged_ref": fxBack.stagedRef,
-		"message": "OPS-001 fulcio back", "task_ref": prtTaskID,
-		"idempotency_key": w.key("back"),
-	})
+	back := w.sign(ctx, fxBack.runA, "OPS-001 fulcio back")
 	if !back.ok {
 		t.Fatalf("Fulcio is back and sign_commit still refuses (%s: %s); the two "+
 			"refusals above prove nothing", back.fail.Class, back.fail.Message)
@@ -1384,10 +1327,9 @@ func TestOPS001TheMatrixCoversWhatDoc07Names(t *testing.T) {
 			"expected to report %q; the idempotency claim is its first touch, so "+
 			"Postgres shadows SPIRE", got)
 	}
-	if got := prtExpect(prtOpSign, prtCell{down: []string{prtSPIRE, prtFulcio}}); got != string(mcp.ClassSigningUnavailable) {
-		t.Errorf("with SPIRE and Fulcio both partitioned, sign_commit is expected to "+
-			"report %q; IP §6.5 puts the Sigstore probe before Phase A and before the "+
-			"credential", got)
+	if got := prtExpect(prtOpSign, prtCell{down: []string{prtSPIRE, prtFulcio}}); got != string(mcp.ClassIdentityUnavailable) {
+		t.Errorf("with SPIRE and Fulcio both partitioned, Git signing must obtain "+
+			"a credential before it can reach Fulcio; got %s", got)
 	}
 }
 
@@ -1402,18 +1344,15 @@ func (w *prtWorld) initRepo(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	w.git(t, dir, "init", "-q", "-b", "main")
+	w.git(t, dir, "remote", "add", "origin", "https://"+prtRepo+".git")
 }
 
 func (w *prtWorld) repoDir() string {
 	return filepath.Join(w.workDir, "workspace", filepath.FromSlash(prtRepo))
 }
 
-// stage writes one unique file, stages it, and returns the tree object id.
-//
-// The tree id IS the `staged_ref`: sign_commit's StagedTree requires the named
-// tree to equal the index and to differ from HEAD, and a raw object id is the
-// one reference that is always both after a fresh `git add`.
-func (w *prtWorld) stage(t *testing.T) string {
+// stage adds a distinct change for the fixture's next Git commit.
+func (w *prtWorld) stage(t *testing.T) {
 	t.Helper()
 	dir := w.repoDir()
 	name := fmt.Sprintf("work-%d.txt", prtSeq.Add(1))
@@ -1422,7 +1361,6 @@ func (w *prtWorld) stage(t *testing.T) string {
 		t.Fatalf("write %s: %v", name, err)
 	}
 	w.git(t, dir, "add", name)
-	return w.git(t, dir, "write-tree")
 }
 
 func (w *prtWorld) git(t *testing.T, dir string, args ...string) string {
@@ -1488,26 +1426,11 @@ func (w *prtWorld) staleLocks(t *testing.T) []string {
 
 func (w *prtWorld) mustRegister(ctx context.Context, t *testing.T, suffix string) string {
 	t.Helper()
-	o := w.call(ctx, prtOpRegister, mcp.ToolRegisterAgent, map[string]any{
-		"agent_type":      prtAgentType,
-		"task_id":         prtTaskID,
-		"idempotency_key": w.key("prep-" + suffix),
-		// The repository the workload signs in: sign_commit refuses a run
-		// registered for any other (#308).
-		"repo": prtRepo, "branch": v2Branch,
-	})
-	if o.transport != nil {
-		t.Fatalf("preparing a run: %v", o.transport)
+	run, outcome := w.register(ctx, prtRepo, w.key("prep-"+suffix))
+	if !outcome.ok || run.RunID == "" {
+		t.Fatalf("preparing a run with every dependency reachable: %s", outcome)
 	}
-	if !o.ok {
-		t.Fatalf("preparing a run failed with everything reachable (%s: %s)",
-			o.fail.Class, o.fail.Message)
-	}
-	runID, ok := o.reply["run_id"].(string)
-	if !ok || runID == "" {
-		t.Fatalf("register_agent returned no run_id: %v", o.reply)
-	}
-	return runID
+	return run.RunID
 }
 
 // ===========================================================================
