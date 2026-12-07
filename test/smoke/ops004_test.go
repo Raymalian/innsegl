@@ -5,9 +5,12 @@
 package smoke
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/signing"
 	"innsegl.dev/innsegl/internal/verify"
@@ -29,12 +32,9 @@ import (
 //     volume can carry the run. See freshClone and the clean-slate preflight
 //     in smokestack_test.go for exactly what that does and does not prove.
 //
-//  2. THE DEMO AGENT COMPLETES THE HAPPY PATH. doc 05 §1's `demo-agent` row:
-//     "Scripted agent that registers, makes a scratch-repo commit, retires.
-//     This is the OPS-004 smoke test body." It calls the five IP §4 tools on
-//     the real MCP server over the real transport — no in-process shortcut —
-//     and the commit that comes back is signed by a real Fulcio and logged in
-//     a real Rekor.
+//  2. A GATEWAY SESSION COMPLETES THE HAPPY PATH. Real model traffic creates
+//     a run, Git asks the gateway to sign while the command is pending, and
+//     the tool result and session end take the same path an agent uses.
 //
 //  3. VERIFICATION NEEDS NONE OF IT. `innsegl verify` runs in a container with
 //     no route to the ledger — proved unreachable by address and by name, from
@@ -45,7 +45,7 @@ import (
 //     need our database.
 //
 //  4. SIG-001's LEDGER HALF HOLDS. "intent+recorded events in order," read
-//     back from the real Postgres the MCP wrote to, by chain position. It
+//     back from the real Postgres the core wrote to, by chain position. It
 //     comes last because the route this process needs to read the chain is the
 //     one the stage before it proved absent.
 // ---------------------------------------------------------------------------
@@ -55,18 +55,22 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 
 	// ---- 1. the stack an adopter's `docker compose up` produced ------------
 	s.reportReadiness(t)
+	if _, err := dockertest.Docker(t.Context(), "exec", coreContainer, "sh", "-ec",
+		`if nc -z -w 2 127.0.0.1 8080; then echo 'unexpected MCP listener on :8080' >&2; exit 1; fi`); err != nil {
+		t.Fatalf("checking that the core has no MCP listener: %v", err)
+	}
 
-	// ---- 2. the demo agent ------------------------------------------------
-	run := s.demoAgent(t)
+	// ---- 2. the gateway session ------------------------------------------------
+	run := s.gatewaySession(t)
 
 	if err := event.ValidateSPIFFEID(run.spiffeID); err != nil {
-		t.Errorf("register_agent minted %q, which is not "+
+		t.Errorf("the gateway registered %q, which is not "+
 			"spiffe://{trust_domain}/agent/{agent_type}/{task_id}/{run_id} "+
 			"(VERSIONING.md protected surface 3): %v", run.spiffeID, err)
 	}
 	if !strings.HasPrefix(run.spiffeID, "spiffe://"+trustDomain+"/agent/") ||
 		!strings.HasSuffix(run.spiffeID, "/"+run.runID) {
-		t.Errorf("register_agent minted %q; it must be this trust domain's, in the "+
+		t.Errorf("the gateway registered %q; it must be this trust domain's, in the "+
 			"/agent/ subtree, and name this run", run.spiffeID)
 	}
 	for key, want := range map[string]string{
@@ -74,7 +78,7 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 		signing.TrailerAgentRun:      run.runID,
 	} {
 		if got := run.trailers[key]; got != want {
-			t.Errorf("sign_commit returned %s=%q, want %q", key, got, want)
+			t.Errorf("the signed commit carries %s=%q, want %q", key, got, want)
 		}
 	}
 	// Agent-Task is not compared to the ticket reference any more. It is the
@@ -83,7 +87,7 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 	// each other, because that agreement is what lets check 3 settle all three
 	// from the certificate alone.
 	if got, want := run.trailers[signing.TrailerAgentTask], taskSegmentOf(run.spiffeID); got != want {
-		t.Errorf("sign_commit returned %s=%q; it must be the {task_id} segment of %q, "+
+		t.Errorf("the signed commit carries %s=%q; it must be the {task_id} segment of %q, "+
 			"which is %q — otherwise check 3 compares two strings that cannot match",
 			signing.TrailerAgentTask, got, run.spiffeID, want)
 	}
@@ -99,10 +103,6 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 	}
 	if !strings.Contains(object, "gpgsig ") {
 		t.Errorf("commit %s carries no signature at all:\n%s", run.commitSHA, object)
-	}
-	if run.rekorUUID == "" || run.rekorLogIndex < 0 {
-		t.Errorf("sign_commit returned no transparency-log entry: uuid=%q index=%d",
-			run.rekorUUID, run.rekorLogIndex)
 	}
 
 	// ---- 3. VER-001's independence property, on first contact -------------
@@ -158,6 +158,7 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 		event.EventTypeCredentialIssued,
 		event.EventTypeCommitIntent,
 		event.EventTypeCommitRecorded,
+		event.EventTypeToolCall,
 		event.EventTypeRunRetired,
 	} {
 		if _, ok := byType[want]; !ok {
@@ -165,8 +166,22 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 				"%v", want, run.runID, types)
 		}
 	}
+	if tool := byType[event.EventTypeToolCall]; tool != nil {
+		if got := memberString(t, tool, event.FieldToolName); got != smokeCommitTool().Name {
+			t.Errorf("recorded tool name = %q, want %q", got, smokeCommitTool().Name)
+		}
+		digest := memberString(t, tool, event.FieldPayloadDigest)
+		bodyFile := filepath.Join(s.workspace, "bodies", run.runID, strings.TrimPrefix(digest, event.HashPrefix)+".json")
+		body, err := os.ReadFile(bodyFile)
+		if err != nil || !strings.Contains(string(body), run.commitSHA) {
+			t.Errorf("recorded tool result is missing commit %s: %s (%v)", run.commitSHA, body, err)
+		}
+	}
 	intent, recorded := byType[event.EventTypeCommitIntent], byType[event.EventTypeCommitRecorded]
 	if intent != nil && recorded != nil {
+		if uuid := memberString(t, recorded, event.FieldRekorEntryUUID); uuid == "" || memberInt64(t, recorded, event.FieldRekorLogIndex) < 0 {
+			t.Errorf("commit_recorded has no usable Rekor reference: %v", recorded)
+		}
 		ip := memberInt64(t, intent, event.FieldChainPosition)
 		rp := memberInt64(t, recorded, event.FieldChainPosition)
 		if ip >= rp {
@@ -176,7 +191,7 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 				"lie", ip, rp)
 		}
 		if got := memberString(t, recorded, event.FieldCommitSHA); got != run.commitSHA {
-			t.Errorf("commit_recorded names commit %q; sign_commit returned %q",
+			t.Errorf("commit_recorded names commit %q; Git wrote %q",
 				got, run.commitSHA)
 		}
 		if intent[event.FieldCommitSHA] != nil {
@@ -213,33 +228,30 @@ func TestOPS004FreshCloneBootstrap(t *testing.T) {
 	//
 	// Revert the pseudonymisation and all of them carry ACME-90210 again.
 	for what, text := range map[string]string{
-		"the commit object":                     object,
-		"the verification transcript":           out,
-		"the spiffe_id register_agent returned": run.spiffeID,
+		"the commit object":                    object,
+		"the verification transcript":          out,
+		"the spiffe_id the gateway registered": run.spiffeID,
 	} {
-		for _, private := range []string{demoTaskRef, demoAgentType} {
-			if strings.Contains(strings.ToLower(text), strings.ToLower(private)) {
-				t.Errorf("%s carries %q. Under public Sigstore that is a PERMANENT "+
-					"PUBLIC RECORD of which ticket this run came from and what kind of "+
-					"work it was (RM-079, #116):\n%s", what, private, text)
-			}
+		if strings.Contains(strings.ToLower(text), strings.ToLower(smokeTaskRef)) {
+			t.Errorf("%s carries %q. Under public Sigstore that is a PERMANENT "+
+				"PUBLIC RECORD of which ticket this run came from (RM-079, #116):\n%s", what, smokeTaskRef, text)
 		}
 	}
 
-	// And the other half: the ledger still holds both, unchanged. The
+	// The ledger still holds the task reference and agent type. The
 	// `run_registered` row IS the mapping from the pseudonymous identity back
 	// to the ticket — there is no second table — so a system that had simply
 	// thrown the values away would pass the scan above and fail here.
 	if reg, ok := byType[event.EventTypeRunRegistered]; ok {
-		if got := memberString(t, reg, event.FieldAgentType); got != demoAgentType {
-			t.Errorf("run_registered carries agent_type %q, want %q", got, demoAgentType)
+		if got := memberString(t, reg, event.FieldAgentType); got != smokeAgentType {
+			t.Errorf("run_registered carries agent_type %q, want %q", got, smokeAgentType)
 		}
-		if got := memberString(t, reg, event.FieldTaskRef); got != demoTaskRef {
+		if got := memberString(t, reg, event.FieldTaskRef); got != smokeTaskRef {
 			t.Errorf("run_registered carries task_ref %q, want the caller's own %q",
-				got, demoTaskRef)
+				got, smokeTaskRef)
 		}
 		if got := memberString(t, reg, event.FieldSpiffeID); got != run.spiffeID {
-			t.Errorf("run_registered carries spiffe_id %q and register_agent returned %q; "+
+			t.Errorf("run_registered carries spiffe_id %q and the gateway registered %q; "+
 				"the mapping only works if the row names the identity that is public",
 				got, run.spiffeID)
 		}

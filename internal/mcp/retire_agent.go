@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/spire"
@@ -200,18 +198,7 @@ func retireAgentMisconfigured(detail string) error {
 	return Errorf(ClassInvariantViolation, "", "retire_agent configuration: %s", detail)
 }
 
-func init() { RegisterTool(ToolRetireAgent, bindRetireAgent) }
-
-func bindRetireAgent(s *Server) error {
-	return Bind(s, &sdk.Tool{
-		Name: string(ToolRetireAgent),
-		Description: wireDeprecated("Retire one agent run: record run_retired in the ledger and delete the run's " +
-			"SPIRE entry. Effective immediately, and idempotent — retiring a retired run " +
-			"succeeds with the instant it was originally retired. No ledger event is ever removed."),
-	}, retireAgent)
-}
-
-func retireAgent(ctx context.Context, _ *sdk.CallToolRequest, in retireAgentIn) (retireAgentOut, error) {
+func retireAgent(ctx context.Context, in retireAgentIn) (retireAgentOut, error) {
 	svc := installed(&active.retire)
 	if svc == nil {
 		// Alert-level: a bound tool with no dependencies behind it is a defect
@@ -239,11 +226,7 @@ func (s *retireService) retire(ctx context.Context, in retireAgentIn) (retireAge
 	if err != nil {
 		return retireAgentOut{}, credentialLedgerError(in.RunID, err)
 	}
-	// record_event's rule, from the same reasoning: a run the caller's
-	// credential does not authorise is answered exactly as a run that does not
-	// exist (#264). Here it also means SPIRE is never asked to delete an entry
-	// for a run in another repository — gate 3 below is not reached.
-	if !found || !adminScopeAdmits(ctx, run.Repo) {
+	if !found {
 		return retireAgentOut{}, Errorf(ClassRunNotFound, in.RunID, "no run %q", in.RunID)
 	}
 

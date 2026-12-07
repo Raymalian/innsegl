@@ -13,7 +13,7 @@ import (
 
 // envClientJournalDir is where the hosted core keeps the client-journal
 // entries it imported (ADR-0068). Unset, it is a directory beside the body
-// store ($INNSEGL_MCP_LOG_DIR): the signed entries are recorded bodies.
+// store ($INNSEGL_CORE_LOG_DIR): the signed entries are recorded bodies.
 const envClientJournalDir = "INNSEGL_CLIENT_JOURNAL_DIR"
 
 // clientJournalSubdir is the default directory's name under the body store.
@@ -23,11 +23,11 @@ const clientJournalSubdir = "_client-journal"
 
 // clientJournalDir answers where imported entries are kept, or "" when
 // neither variable is set.
-func clientJournalDir(getenv func(string) string) string {
-	if dir := getenv(envClientJournalDir); dir != "" {
+func clientJournalDir() string {
+	if dir := os.Getenv(envClientJournalDir); dir != "" {
 		return dir
 	}
-	if body := getenv(envObserveBodyDir); body != "" {
+	if body := coreEnv(envObserveBodyDir); body != "" {
 		return filepath.Join(body, clientJournalSubdir)
 	}
 	return ""
@@ -42,7 +42,7 @@ func mountCoreJournal(mux *http.ServeMux, h *hostedCore, proxy *gateway.Proxy, l
 	if h == nil {
 		return nil
 	}
-	dir := clientJournalDir(os.Getenv)
+	dir := clientJournalDir()
 	if dir == "" {
 		log.warn("the client-journal import is not configured: set $" + envClientJournalDir + " or $" +
 			envObserveBodyDir + "; clients keep their journals until it is")

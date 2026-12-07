@@ -117,7 +117,7 @@ func TestMCP082AnUnusableParentIsRefusedAndNothingIsAppended(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before := ptChainLen(t, env)
-			out, err := registerAgent(t.Context(), nil, registerAgentIn{
+			out, err := registerAgent(t.Context(), registerAgentIn{
 				AgentType:      "orchestrator",
 				TaskID:         "rm156",
 				IdempotencyKey: tc.key,
@@ -151,7 +151,7 @@ func TestAWithdrawnParentIsStillAParent(t *testing.T) {
 	env := raSetup(t, 0, nil)
 	env.runs.expire("run-quiet-parent", env.clock.Now().Add(-time.Hour))
 
-	out, err := registerAgent(t.Context(), nil, registerAgentIn{
+	out, err := registerAgent(t.Context(), registerAgentIn{
 		AgentType:      raAgentType,
 		TaskID:         raTaskID,
 		IdempotencyKey: "reg-under-a-quiet-parent",
@@ -192,14 +192,14 @@ func TestAReplayIsNotRefusedBecauseItsParentHasSinceEnded(t *testing.T) {
 		Branch:         raBranch,
 		ParentRunID:    "run-live-parent",
 	}
-	first, err := registerAgent(t.Context(), nil, in)
+	first, err := registerAgent(t.Context(), in)
 	if err != nil {
 		t.Fatalf("first registration: %v", err)
 	}
 
 	env.runs.retire("run-live-parent", env.clock.Now())
 
-	second, err := registerAgent(t.Context(), nil, in)
+	second, err := registerAgent(t.Context(), in)
 	if err != nil {
 		t.Fatalf("a replay was refused because the parent had been retired since: %v.\n"+
 			"The run already exists and its edge is already written; the replay is how a "+
@@ -222,7 +222,7 @@ func TestAParentCannotBeRecordedWithoutARunDirectory(t *testing.T) {
 	env := raSetup(t, 0, func(c *RegisterAgentConfig) { c.Runs = nil })
 
 	before := ptChainLen(t, env)
-	_, err := registerAgent(t.Context(), nil, registerAgentIn{
+	_, err := registerAgent(t.Context(), registerAgentIn{
 		AgentType:      raAgentType,
 		TaskID:         raTaskID,
 		IdempotencyKey: "reg-no-directory",
@@ -241,7 +241,7 @@ func TestAParentCannotBeRecordedWithoutARunDirectory(t *testing.T) {
 	}
 
 	// And a ROOT run on the same deployment is untouched.
-	if _, err := registerAgent(t.Context(), nil, registerAgentIn{
+	if _, err := registerAgent(t.Context(), registerAgentIn{
 		AgentType:      raAgentType,
 		TaskID:         raTaskID,
 		IdempotencyKey: "reg-no-directory-root",
@@ -260,7 +260,7 @@ func TestADirectoryOutageIsReportedAsItself(t *testing.T) {
 	env.runs.err = errors.New("the ledger is unreachable")
 	env.runs.mu.Unlock()
 
-	_, err := registerAgent(t.Context(), nil, registerAgentIn{
+	_, err := registerAgent(t.Context(), registerAgentIn{
 		AgentType:      raAgentType,
 		TaskID:         raTaskID,
 		IdempotencyKey: "reg-directory-down",
@@ -280,7 +280,7 @@ func TestADirectoryOutageIsReportedAsItself(t *testing.T) {
 // run directory, so a later registration can name it as a parent.
 func ptRegister(t *testing.T, env *raEnv, key, parent string) registerAgentOut {
 	t.Helper()
-	out, err := registerAgent(t.Context(), nil, registerAgentIn{
+	out, err := registerAgent(t.Context(), registerAgentIn{
 		AgentType:      "orchestrator",
 		TaskID:         "rm156",
 		IdempotencyKey: key,
@@ -337,7 +337,7 @@ func mcp100Child(t *testing.T, env *raEnv, key string) registerAgentIn {
 	env.identities.registerErr = &spire.Error{Class: spire.ClassIdentityUnavailable, Op: "create",
 		Message: "spire-server is down", Retryable: true}
 	env.identities.mu.Unlock()
-	if _, err := registerAgent(t.Context(), nil, in); err == nil {
+	if _, err := registerAgent(t.Context(), in); err == nil {
 		t.Fatal("the outage did not interrupt the registration")
 	}
 	env.identities.mu.Lock()
@@ -355,7 +355,7 @@ func TestMCP100AnAppendedChildIsNotRefusedForAParentRetiredSince(t *testing.T) {
 	in := mcp100Child(t, env, "mcp100-appended")
 
 	before := ptChainLen(t, env)
-	out, err := registerAgent(t.Context(), nil, in)
+	out, err := registerAgent(t.Context(), in)
 	if err != nil {
 		t.Fatalf("the re-run was refused: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestMCP100TheExceptionIsOnlyForTheRecordedEdge(t *testing.T) {
 		env.runs.remember("run-other-parent")
 		env.runs.retire("run-other-parent", env.clock.Now())
 		in.ParentRunID = "run-other-parent"
-		_, err := registerAgent(t.Context(), nil, in)
+		_, err := registerAgent(t.Context(), in)
 		if got := Classify(err).Class; got != ClassRunAlreadyRetired {
 			t.Fatalf("class = %s (%v), want %s", got, err, ClassRunAlreadyRetired)
 		}
@@ -387,7 +387,7 @@ func TestMCP100TheExceptionIsOnlyForTheRecordedEdge(t *testing.T) {
 		in := mcp100Child(t, env, "mcp100-blind")
 		restore := reconfigure(t, func(c *RegisterAgentConfig) { c.Ledger = keyBlindLedger{c.Ledger} })
 		defer restore()
-		_, err := registerAgent(t.Context(), nil, in)
+		_, err := registerAgent(t.Context(), in)
 		if got := Classify(err).Class; got != ClassRunAlreadyRetired {
 			t.Fatalf("class = %s (%v), want %s", got, err, ClassRunAlreadyRetired)
 		}
@@ -400,7 +400,7 @@ func TestMCP100TheExceptionIsOnlyForTheRecordedEdge(t *testing.T) {
 				Class: ledger.ClassLedgerUnavailable, Op: "event", Retryable: true, Err: errors.New("down")}}
 		})
 		defer restore()
-		_, err := registerAgent(t.Context(), nil, in)
+		_, err := registerAgent(t.Context(), in)
 		if c := Classify(err); c.Class != ClassLedgerUnavailable || !c.Retryable {
 			t.Fatalf("classified %+v, want LEDGER_UNAVAILABLE, retryable", c)
 		}

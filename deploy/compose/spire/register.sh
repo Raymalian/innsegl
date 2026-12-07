@@ -76,12 +76,16 @@ readonly OIDC_SPIFFE_ID="spiffe://${TRUST_DOMAIN}/innsegl/oidc-discovery-provide
 # The MCP. This SPIFFE ID is server.conf's single `admin_ids` entry — the one
 # identity the admin API accepts — so it is spelled the same in both files and
 # a change here is a change to a protected surface.
-readonly MCP_IMAGE="${INNSEGL_MCP_IMAGE:-innsegl:local}"
+readonly CORE_IMAGE="${INNSEGL_CORE_IMAGE:-${INNSEGL_MCP_IMAGE:-innsegl:local}}"
 readonly MCP_SPIFFE_ID="spiffe://${TRUST_DOMAIN}/innsegl/mcp"
 readonly MCP_BINARY="/usr/local/bin/innsegl"
 
 log()  { printf 'register: %s\n' "$*"; }
 fail() { printf 'register: FAIL: %s\n' "$*" >&2; exit 1; }
+
+if [[ -n "${INNSEGL_MCP_IMAGE:-}" ]]; then
+  log 'Warning: INNSEGL_MCP_IMAGE is deprecated; use INNSEGL_CORE_IMAGE.' >&2
+fi
 
 compose() { docker compose "${COMPOSE_FILES[@]}" "$@"; }
 
@@ -242,13 +246,13 @@ register_oidc() {
 register_mcp() {
   local parent="$1"
 
-  if ! docker image inspect "${MCP_IMAGE}" >/dev/null 2>&1; then
+  if ! docker image inspect "${CORE_IMAGE}" >/dev/null 2>&1; then
     if entry_exists "${MCP_SPIFFE_ID}"; then
       log "entry already present: ${MCP_SPIFFE_ID}"
       spire entry show -spiffeID "${MCP_SPIFFE_ID}"
       return 0
     fi
-    log "SKIPPING ${MCP_SPIFFE_ID}: the image ${MCP_IMAGE} is not built yet."
+    log "SKIPPING ${MCP_SPIFFE_ID}: the image ${CORE_IMAGE} is not built yet."
     log '  build it and re-run this script, which is idempotent:'
     log '    docker compose -f deploy/compose/innsegl.yml build'
     log '    deploy/compose/spire/register.sh'
@@ -256,7 +260,7 @@ register_mcp() {
   fi
 
   local image_config_digest
-  image_config_digest="$(docker image inspect --format '{{.Id}}' "${MCP_IMAGE}")"
+  image_config_digest="$(docker image inspect --format '{{.Id}}' "${CORE_IMAGE}")"
 
   # ------------------------------------------------------------------
   # A STALE ENTRY IS WORSE THAN NO ENTRY, and this is the case that produces
@@ -278,7 +282,7 @@ register_mcp() {
       spire entry show -spiffeID "${MCP_SPIFFE_ID}"
       return 0
     fi
-    log "the ${MCP_SPIFFE_ID} entry names a different build of ${MCP_IMAGE}; replacing it"
+    log "the ${MCP_SPIFFE_ID} entry names a different build of ${CORE_IMAGE}; replacing it"
     spire entry delete -entryID "${existing_id}"
   fi
 
@@ -289,7 +293,7 @@ register_mcp() {
   # attestation time, because they are the same layer.
   local binary_sha scratch
   WORK="$(mktemp -d)"
-  scratch="$(docker create "${MCP_IMAGE}" help)"
+  scratch="$(docker create "${CORE_IMAGE}" help)"
   docker cp "${scratch}:${MCP_BINARY}" "${WORK}/innsegl" >/dev/null
   docker rm --force "${scratch}" >/dev/null
   binary_sha="$(sha256_of "${WORK}/innsegl")"
@@ -302,7 +306,7 @@ register_mcp() {
     -selector "unix:uid:1000" \
     -selector "docker:image_config_digest:${image_config_digest}" \
     -selector "docker:label:dev.innsegl.component:mcp" \
-    -selector "docker:image_id:${MCP_IMAGE}" \
+    -selector "docker:image_id:${CORE_IMAGE}" \
     -admin \
     -x509SVIDTTL 1800 \
     -jwtSVIDTTL 300

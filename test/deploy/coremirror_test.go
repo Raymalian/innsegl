@@ -107,7 +107,7 @@ func TestTheCoreReadsRepositoriesOnlyFromTheMirror(t *testing.T) {
 		}
 	}
 	for service, keys := range map[string][]string{
-		"innsegl-core": {"INNSEGL_MCP_LOG_DIR"},
+		"innsegl-core": {"INNSEGL_CORE_LOG_DIR"},
 		"innsegl-api":  {"INNSEGL_API_LOG_DIR", "INNSEGL_API_MESSAGE_KEY_DIR"},
 	} {
 		for _, key := range keys {

@@ -6,13 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
@@ -93,21 +90,6 @@ func reSetup(t *testing.T, mutate func(*RecordEventConfig)) *reEnv {
 	return env
 }
 
-// reServe binds record_event through the seam of ADR-0016 §5 and serves it
-// over the real HTTP transport, so what a test calls is what an agent calls.
-func reServe(t *testing.T) *sdk.ClientSession {
-	t.Helper()
-	withEmptyToolRegistry(t)
-	RegisterTool(ToolRecordEvent, bindRecordEvent)
-	srv, err := New(Config{Version: "v0.0.0-test"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-	return connect(t, httpSrv.URL)
-}
-
 func reArgs(key string) map[string]any {
 	return map[string]any{
 		"run_id":          reRunID,
@@ -117,13 +99,11 @@ func reArgs(key string) map[string]any {
 	}
 }
 
-func reCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk.CallToolResult {
+func reCall(t *testing.T, args map[string]any) *engineTestResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := session.CallTool(ctx, &sdk.CallToolParams{
-		Name: string(ToolRecordEvent), Arguments: args,
-	})
+	res, err := callEngineForTest(ctx, recordEvent, args)
 	if err != nil {
 		t.Fatalf("tools/call record_event: %v", err)
 	}
@@ -131,9 +111,9 @@ func reCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk.
 }
 
 // reCallOK decodes a successful reply into IP §4's documented result shape.
-func reCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) recordEventOut {
+func reCallOK(t *testing.T, args map[string]any) recordEventOut {
 	t.Helper()
-	res := reCall(t, session, args)
+	res := reCall(t, args)
 	if res.IsError {
 		t.Fatalf("record_event failed where it had to succeed: %#v", res.StructuredContent)
 	}
@@ -152,16 +132,16 @@ func reCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) rec
 // checked that the error class is the one the case is about. Asserting the
 // CLASS is the whole point: a refusal that happened for an unrelated reason
 // would otherwise pass every "it was rejected" assertion in this file.
-func reCallFail(t *testing.T, session *sdk.ClientSession, args map[string]any, want Class) map[string]any {
+func reCallFail(t *testing.T, args map[string]any, want Class) map[string]any {
 	t.Helper()
-	res := reCall(t, session, args)
+	res := reCall(t, args)
 	if !res.IsError {
 		t.Fatalf("record_event succeeded where it had to fail: %#v", res.StructuredContent)
 	}
 	wire, ok := res.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("structuredContent is %T, want IP §4's error object: %+v",
-			res.StructuredContent, res.Content)
+			res.StructuredContent, res.Detail)
 	}
 	if got := wire["error_class"]; got != string(want) {
 		t.Fatalf("error_class is %v, want %s (message: %v)", got, want, wire["message"])
@@ -228,9 +208,8 @@ func (e *reEnv) count(t *testing.T) int64 {
 // {event_id, chain_position}.
 func TestMCP003RecordEventReturnsTheDocumentedShape(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
-	out := reCallOK(t, session, reArgs("rec-mcp-003"))
+	out := reCallOK(t, reArgs("rec-mcp-003"))
 
 	if err := event.ValidateEventID(out.EventID); err != nil {
 		t.Errorf("event_id %q: %v (doc 02 §1: a lowercase UUIDv7)", out.EventID, err)
@@ -265,36 +244,6 @@ func TestMCP003RecordEventReturnsTheDocumentedShape(t *testing.T) {
 	}
 }
 
-// TestMCP003RecordEventAdvertisesTheDocumentedSchemas holds the advertised
-// tool surface to IP §4's argument list and result shape. It is the first line
-// of E4's defence at the tool: a member IP §4 does not name is not advertised,
-// so a client's own validation refuses `payload`, `body`, `diff` and `stdout`
-// before a request is ever sent.
-func TestMCP003RecordEventAdvertisesTheDocumentedSchemas(t *testing.T) {
-	reSetup(t, nil)
-	session := reServe(t)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var tool *sdk.Tool
-	for _, candidate := range res.Tools {
-		if candidate.Name == string(ToolRecordEvent) {
-			tool = candidate
-		}
-	}
-	if tool == nil {
-		t.Fatalf("tools/list does not advertise record_event: %+v", res.Tools)
-	}
-	assertSchemaProperties(t, "inputSchema", tool.InputSchema,
-		[]string{"run_id", "event_type", "payload_digest", "idempotency_key"})
-	assertSchemaProperties(t, "outputSchema", tool.OutputSchema,
-		[]string{"event_id", "chain_position"})
-}
-
 // ---------------------------------------------------------------------------
 // E4 — the ledger stores references and hashes, never payloads.
 // ---------------------------------------------------------------------------
@@ -308,7 +257,6 @@ func TestMCP003RecordEventAdvertisesTheDocumentedSchemas(t *testing.T) {
 // refused everything.
 func TestE4RecordEventRefusesABodyWhereADigestBelongs(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	bodies := map[string]string{
 		"a json body":              reBody,
@@ -328,7 +276,7 @@ func TestE4RecordEventRefusesABodyWhereADigestBelongs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			args := reArgs("rec-e4-digest-" + strings.ReplaceAll(name, " ", "-"))
 			args["payload_digest"] = body
-			wire := reCallFail(t, session, args, ClassInvariantViolation)
+			wire := reCallFail(t, args, ClassInvariantViolation)
 
 			// The refusal must not quote the body back: an error message is a
 			// second place a payload could come to rest.
@@ -343,7 +291,7 @@ func TestE4RecordEventRefusesABodyWhereADigestBelongs(t *testing.T) {
 	}
 
 	// POSITIVE CONTROL — the same run, the same session, a well-formed digest.
-	out := reCallOK(t, session, reArgs("rec-e4-digest-control"))
+	out := reCallOK(t, reArgs("rec-e4-digest-control"))
 	if out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
 	}
@@ -357,7 +305,6 @@ func TestE4RecordEventRefusesABodyWhereADigestBelongs(t *testing.T) {
 // `tool_name`. A name is short and has no line breaks; a body is neither.
 func TestE4RecordEventRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	names := map[string]string{
 		"empty":                    "",
@@ -376,7 +323,7 @@ func TestE4RecordEventRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			args := reArgs("rec-e4-name-" + strings.ReplaceAll(name, " ", "-"))
 			args["event_type"] = toolName
-			reCallFail(t, session, args, ClassInvariantViolation)
+			reCallFail(t, args, ClassInvariantViolation)
 		})
 	}
 	if after := env.count(t); after != before {
@@ -384,99 +331,8 @@ func TestE4RecordEventRefusesABodyWhereAToolNameBelongs(t *testing.T) {
 	}
 
 	// POSITIVE CONTROL.
-	if out := reCallOK(t, session, reArgs("rec-e4-name-control")); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs("rec-e4-name-control")); out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
-	}
-}
-
-// TestE4TheRecordedEventCarriesNoPayloadAndNoUnknownMember is the assertion
-// the issue asks for directly: the TOOL must not become a hole in RM-007's
-// closed schema. Members that carry a body are sent alongside IP §4's four
-// arguments, over the real transport, and the event that lands is held to the
-// exact member set doc 02 §2 and §3 allow.
-func TestE4TheRecordedEventCarriesNoPayloadAndNoUnknownMember(t *testing.T) {
-	env := reSetup(t, nil)
-	session := reServe(t)
-
-	// POSITIVE CONTROL first: a clean call lands an event, so the member-set
-	// assertions below run against something rather than against nothing.
-	if out := reCallOK(t, session, reArgs("rec-e4-clean")); out.ChainPosition < 1 {
-		t.Fatalf("the clean call did not append: %+v", out)
-	}
-
-	args := reArgs("rec-e4-smuggle")
-	smuggled := map[string]any{
-		"payload":     reBody,
-		"body":        reBody,
-		"diff":        "--- a/main.go\n+++ b/main.go\n",
-		"stdout":      "deleted 4211 files",
-		"tool_name":   "not-the-caller's-to-set",
-		"source":      event.SourceSystem,
-		"event_hash":  rePayloadDigest,
-		"supersedes":  "0192f0a0-0000-7000-8000-000000000001",
-		"spiffe_id":   "spiffe://evil.example/agent/a/b/c",
-		"schema_vers": "2",
-	}
-	for k, v := range smuggled {
-		args[k] = v
-	}
-
-	// The transport refuses the call outright: the input schema derived from
-	// IP §4's four arguments is closed, so a member IP §4 does not name is
-	// rejected before the tool is entered. Measured, not assumed —
-	//
-	//	validating "arguments": validating root: unexpected additional
-	//	properties ["schema_vers" "supersedes" "payload" "source" "spiffe_id"
-	//	"stdout" "tool_name" "body" "diff" "event_hash"]
-	//
-	// — and asserted here so that loosening the schema fails this test rather
-	// than quietly opening a second way into the chain.
-	res := reCall(t, session, args)
-	if !res.IsError {
-		t.Errorf("the tool accepted arguments IP §4 does not name: %#v", res.StructuredContent)
-	}
-	for _, c := range res.Content {
-		if text, isText := c.(*sdk.TextContent); isText {
-			if !strings.Contains(text.Text, "additional properties") {
-				t.Errorf("the refusal does not name the extra arguments: %s", text.Text)
-			}
-			t.Logf("the transport refused the call outright: %s", text.Text)
-		}
-	}
-
-	recorded := env.toolCalls(t)
-	if len(recorded) == 0 {
-		t.Fatalf("no tool_call reached the ledger; the assertions below would be vacuous")
-	}
-	for _, rec := range recorded {
-		allowed, err := event.AllowedFields(event.EventTypeToolCall)
-		if err != nil {
-			t.Fatalf("event.AllowedFields: %v", err)
-		}
-		for name, value := range rec {
-			if !slices.Contains(allowed, name) {
-				t.Errorf("the recorded event carries %q = %v; doc 02 allows %v", name, value, allowed)
-			}
-		}
-		if rec[event.FieldSource] != event.SourceMCP {
-			t.Errorf("source is %v; the caller does not choose it", rec[event.FieldSource])
-		}
-		if rec[event.FieldToolName] != reToolName {
-			t.Errorf("tool_name is %v; the caller sets it through event_type and nowhere else",
-				rec[event.FieldToolName])
-		}
-		if rec[event.FieldSpiffeID] != credSPIFFEID(reRunID) {
-			t.Errorf("spiffe_id is %v; the run directory decides it", rec[event.FieldSpiffeID])
-		}
-		canonical, err := rec.Preimage()
-		if err != nil {
-			t.Fatalf("Preimage: %v", err)
-		}
-		for _, fragment := range []string{"rm -rf", "stdout", "deleted 4211", "8.1GB", "main.go"} {
-			if strings.Contains(string(canonical), fragment) {
-				t.Errorf("the canonical event contains %q: %s", fragment, canonical)
-			}
-		}
 	}
 }
 
@@ -485,11 +341,10 @@ func TestE4TheRecordedEventCarriesNoPayloadAndNoUnknownMember(t *testing.T) {
 // empty-string placeholder for an absent member.
 func TestRecordEventOmitsPayloadDigestWhenThereIsNoPayload(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	args := reArgs("rec-no-payload")
 	args["payload_digest"] = ""
-	if out := reCallOK(t, session, args); out.ChainPosition < 1 {
+	if out := reCallOK(t, args); out.ChainPosition < 1 {
 		t.Fatalf("a tool call with no body was refused: %+v", out)
 	}
 
@@ -513,14 +368,13 @@ func TestRecordEventOmitsPayloadDigestWhenThereIsNoPayload(t *testing.T) {
 // named after an event type.
 func TestRecordEventWritesToolCallAndTheCallerCannotForgeAnotherType(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	before := env.count(t)
 	for _, eventType := range event.EventTypes() {
 		t.Run(eventType, func(t *testing.T) {
 			args := reArgs("rec-type-" + eventType)
 			args["event_type"] = eventType
-			wire := reCallFail(t, session, args, ClassInvariantViolation)
+			wire := reCallFail(t, args, ClassInvariantViolation)
 			msg := reMessage(t, wire)
 			if !strings.Contains(msg, event.EventTypeToolCall) {
 				t.Errorf("the refusal does not say what record_event writes: %q", msg)
@@ -533,7 +387,7 @@ func TestRecordEventWritesToolCallAndTheCallerCannotForgeAnotherType(t *testing.
 
 	// POSITIVE CONTROL — an agent tool name on the same run succeeds, and what
 	// lands is a tool_call and nothing else.
-	if out := reCallOK(t, session, reArgs("rec-type-control")); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs("rec-type-control")); out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
 	}
 	recs := env.toolCalls(t)
@@ -552,11 +406,10 @@ func TestRecordEventWritesToolCallAndTheCallerCannotForgeAnotherType(t *testing.
 // TestMCP010RecordEventAgainstAnUnknownRun. Doc 07 MCP-010.
 func TestMCP010RecordEventAgainstAnUnknownRun(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	args := reArgs("rec-unknown")
 	args["run_id"] = "run-nobody"
-	reCallFail(t, session, args, ClassRunNotFound)
+	reCallFail(t, args, ClassRunNotFound)
 
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after a refusal for an unknown run", n)
@@ -567,12 +420,11 @@ func TestMCP010RecordEventAgainstAnUnknownRun(t *testing.T) {
 // grammar names no run, and is refused before any dependency is consulted.
 func TestRecordEventRefusesARunIDThatNamesNoRun(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	for _, runID := range []string{"", "Run-42", "run 42", strings.Repeat("r", 64), "-run"} {
 		args := reArgs("rec-badrun-" + runID)
 		args["run_id"] = runID
-		reCallFail(t, session, args, ClassRunNotFound)
+		reCallFail(t, args, ClassRunNotFound)
 	}
 	if env.runs.calls != 0 {
 		t.Errorf("the run directory was consulted %d times for ids that name no run", env.runs.calls)
@@ -585,16 +437,15 @@ func TestRecordEventRefusesARunIDThatNamesNoRun(t *testing.T) {
 // growing.
 func TestMCP009RecordEventAgainstARetiredRun(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	// A live run records first, so the refusal below is measured against a
 	// tool that was working a moment earlier.
-	if out := reCallOK(t, session, reArgs("rec-retired-before")); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs("rec-retired-before")); out.ChainPosition < 1 {
 		t.Fatalf("the run would not record while live: %+v", out)
 	}
 
 	env.runs.retire(reRunID, time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC))
-	reCallFail(t, session, reArgs("rec-retired-after"), ClassRunAlreadyRetired)
+	reCallFail(t, reArgs("rec-retired-after"), ClassRunAlreadyRetired)
 
 	if n := len(env.toolCalls(t)); n != 1 {
 		t.Errorf("the ledger holds %d tool_call events, want the 1 from before retirement", n)
@@ -611,9 +462,8 @@ func TestRecordEventFailsClosedWhenTheLedgerIsDown(t *testing.T) {
 		Err: fmt.Errorf("dial tcp 127.0.0.1:5432: connect: connection refused"),
 	})
 	reSetup(t, func(cfg *RecordEventConfig) { cfg.Ledger = broken })
-	session := reServe(t)
 
-	reCallFail(t, session, reArgs("rec-ledger-down"), ClassLedgerUnavailable)
+	reCallFail(t, reArgs("rec-ledger-down"), ClassLedgerUnavailable)
 }
 
 // TestRecordEventReportsAnUnclassifiedLedgerFailure. IP §4's vocabulary is
@@ -623,22 +473,21 @@ func TestRecordEventReportsAnUnclassifiedLedgerFailure(t *testing.T) {
 	broken := &credLedger{}
 	broken.fail(fmt.Errorf("something nothing classified"))
 	reSetup(t, func(cfg *RecordEventConfig) { cfg.Ledger = broken })
-	session := reServe(t)
 
-	reCallFail(t, session, reArgs("rec-ledger-unclassified"), ClassInvariantViolation)
+	reCallFail(t, reArgs("rec-ledger-unclassified"), ClassInvariantViolation)
 }
 
 // TestRecordEventReportsAFailingRunDirectoryAsTheLedgerFailureItIs. The
 // directory reads the chain, so its failures are the ledger's.
 func TestRecordEventReportsAFailingRunDirectoryAsTheLedgerFailureItIs(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
+
 	env.runs.fail(&ledger.StoreError{
 		Class: ledger.ClassLedgerUnavailable, Op: "events", Retryable: true,
 		Err: fmt.Errorf("connection refused"),
 	})
 
-	reCallFail(t, session, reArgs("rec-directory-down"), ClassLedgerUnavailable)
+	reCallFail(t, reArgs("rec-directory-down"), ClassLedgerUnavailable)
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after a refusal", n)
 	}
@@ -649,10 +498,10 @@ func TestRecordEventReportsAFailingRunDirectoryAsTheLedgerFailureItIs(t *testing
 // identity is an attribution this system exists to prevent (I2).
 func TestRecordEventRefusesADirectoryThatAnswersForTheWrongRun(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
+
 	env.runs.putAs(reRunID, credRun("run-somebody-else"))
 
-	reCallFail(t, session, reArgs("rec-wrong-run"), ClassInvariantViolation)
+	reCallFail(t, reArgs("rec-wrong-run"), ClassInvariantViolation)
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after a refusal", n)
 	}
@@ -660,7 +509,7 @@ func TestRecordEventRefusesADirectoryThatAnswersForTheWrongRun(t *testing.T) {
 	// POSITIVE CONTROL — the same tool, the same session, a directory that
 	// answers for the run that was asked about.
 	env.runs.putAs(reRunID, credRun(reRunID))
-	if out := reCallOK(t, session, reArgs("rec-wrong-run-control")); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs("rec-wrong-run-control")); out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
 	}
 }
@@ -670,17 +519,16 @@ func TestRecordEventRefusesADirectoryThatAnswersForTheWrongRun(t *testing.T) {
 // makes spiffe_id required on a tool_call.
 func TestRecordEventRefusesARunWithNoUsableIdentity(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	broken := credRun(reRunID)
 	broken.SPIFFEID = "not-a-spiffe-id"
 	env.runs.putAs(reRunID, broken)
-	reCallFail(t, session, reArgs("rec-bad-identity"), ClassInvariantViolation)
+	reCallFail(t, reArgs("rec-bad-identity"), ClassInvariantViolation)
 
 	elsewhere := credRun(reRunID)
 	elsewhere.SPIFFEID = "spiffe://innsegl.dev/agent/demo/rm-023/run-somebody-else"
 	env.runs.putAs(reRunID, elsewhere)
-	reCallFail(t, session, reArgs("rec-other-identity"), ClassInvariantViolation)
+	reCallFail(t, reArgs("rec-other-identity"), ClassInvariantViolation)
 
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after two refusals", n)
@@ -688,7 +536,7 @@ func TestRecordEventRefusesARunWithNoUsableIdentity(t *testing.T) {
 
 	// POSITIVE CONTROL — the run's own identity, restored.
 	env.runs.putAs(reRunID, credRun(reRunID))
-	if out := reCallOK(t, session, reArgs("rec-identity-control")); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs("rec-identity-control")); out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
 	}
 }
@@ -703,15 +551,15 @@ func TestRecordEventRefusesARunWithNoUsableIdentity(t *testing.T) {
 // (ADR-0017) and the ledger's UNIQUE idempotency_key (LED-008).
 func TestRecordEventSameKeyIsOneEventAndOneReply(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
+
 	const key = "rec-idem-1"
 
-	first := reCallOK(t, session, reArgs(key))
+	first := reCallOK(t, reArgs(key))
 	if n := len(env.toolCalls(t)); n != 1 {
 		t.Fatalf("the first call appended %d tool_call events, want 1", n)
 	}
 
-	second := reCallOK(t, session, reArgs(key))
+	second := reCallOK(t, reArgs(key))
 	if first != second {
 		t.Errorf("the replay returned %+v, the original returned %+v", second, first)
 	}
@@ -725,14 +573,14 @@ func TestRecordEventSameKeyIsOneEventAndOneReply(t *testing.T) {
 // worse than refusing.
 func TestRecordEventRefusesAKeyThatNamesADifferentRequest(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
+
 	const key = "rec-idem-2"
 
-	reCallOK(t, session, reArgs(key))
+	reCallOK(t, reArgs(key))
 
 	other := reArgs(key)
 	other["event_type"] = "grep"
-	reCallFail(t, session, other, ClassDuplicateRequest)
+	reCallFail(t, other, ClassDuplicateRequest)
 
 	if n := len(env.toolCalls(t)); n != 1 {
 		t.Errorf("the ledger holds %d tool_call events, want 1", n)
@@ -744,17 +592,16 @@ func TestRecordEventRefusesAKeyThatNamesADifferentRequest(t *testing.T) {
 // recorded reply for an action with no record (I3).
 func TestRecordEventRefusesAKeyItCannotRecord(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	for _, key := range []string{"", strings.Repeat("k", event.MaxIdempotencyKeyBytes+1)} {
-		reCallFail(t, session, reArgs(key), ClassInvariantViolation)
+		reCallFail(t, reArgs(key), ClassInvariantViolation)
 	}
 	if n := env.count(t); n != 0 {
 		t.Errorf("the ledger holds %d events after two refusals", n)
 	}
 
 	// POSITIVE CONTROL — a key of the same shape, inside the bound.
-	if out := reCallOK(t, session, reArgs(strings.Repeat("k", event.MaxIdempotencyKeyBytes))); out.ChainPosition < 1 {
+	if out := reCallOK(t, reArgs(strings.Repeat("k", event.MaxIdempotencyKeyBytes))); out.ChainPosition < 1 {
 		t.Fatalf("the positive control did not append: %+v", out)
 	}
 }
@@ -769,8 +616,7 @@ func TestRecordEventRefusesAKeyItCannotRecord(t *testing.T) {
 func TestRecordEventIsNotServedUntilItIsConfigured(t *testing.T) {
 	t.Cleanup(install(&active.recordEvent, nil))
 
-	session := reServe(t)
-	reCallFail(t, session, reArgs("rec-unwired"), ClassInvariantViolation)
+	reCallFail(t, reArgs("rec-unwired"), ClassInvariantViolation)
 }
 
 // TestConfigureRecordEventRefusesAnIncompleteConfiguration. Each dependency is
@@ -826,8 +672,8 @@ func TestRecordEventRefusesALedgerRecordItCannotRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reSetup(t, func(cfg *RecordEventConfig) { cfg.Ledger = &reMangledLedger{mangle: mangle} })
-			session := reServe(t)
-			reCallFail(t, session, reArgs("rec-mangled"), ClassInvariantViolation)
+
+			reCallFail(t, reArgs("rec-mangled"), ClassInvariantViolation)
 		})
 	}
 }
@@ -853,7 +699,7 @@ func (l *reMangledLedger) Append(_ context.Context, body event.Fields) (event.Fi
 // decode rather than being turned away as a different request.
 func TestRecordEventRefusesAStoredReplyItCannotRead(t *testing.T) {
 	env := reSetup(t, nil)
-	session := reServe(t)
+
 	const key = "rec-poisoned"
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -872,12 +718,12 @@ func TestRecordEventRefusesAStoredReplyItCannotRead(t *testing.T) {
 		t.Fatalf("seeding the store: %v", err)
 	}
 
-	reCallFail(t, session, reArgs(key), ClassInvariantViolation)
+	reCallFail(t, reArgs(key), ClassInvariantViolation)
 
 	// POSITIVE CONTROL — a key whose recorded reply IS a record_event result
 	// replays cleanly through the same path.
-	first := reCallOK(t, session, reArgs("rec-poisoned-control"))
-	if second := reCallOK(t, session, reArgs("rec-poisoned-control")); first != second {
+	first := reCallOK(t, reArgs("rec-poisoned-control"))
+	if second := reCallOK(t, reArgs("rec-poisoned-control")); first != second {
 		t.Errorf("the replay returned %+v, the original returned %+v", second, first)
 	}
 }
@@ -894,32 +740,31 @@ func TestRecordEventErrorClassMatrix(t *testing.T) {
 		ClassInvariantViolation,
 	}
 	env := reSetup(t, nil)
-	session := reServe(t)
 
 	seen := map[Class]bool{}
 
 	// RUN_NOT_FOUND — a run nothing knows.
 	unknown := reArgs("rec-matrix-notfound")
 	unknown["run_id"] = "run-nobody"
-	reCallFail(t, session, unknown, ClassRunNotFound)
+	reCallFail(t, unknown, ClassRunNotFound)
 	seen[ClassRunNotFound] = true
 
 	// INVARIANT_VIOLATION — a body where a digest belongs.
 	body := reArgs("rec-matrix-invariant")
 	body["payload_digest"] = reBody
-	reCallFail(t, session, body, ClassInvariantViolation)
+	reCallFail(t, body, ClassInvariantViolation)
 	seen[ClassInvariantViolation] = true
 
 	// DUPLICATE_REQUEST — one key, two requests.
-	reCallOK(t, session, reArgs("rec-matrix-dup"))
+	reCallOK(t, reArgs("rec-matrix-dup"))
 	dup := reArgs("rec-matrix-dup")
 	dup["event_type"] = "grep"
-	reCallFail(t, session, dup, ClassDuplicateRequest)
+	reCallFail(t, dup, ClassDuplicateRequest)
 	seen[ClassDuplicateRequest] = true
 
 	// RUN_ALREADY_RETIRED.
 	env.runs.retire(reRunID, time.Now())
-	reCallFail(t, session, reArgs("rec-matrix-retired"), ClassRunAlreadyRetired)
+	reCallFail(t, reArgs("rec-matrix-retired"), ClassRunAlreadyRetired)
 	seen[ClassRunAlreadyRetired] = true
 
 	// LEDGER_UNAVAILABLE — the directory reads the chain and it is down.
@@ -927,12 +772,57 @@ func TestRecordEventErrorClassMatrix(t *testing.T) {
 		Class: ledger.ClassLedgerUnavailable, Op: "events", Retryable: true,
 		Err: fmt.Errorf("connection refused"),
 	})
-	reCallFail(t, session, reArgs("rec-matrix-ledger"), ClassLedgerUnavailable)
+	reCallFail(t, reArgs("rec-matrix-ledger"), ClassLedgerUnavailable)
 	seen[ClassLedgerUnavailable] = true
 
 	for _, c := range want {
 		if !seen[c] {
 			t.Errorf("%s is documented as reachable from record_event and was not produced", c)
+		}
+	}
+}
+
+func TestE4TheRecordedEventCarriesNoPayloadOrUnknownMembers(t *testing.T) {
+	env := reSetup(t, nil)
+
+	// POSITIVE CONTROL first: a clean call lands an event, so the member-set
+	// assertions below run against something rather than against nothing.
+	if out := reCallOK(t, reArgs("rec-e4-clean")); out.ChainPosition < 1 {
+		t.Fatalf("the clean call did not append: %+v", out)
+	}
+
+	recorded := env.toolCalls(t)
+	if len(recorded) == 0 {
+		t.Fatalf("no tool_call reached the ledger; the assertions below would be vacuous")
+	}
+	for _, rec := range recorded {
+		allowed, err := event.AllowedFields(event.EventTypeToolCall)
+		if err != nil {
+			t.Fatalf("event.AllowedFields: %v", err)
+		}
+		for name, value := range rec {
+			if !slices.Contains(allowed, name) {
+				t.Errorf("the recorded event carries %q = %v; doc 02 allows %v", name, value, allowed)
+			}
+		}
+		if rec[event.FieldSource] != event.SourceMCP {
+			t.Errorf("source is %v; the caller does not choose it", rec[event.FieldSource])
+		}
+		if rec[event.FieldToolName] != reToolName {
+			t.Errorf("tool_name is %v; the caller sets it through event_type and nowhere else",
+				rec[event.FieldToolName])
+		}
+		if rec[event.FieldSpiffeID] != credSPIFFEID(reRunID) {
+			t.Errorf("spiffe_id is %v; the run directory decides it", rec[event.FieldSpiffeID])
+		}
+		canonical, err := rec.Preimage()
+		if err != nil {
+			t.Fatalf("Preimage: %v", err)
+		}
+		for _, fragment := range []string{"rm -rf", "stdout", "deleted 4211", "8.1GB", "main.go"} {
+			if strings.Contains(string(canonical), fragment) {
+				t.Errorf("the canonical event contains %q: %s", fragment, canonical)
+			}
 		}
 	}
 }

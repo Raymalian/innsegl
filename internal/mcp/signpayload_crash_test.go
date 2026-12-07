@@ -12,73 +12,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"innsegl.dev/innsegl/internal/commitpath"
 	"innsegl.dev/innsegl/internal/event"
+	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/reconciler"
 	"innsegl.dev/innsegl/internal/signing"
 )
 
-// RM-241/RM-243 (#386, #388), test CMT-011 (C): the core killed between
-// Phase B and Phase C.
-//
-// # What this proves, and against what
-//
-// ADR-0059 decision 4 runs Phase B (gitsign, inside the core) and Phase C
-// (append `commit_recorded`) in the SAME call, in that order. A core that
-// signs and then cannot complete Phase C — a ledger that refuses the append
-// is this file's own way of reaching that window, chosen because it is the
-// one failure this process can inject deterministically rather than by
-// racing an actual kill signal against two network calls — returns NOTHING
-// to git: `gpg.x509.program` exits non-zero with no signature on stdout
-// (ADR-0059 decision 7). Git's own documented behaviour for that case is to
-// abort the commit before writing anything, and this test measures that
-// rather than assuming it: before/after `git cat-file
-// --batch-all-objects --batch-check`, filtered to commit objects, must be
-// the identical set.
-//
-// What is left on the chain is a `commit_intent` with no `commit_recorded` —
-// the A -> B window's own shape, ADR-0035's and REC-001's, even though what
-// actually happened here is later in the protocol (B -> C). That is
-// deliberate and not a gap in this test: decision 4's gate order means
-// Phase A's append already happened before Phase B ever ran, so a Phase C
-// failure leaves EXACTLY the same evidence on the chain as a Phase B
-// failure would — an open intent — and the existing reconciler (RM-035,
-// reconcile.go) does not need to learn a new shape to close it. This test
-// drives that existing expiry rather than reimplementing it.
-//
-// # Why the signing is real and the ledger is not
-//
-// Real Sigstore is what makes "the core signs" a fact and not a claim (IP
-// §2's rule): SignPayloadForGateway's default Phase B (signWithSigner) runs
-// unmodified, against the harness's own Fulcio and Rekor, so this test does
-// not get to assert anything about what a real signing attempt does by
-// arranging for one never to happen. What the harness ALREADY has no way to
-// make fail deterministically, on demand, without touching either
-// signpayload.go or signpayload_test.go (this task's own boundary), is
-// Phase C specifically — so the ledger is scLedger (sign_commit_test.go),
-// configured with `failOn[event.EventTypeCommitRecorded]`, the same
-// mechanism TestPhaseCRefusesWhenTheLedgerCannotAppendCommitRecorded
-// already uses, run here for the first time against a REAL signature instead
-// of a stubbed one.
-//
-// # Why a real git commit, and not a direct call to SignPayloadForGateway
-//
-// CMT-010 and CMT-012 (signpayload_test.go) call SignPayloadForGateway
-// in-process and hand its answer to `git hash-object -w`, which proves the
-// ledger and the signature agree but never asks git anything. This case's
-// own claim is about GIT's behaviour — "git exits non-zero" and "git writes
-// no commit object" — so nothing but a real `git commit`, with a real child
-// process standing in for `gpg.x509.program` (ADR-0059 decision 3), can
-// measure it. That child is internal/mcp/testdata/cmt011signclient: a
-// minimal, test-only reimplementation of cmd/innsegl's own `innsegl sign`
-// (package main there, unimportable here), calling the SAME
-// commitpath.Client.Sign contract against an httptest server that wraps
-// SignPayloadForGateway directly — nothing about ADR-0059 decision 3's
-// wire contract is faked.
+// CMT-011 covers the signing interruption between Phase B and Phase C
+// (ADR-0059). PostgreSQL rejects exactly the commit_recorded append after
+// real Sigstore has signed. The shipped Git signer must fail without
+// returning a signature or creating a Git object. The reconciler then expires
+// the open intent from the same ledger.
 
 // cmt011RunID etc. are this file's own fixture — distinct from
 // signpayload_test.go's spRunID and sign_commit_test.go's scRunID so a
@@ -97,21 +47,19 @@ func cmt011SPIFFEID() string {
 	return "spiffe://" + scHarnessTrustDomain + "/agent/" + cmt011AgentType + "/" + cmt011TaskID + "/" + cmt011RunID
 }
 
-// buildCMT011SignClient compiles internal/mcp/testdata/cmt011signclient once
-// and returns the binary's path. It lives under testdata/ so it is invisible
-// to `go build ./...`, `go vet ./...` and golangci-lint's own package
-// discovery; this is the one place that builds it.
-func buildCMT011SignClient(t *testing.T) string {
+func buildCMT011SignClient(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "cmt011signclient")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin,
-		"innsegl.dev/innsegl/internal/mcp/testdata/cmt011signclient")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("building internal/mcp/testdata/cmt011signclient: %v\n%s", err, out)
+	bin := filepath.Join(dir, "innsegl")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "innsegl.dev/innsegl/cmd/innsegl")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building innsegl: %v\n%s", err, out)
 	}
-	return bin
+	program := filepath.Join(dir, "sign")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nexec \"$INNSEGL_TEST_CLI\" sign \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin, program
 }
 
 // cmt011CommitObjects lists every commit object a repository's object
@@ -138,14 +86,14 @@ func cmt011CommitObjects(t *testing.T, worktree string) map[string]bool {
 	return commits
 }
 
-// TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler is
+// TestCMT011RecordingFailureLeavesNoCommitAndExpiresTheIntent is
 // CMT-011. It is long for the same reason
 // TestREC003AndREC004AgainstARealRekorAndARealSignature is: one measured fact
 // per block, and splitting it would separate the evidence from what it
 // proves.
 //
 //nolint:gocyclo // see above
-func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *testing.T) {
+func TestCMT011RecordingFailureLeavesNoCommitAndExpiresTheIntent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
@@ -163,7 +111,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 				"`go install github.com/sigstore/gitsign@%s`, and re-run.", scHarnessGitsignVersion))
 	}
 
-	signClientBin := buildCMT011SignClient(t)
+	signClientBin, signProgram := buildCMT011SignClient(t)
 
 	// ---- a real repository, one staged file, no parent (a root commit keeps
 	//      this case to exactly what it is about) --------------------------
@@ -176,23 +124,43 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 	scStage(t, worktree, "work.txt", "innsegl CMT-011\n")
 	tree := scGit(t, worktree, "write-tree")
 
-	// ---- the run, registered on a FAKE ledger this test can make refuse
-	//      Phase C on demand (scLedger, sign_commit_test.go) ----------------
-	phases := &scPhases{}
-	fakeLedger := newSCLedger(phases)
-	fakeLedger.failOn[event.EventTypeCommitRecorded] = fmt.Errorf("cmt011: the ledger refuses commit_recorded")
-
+	// Keep the failure local to this test's database and to Phase C.
+	idem, dsn := newStore(t)
+	store, openErr := ledger.Open(ctx, dsn)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(store.Close)
+	if _, err := store.Pool().Exec(ctx, `ALTER TABLE innsegl.events
+		ADD CONSTRAINT cmt011_refuse_recorded CHECK (event_type <> 'commit_recorded')`); err != nil {
+		t.Fatalf("installing the Phase C refusal: %v", err)
+	}
 	spiffeID := cmt011SPIFFEID()
-	run := CredentialRun{
+	if _, err := store.Append(ctx, event.Fields{
+		event.FieldSchemaVersion: event.SchemaVersion, event.FieldEventType: event.EventTypeRunRegistered,
+		event.FieldSource: event.SourceMCP, event.FieldRunID: cmt011RunID, event.FieldSpiffeID: spiffeID,
+		event.FieldIdempotencyKey: "cmt011-register", event.FieldAgentType: cmt011AgentType,
+		event.FieldTaskRef: cmt011TaskRef, event.FieldRepo: cmt011Repo, event.FieldBranch: "main",
+	}); err != nil {
+		t.Fatalf("recording the run: %v", err)
+	}
+	runs := cmtRuns{cmt011RunID: {
 		RunID: cmt011RunID, AgentType: cmt011AgentType, TaskID: cmt011TaskID,
 		SPIFFEID: spiffeID, Repo: cmt011Repo,
+	}}
+	eventsOfType := func(kind string) []event.Fields {
+		t.Helper()
+		records, readErr := store.EventsForRun(ctx, cmt011RunID)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return slices.DeleteFunc(records, func(rec event.Fields) bool { return rec[event.FieldEventType] != kind })
 	}
-	runs := cmtRuns{cmt011RunID: run}
 
 	if err := ConfigureGetCredential(CredentialConfig{
 		Runs: runs, Entries: scOpenEntries{},
 		Minter: scStackMinter{stack: stack, ttl: 5 * time.Minute},
-		Ledger: fakeLedger,
+		Ledger: store,
 	}); err != nil {
 		t.Fatalf("ConfigureGetCredential: %v", err)
 	}
@@ -205,9 +173,8 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 	if err != nil {
 		t.Fatalf("NewSigstoreEndpoints: %v", err)
 	}
-	idem, _ := newStore(t)
 	restoreSC, err := ConfigureSignCommit(SignCommitConfig{
-		Runs: runs, Ledger: fakeLedger, Idempotency: idem, Workspace: workspace, Sigstore: sigstore,
+		Runs: runs, Ledger: store, Idempotency: idem, Workspace: workspace, Sigstore: sigstore,
 		Credentials: SignCommitThroughGetCredential{},
 		Signers: NewGitsignSigners(signing.Config{
 			FulcioURL: stack.fulcioURL, RekorURL: stack.rekorURL, Issuer: scHarnessIssuer,
@@ -288,7 +255,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 
 	cmd := exec.CommandContext(ctx, "git", "-C", worktree,
 		"-c", "gpg.format=x509",
-		"-c", "gpg.x509.program="+signClientBin,
+		"-c", "gpg.x509.program="+signProgram,
 		"-c", "commit.gpgsign=true",
 		"commit", "--file", messagePath, "--cleanup=verbatim", "--no-edit")
 	cmd.Env = []string{
@@ -297,6 +264,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(worktree, "no-global-gitconfig"),
 		"GIT_TERMINAL_PROMPT=0",
+		"INNSEGL_TEST_CLI=" + signClientBin,
 		"GIT_AUTHOR_NAME=" + cmt011AuthorName, "GIT_AUTHOR_EMAIL=" + scAuthorEmail,
 		"GIT_COMMITTER_NAME=" + cmt011AuthorName, "GIT_COMMITTER_EMAIL=" + scAuthorEmail,
 		commitpath.EnvToolUseID + "=" + cmt011ToolUseID,
@@ -305,8 +273,8 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 	out, commitErr := cmd.CombinedOutput()
 
 	// FACT 1: git exits non-zero.
-	if commitErr == nil {
-		t.Fatalf("git commit succeeded; want a non-zero exit (Phase C was refused):\n%s", out)
+	if commitErr == nil || !strings.Contains(string(out), "cmt011_refuse_recorded") {
+		t.Fatalf("git must fail for the injected Phase C refusal: %v\n%s", commitErr, out)
 	}
 	t.Logf("git commit failed as CMT-011 requires: %v\n%s", commitErr, out)
 
@@ -322,26 +290,9 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 		}
 	}
 
-	// FACT 3: exactly A:append commit_intent ran; Phase B ran (a real
-	// signature was attempted); C:append commit_recorded was ATTEMPTED and
-	// refused -- scPhases records an attempt whether or not the ledger
-	// accepted it (sign_commit_test.go's own scLedger.Append), so its
-	// presence here is proof Phase B->C's ordering held, not proof C
-	// succeeded.
-	steps := phases.all()
-	if idx := indexOf(steps, scStepIntent); idx < 0 {
-		t.Fatalf("commit_intent was never appended: %v", steps)
-	}
-	if idx := indexOf(steps, scStepRecorded); idx < 0 {
-		t.Fatalf("commit_recorded was never ATTEMPTED (Phase C never ran): %v", steps)
-	}
-	if indexOf(steps, scStepIntent) >= indexOf(steps, scStepRecorded) {
-		t.Fatalf("commit_intent did not precede the commit_recorded attempt: %v", steps)
-	}
-
-	// FACT 4: the chain itself holds a commit_intent with no commit_recorded
-	// -- REC-001's own shape.
-	intents := fakeLedger.ofType(event.EventTypeCommitIntent)
+	// The constraint is checked on the commit_recorded INSERT, after signing.
+	// PostgreSQL must retain the original intent and roll back that INSERT.
+	intents := eventsOfType(event.EventTypeCommitIntent)
 	if len(intents) != 1 {
 		t.Fatalf("chain holds %d commit_intent events, want 1: %v", len(intents), intents)
 	}
@@ -349,7 +300,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 	if got := scMember[string](t, intent, event.FieldTreeHash); got != tree {
 		t.Fatalf("commit_intent.tree_hash = %s, want %s", got, tree)
 	}
-	if recs := fakeLedger.ofType(event.EventTypeCommitRecorded); len(recs) != 0 {
+	if recs := eventsOfType(event.EventTypeCommitRecorded); len(recs) != 0 {
 		t.Fatalf("chain holds %d commit_recorded events, want 0 (Phase C was refused): %v", len(recs), recs)
 	}
 
@@ -367,7 +318,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 	}
 	future := time.Now().Add(2 * time.Hour)
 	rec, err := reconciler.New(reconciler.Config{
-		Ledger: fakeLedger, Appender: fakeLedger, Repos: repos, Log: log,
+		Ledger: store, Appender: store, Repos: repos, Log: log,
 		TrustDomain: scHarnessTrustDomain,
 		ExpireAfter: time.Minute,
 		Now:         func() time.Time { return future },
@@ -388,7 +339,7 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 		t.Fatalf("Result.Repaired = %d, want 0 -- there is no signed commit object anywhere "+
 			"to repair from (FACT 2)", result.Repaired)
 	}
-	expired := fakeLedger.ofType(event.EventTypeCommitIntentExpired)
+	expired := eventsOfType(event.EventTypeCommitIntentExpired)
 	if len(expired) != 1 {
 		t.Fatalf("chain holds %d commit_intent_expired events, want 1: %v", len(expired), expired)
 	}
@@ -396,42 +347,10 @@ func TestCMT011CoreDiesBetweenPhaseBAndPhaseCConvergesThroughTheReconciler(t *te
 		t.Fatalf("commit_intent_expired names intent %s, want the run's own %s",
 			got, scMember[string](t, intent, event.FieldEventID))
 	}
+	if again, err := rec.Reconcile(ctx); err != nil || again.Expired != 0 || again.Repaired != 0 {
+		t.Fatalf("a second reconciliation changed the settled intent: %+v (%v)", again, err)
+	}
 	t.Logf("CMT-011: git exited non-zero, no commit object was created, commit_intent %s "+
 		"expired as %s", scMember[string](t, intent, event.FieldEventID),
 		scMember[string](t, expired[0], event.FieldEventID))
-}
-
-func indexOf(ss []string, target string) int {
-	for i, s := range ss {
-		if s == target {
-			return i
-		}
-	}
-	return -1
-}
-
-// ---------------------------------------------------------------------------
-// reconciler.LedgerReader for *scLedger — added here, in this file alone,
-// because only CMT-011 asks the reconciler to read this fake. sign_commit_test.go
-// is not touched: Go methods on a type may be defined in any file of the
-// package that declares it.
-// ---------------------------------------------------------------------------
-
-func (l *scLedger) Count(context.Context) (int64, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return int64(len(l.records)), nil
-}
-
-func (l *scLedger) Events(_ context.Context, from, to int64) ([]event.Fields, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if from < 1 || to > int64(len(l.records)) || from > to {
-		return nil, fmt.Errorf("scLedger: events %d..%d out of range for %d records", from, to, len(l.records))
-	}
-	out := make([]event.Fields, 0, to-from+1)
-	for i := from; i <= to; i++ {
-		out = append(out, l.records[i-1].Clone())
-	}
-	return out, nil
 }

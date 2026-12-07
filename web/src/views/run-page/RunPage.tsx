@@ -39,7 +39,7 @@ import { FilesWritten } from "./FilesWritten";
 import { Header } from "./Header";
 import { RunRecordNotFound, fetchProof, fetchRunRecord, fetchStep, fetchStepDiff } from "./api";
 import type { FetchProof, FetchRunRecord, FetchStep, FetchStepDiff } from "./api";
-import { disagreementReason, firstDisagreeingStep } from "./derive";
+import { disagreementReason, firstDisagreeingStep, sessionStepFilters, type SessionStepFilter } from "./derive";
 import { StepsSection } from "./StepsSection";
 import { strings } from "./strings";
 import { aside, columns, mainColumn, viewShell } from "./styles";
@@ -64,11 +64,6 @@ type Read =
   | { readonly state: "missing" }
   | { readonly state: "failed"; readonly error: string };
 
-function diffModeFromPath(path: string): DiffMode {
-  const query = path.split("?")[1] ?? "";
-  return new URLSearchParams(query).get("diff") === "side" ? "side" : "unified";
-}
-
 export function RunPage({
   route,
   fetchRunRecord: read = fetchRunRecord,
@@ -82,7 +77,9 @@ export function RunPage({
   const [result, setResult] = useState<Read>({ state: "loading" });
   const clock = now ?? new Date();
   const path = usePath();
-  const diffMode = diffModeFromPath(path);
+  const params = new URLSearchParams(path.split("?")[1]);
+  const diffMode = params.get("diff") === "side" ? "side" : "unified";
+  const filter = sessionStepFilters.find((value) => value === params.get("steps")) ?? "all";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,20 +106,8 @@ export function RunPage({
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  const setDiffMode = useCallback(
-    (mode: DiffMode) => {
-      const [base] = path.split("?");
-      const params = new URLSearchParams(path.split("?")[1] ?? "");
-      if (mode === "unified") {
-        params.delete("diff");
-      } else {
-        params.set("diff", mode);
-      }
-      const query = params.toString();
-      navigate(`${base}${query === "" ? "" : `?${query}`}`, { replace: true });
-    },
-    [path],
-  );
+  const setDiffMode = (mode: DiffMode) => setRunOption(path, "diff", mode === "unified" ? "" : mode);
+  const setFilter = (mode: SessionStepFilter) => setRunOption(path, "steps", mode === "all" ? "" : mode);
 
   return (
     <div className={viewShell}>
@@ -142,6 +127,8 @@ export function RunPage({
           now={clock}
           diffMode={diffMode}
           onDiffModeChange={setDiffMode}
+          filter={filter}
+          onFilterChange={setFilter}
           fetchStepDiff={readDiff}
           fetchProof={readProof}
           fetchStep={readStep}
@@ -151,11 +138,23 @@ export function RunPage({
   );
 }
 
+function setRunOption(path: string, key: "diff" | "steps", value: string): void {
+  const [base, search] = path.split("?");
+  const params = new URLSearchParams(search);
+  if (value === "") params.delete(key);
+  else params.set(key, value);
+  const query = params.toString();
+  const hash = key === "diff" ? window.location.hash : "";
+  navigate(`${base}${query === "" ? "" : `?${query}`}${hash}`, { replace: key === "diff" });
+}
+
 function Loaded({
   record,
   now,
   diffMode,
   onDiffModeChange,
+  filter,
+  onFilterChange,
   fetchStepDiff: readDiff,
   fetchProof: readProof,
   fetchStep: readStep,
@@ -164,6 +163,8 @@ function Loaded({
   readonly now: Date;
   readonly diffMode: DiffMode;
   readonly onDiffModeChange: (mode: DiffMode) => void;
+  readonly filter: SessionStepFilter;
+  readonly onFilterChange: (filter: SessionStepFilter) => void;
   readonly fetchStepDiff: FetchStepDiff;
   readonly fetchProof: FetchProof;
   readonly fetchStep: FetchStep;
@@ -189,12 +190,15 @@ function Loaded({
           )}
 
           <StepsSection
+            key={record.run.run_id}
             record={record}
             role={role}
             runId={record.run.run_id}
             branch={record.run.branch}
             diffMode={diffMode}
             onDiffModeChange={onDiffModeChange}
+            filter={filter}
+            onFilterChange={onFilterChange}
             fetchStepDiff={readDiff}
             fetchProof={readProof}
             fetchStep={readStep}
@@ -220,7 +224,9 @@ function DisagreementBanner({ step }: { readonly step: RecordStep }) {
       : reason === "gateway-missing"
         ? strings.witnessDisagreement.reasonGatewayMissing
         : reason === "snapshot"
-          ? strings.witnessDisagreement.reasonSnapshot
+          ? step.witnesses.snapshot === "error"
+            ? strings.witnessDisagreement.reasonSnapshotError
+            : strings.witnessDisagreement.reasonSnapshotMissing
           : strings.witnessDisagreement.reasonGeneric;
 
   const alert: Alert = {

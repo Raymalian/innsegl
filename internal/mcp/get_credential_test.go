@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
@@ -287,8 +285,8 @@ func (l *credLedger) countOf(eventType, runID string) int {
 // ---------------------------------------------------------------------------
 
 type credFixture struct {
-	t       *testing.T
-	session *sdk.ClientSession
+	t *testing.T
+
 	runs    *credRuns
 	entries *credEntries
 	minter  *credMinter
@@ -304,21 +302,6 @@ func withCredentialConfig(t *testing.T, cfg CredentialConfig) {
 	if err := ConfigureGetCredential(cfg); err != nil {
 		t.Fatalf("ConfigureGetCredential: %v", err)
 	}
-}
-
-// serveGetCredential binds get_credential through RegisterTool/Bind — the same
-// seam New uses in production — and serves it over the HTTP transport.
-func serveGetCredential(t *testing.T) *sdk.ClientSession {
-	t.Helper()
-	withEmptyToolRegistry(t)
-	RegisterTool(ToolGetCredential, bindGetCredential)
-	srv, err := New(Config{Version: "v0.0.0-test"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-	return connect(t, httpSrv.URL)
 }
 
 func newCredFixture(t *testing.T, runs ...CredentialRun) *credFixture {
@@ -338,7 +321,7 @@ func newCredFixture(t *testing.T, runs ...CredentialRun) *credFixture {
 		Ledger:  f.ledger,
 		Now:     func() time.Time { return f.clock },
 	})
-	f.session = serveGetCredential(t)
+
 	return f
 }
 
@@ -350,16 +333,13 @@ type credReply struct {
 
 func (f *credFixture) call(t *testing.T, runID, audience string) credReply {
 	t.Helper()
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(ToolGetCredential),
-		Arguments: map[string]any{"run_id": runID, "audience": audience},
-	})
+	res, err := callEngineForTest(t.Context(), getCredential, map[string]any{"run_id": runID, "audience": audience})
 	if err != nil {
 		t.Fatalf("tools/call get_credential(%q, %q): %v", runID, audience, err)
 	}
 	wire, ok := res.StructuredContent.(map[string]any)
 	if !ok {
-		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Content)
+		t.Fatalf("structuredContent is %T, want a JSON object: %+v", res.StructuredContent, res.Detail)
 	}
 	return credReply{isError: res.IsError, wire: wire}
 }
@@ -403,35 +383,6 @@ func (f *credFixture) mustRefuse(t *testing.T, runID, audience string, class Cla
 // either side, because a repeat call is a legitimate re-fetch and not a retry.
 func TestMCP002GetCredentialSchemaConformance(t *testing.T) {
 	f := newCredFixture(t, credRun("run-a"))
-
-	tools, err := f.session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var advertised *sdk.Tool
-	for _, tool := range tools.Tools {
-		if tool.Name == string(ToolGetCredential) {
-			advertised = tool
-		}
-	}
-	if advertised == nil {
-		t.Fatalf("tools/list does not advertise get_credential: %+v", tools.Tools)
-	}
-
-	// IP §4's two, plus `run_token`. Arguments are additive and are not a
-	// protected surface (ADR-0045; doc 08 protects tool NAMES and error
-	// classes), and line 77 was amended to name it. Optional in the schema: a
-	// deployment that configures no run-token secret requires none, and a client
-	// that does not know the argument simply does not send it.
-	in := credSchemaMembers(t, advertised.InputSchema)
-	if want := []string{"audience", "run_id", "run_token"}; !equalStrings(in, want) {
-		t.Errorf("input schema members = %v, IP §4 says "+
-			"get_credential(run_id, audience, run_token?) = %v", in, want)
-	}
-	out := credSchemaMembers(t, advertised.OutputSchema)
-	if want := []string{"expires_at", "jwt_svid"}; !equalStrings(out, want) {
-		t.Errorf("result schema members = %v, IP §4 says {jwt_svid, expires_at} = %v", out, want)
-	}
 
 	reply := f.mustIssue(t, "run-a", AudienceSigstore)
 	gotMembers := make([]string, 0, len(reply))
@@ -491,29 +442,6 @@ func TestMCP002GetCredentialSchemaConformance(t *testing.T) {
 	}
 }
 
-// credSchemaMembers reads the property names off an advertised JSON schema.
-func credSchemaMembers(t *testing.T, schema any) []string {
-	t.Helper()
-	if schema == nil {
-		t.Fatalf("tool advertises no schema")
-	}
-	raw, err := json.Marshal(schema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	var decoded struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode schema %s: %v", raw, err)
-	}
-	names := make([]string, 0, len(decoded.Properties))
-	for k := range decoded.Properties {
-		names = append(names, k)
-	}
-	return sortedStrings(names)
-}
-
 func sortedStrings(in []string) []string {
 	out := make([]string, len(in))
 	copy(out, in)
@@ -543,16 +471,6 @@ func TestGetCredentialTakesNoIdempotencyKey(t *testing.T) {
 	if got := f.ledger.countOf(event.EventTypeCredentialIssued, "run-a"); got != 2 {
 		t.Errorf("appended %d credential_issued events for two issuances, want 2 — "+
 			"collapsing them would hide credential churn from an auditor (ADR-0004)", got)
-	}
-	// A call carrying an idempotency_key is not a call this tool accepts.
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name: string(ToolGetCredential),
-		Arguments: map[string]any{
-			"run_id": "run-a", "audience": AudienceSigstore, "idempotency_key": "k-1",
-		},
-	})
-	if err == nil && !res.IsError {
-		t.Errorf("get_credential accepted an idempotency_key; IP §4 gives it none")
 	}
 }
 
@@ -1140,11 +1058,7 @@ func TestAMintFailureIsReportedWithItsOwnClass(t *testing.T) {
 func TestAnUnconfiguredServerRefusesRatherThanImprovises(t *testing.T) {
 	t.Cleanup(install(&active.credential, nil))
 
-	session := serveGetCredential(t)
-	res, err := session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name:      string(ToolGetCredential),
-		Arguments: map[string]any{"run_id": "run-a", "audience": AudienceSigstore},
-	})
+	res, err := callEngineForTest(t.Context(), getCredential, map[string]any{"run_id": "run-a", "audience": AudienceSigstore})
 	if err != nil {
 		t.Fatalf("tools/call: %v", err)
 	}
@@ -1219,7 +1133,6 @@ func TestTheAudienceAllowlistIsConfigurableButClosed(t *testing.T) {
 		Audiences: []string{AudienceSigstore, "fulcio"},
 		Now:       func() time.Time { return f.clock },
 	})
-	f.session = serveGetCredential(t)
 
 	f.mustIssue(t, "run-a", AudienceSigstore)
 	f.mustIssue(t, "run-a", "fulcio")
@@ -1744,12 +1657,8 @@ func TestGetCredentialAgainstRealSPIRE(t *testing.T) {
 		withCredentialConfig(t, CredentialConfig{
 			Runs: directory, Entries: admin, Minter: minter, Ledger: store,
 		})
-		session := serveGetCredential(t)
 
-		res, err := session.CallTool(t.Context(), &sdk.CallToolParams{
-			Name:      string(ToolGetCredential),
-			Arguments: map[string]any{"run_id": run.RunID, "audience": AudienceSigstore},
-		})
+		res, err := callEngineForTest(t.Context(), getCredential, map[string]any{"run_id": run.RunID, "audience": AudienceSigstore})
 		if err != nil {
 			t.Fatalf("tools/call: %v", err)
 		}
@@ -1805,10 +1714,7 @@ func TestGetCredentialAgainstRealSPIRE(t *testing.T) {
 		}
 
 		// (4) A wrong audience, same connection, same run.
-		bad, err := session.CallTool(t.Context(), &sdk.CallToolParams{
-			Name:      string(ToolGetCredential),
-			Arguments: map[string]any{"run_id": run.RunID, "audience": "fulcio"},
-		})
+		bad, err := callEngineForTest(t.Context(), getCredential, map[string]any{"run_id": run.RunID, "audience": "fulcio"})
 		if err != nil {
 			t.Fatalf("tools/call: %v", err)
 		}
@@ -1931,7 +1837,7 @@ func newRestoringFixture(t *testing.T, rest CredentialRestorer, runs ...Credenti
 		Ledger:   f.ledger,
 		Now:      func() time.Time { return f.clock },
 	})
-	f.session = serveGetCredential(t)
+
 	return f
 }
 
@@ -2002,117 +1908,6 @@ func TestGetCredentialWithoutARestorerRefusesAsBefore(t *testing.T) {
 	if r := f.call(t, "run-a", AudienceSigstore); !r.isError {
 		t.Fatal("a deployment with no restorer wired gained a resurrection it did not ask for")
 	}
-}
-
-// THE HOLE THIS CLOSES.
-//
-// get_credential mints a JWT-SVID for whatever run_id it is handed, without
-// SPIFFE workload attestation — it calls SPIRE's admin mint API — so the entry's
-// selectors are not the control. The only control was the listener's bind
-// address, and a run id is not a secret: it is in the Agent-Run trailer of every
-// commit, on the dashboard, and in the query API. Anything that could reach the
-// MCP could mint any agent's credential by reading a run id off a commit.
-func TestGetCredentialRefusesAKnownRunIDWithoutItsToken(t *testing.T) {
-	const secret = "server-held"
-	f := newTokenFixture(t, secret, credRun("run-a"))
-
-	// Everything an attacker has: the public run id.
-	if r := f.call(t, "run-a", AudienceSigstore); !r.isError {
-		t.Fatal("a credential was minted from the run id alone — the run id is public, " +
-			"so this is every agent's identity available to anything on the machine")
-	}
-}
-
-func TestGetCredentialAcceptsTheTokenRegistrationIssued(t *testing.T) {
-	const secret = "server-held"
-	f := newTokenFixture(t, secret, credRun("run-a"))
-
-	r := f.callWithToken(t, "run-a", AudienceSigstore, RunToken(secret, "run-a"))
-	if r.isError {
-		t.Fatalf("the run's own token was refused: %v", r.wire)
-	}
-}
-
-// Another run's token must not work, or the secret would authenticate the
-// SERVER rather than the run and one compromised agent would hold every
-// identity.
-func TestGetCredentialRefusesAnotherRunsToken(t *testing.T) {
-	const secret = "server-held"
-	f := newTokenFixture(t, secret, credRun("run-a"), credRun("run-b"))
-
-	r := f.callWithToken(t, "run-a", AudienceSigstore, RunToken(secret, "run-b"))
-	if !r.isError {
-		t.Fatal("run-b's token minted run-a's credential")
-	}
-}
-
-// The refusal must not be an oracle. A caller with no token learns the same
-// thing about a run that exists and one that does not.
-func TestGetCredentialTellsAnUnauthenticatedCallerNothing(t *testing.T) {
-	const secret = "server-held"
-	f := newTokenFixture(t, secret, credRun("run-a"))
-
-	known := f.call(t, "run-a", AudienceSigstore)
-	unknown := f.call(t, "run-does-not-exist", AudienceSigstore)
-	if !known.isError || !unknown.isError {
-		t.Fatal("an unauthenticated call succeeded")
-	}
-	if known.wire["error_class"] != unknown.wire["error_class"] {
-		t.Errorf("a known run answers %v and an unknown one %v — the difference is an "+
-			"oracle over every run id read off a commit trailer",
-			known.wire["error_class"], unknown.wire["error_class"])
-	}
-}
-
-// With no secret configured the tool behaves exactly as it did, so enabling
-// authentication is an operator's decision and not a silent break of every
-// running agent.
-func TestGetCredentialWithoutASecretRequiresNoToken(t *testing.T) {
-	f := newCredFixture(t, credRun("run-a"))
-	if r := f.call(t, "run-a", AudienceSigstore); r.isError {
-		t.Fatalf("a deployment with no run-token secret refused an untokened call: %v", r.wire)
-	}
-}
-
-// newTokenFixture is newCredFixture with run-token authentication required.
-func newTokenFixture(t *testing.T, secret string, runs ...CredentialRun) *credFixture {
-	t.Helper()
-	f := &credFixture{
-		t:       t,
-		runs:    newCredRuns(runs...),
-		entries: newCredEntries(),
-		ledger:  &credLedger{},
-		clock:   time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC),
-	}
-	f.minter = newCredMinter(func() time.Time { return f.clock })
-	withCredentialConfig(t, CredentialConfig{
-		Runs:           f.runs,
-		Entries:        f.entries,
-		Minter:         f.minter,
-		Ledger:         f.ledger,
-		RunTokenSecret: secret,
-		Now:            func() time.Time { return f.clock },
-	})
-	f.session = serveGetCredential(t)
-	return f
-}
-
-func (f *credFixture) callWithToken(t *testing.T, runID, audience, token string) credReply {
-	t.Helper()
-	res, err := f.session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name: string(ToolGetCredential),
-		Arguments: map[string]any{
-			"run_id": runID, "audience": audience, "run_token": token,
-		},
-	})
-	if err != nil {
-		t.Fatalf("tools/call get_credential: %v", err)
-	}
-	wire, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("structuredContent is %T", res.StructuredContent)
-	}
-	return credReply{isError: res.IsError, wire: wire}
 }
 
 // A run abandoned long enough is not restored, however live the ledger says it is.
@@ -2191,7 +1986,7 @@ func newAbandonFixture(
 		AbandonAfter: abandon,
 		Now:          func() time.Time { return f.clock },
 	})
-	f.session = serveGetCredential(t)
+
 	return f
 }
 

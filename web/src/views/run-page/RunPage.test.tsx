@@ -350,6 +350,20 @@ describe("a plain root run (record.json) renders through the session layout", ()
 });
 
 describe("witness disagreement and dark mode survive the redesign (states-record.json)", () => {
+  it("explains missing Responses context without claiming the stream ended", async () => {
+    const incomplete = structuredClone(record());
+    const firstStep = incomplete.steps[0];
+    if (firstStep === undefined) throw new Error("fixture has no first step");
+    const reason = "The previous Responses context was not observed; the current call was observed.";
+    Object.assign(firstStep, { observation_incomplete: false, observation_gap: reason, outcome: { kind: "unknown", exit_code: null } });
+    window.history.pushState(null, "", "/runs/" + RUN_ID);
+    render(<RunPage route={ROUTE} fetchRunRecord={async () => incomplete} fetchStepDiff={async () => stepOneDiff()} fetchProof={async () => verifiedProof()} now={NOW} />);
+    await screen.findByText(/What it ran/);
+    const step = document.querySelector(`[data-step="${firstStep.n}"]`) as HTMLElement;
+    expect(await within(step).findByRole("alert")).toHaveTextContent(reason);
+    expect(within(step).getByText("outcome unknown")).toBeInTheDocument();
+  });
+
   it("shows when the gateway only observed an incomplete Responses call", async () => {
     const incomplete = structuredClone(record());
     const firstStep = incomplete.steps[0];
@@ -416,6 +430,32 @@ describe("witness disagreement and dark mode survive the redesign (states-record
 });
 
 describe("#440 kept: a clipped step's full output on request, and paging 100 at a time", () => {
+  it("opens older witness evidence from the banner without loading the intervening steps", async () => {
+    const base = sessionRecord();
+    const one = base.steps[0]!;
+    const steps = Array.from({ length: 125 }, (_, i) => ({
+      ...one,
+      n: i + 1,
+      kind: "tool" as const,
+      commit_sha: "",
+      outcome: { kind: "ok" as const, exit_code: 0 },
+      witnesses: {
+        gateway: "present" as const,
+        snapshot: i === 2 ? "none" as const : "unchanged" as const,
+        telemetry: "matched" as const,
+      },
+    }));
+    window.history.replaceState(null, "", "/runs/" + SESSION_RUN_ID);
+    render(<RunPage route={SESSION_ROUTE} fetchRunRecord={async () => ({ ...base, steps, written: [] })} now={SESSION_NOW} />);
+
+    const evidence = await screen.findByRole("link", { name: "See the evidence" });
+    expect(document.getElementById("step-3")).toBeNull();
+    await userEvent.click(evidence);
+    expect(await screen.findByText("no snapshot taken")).toBeInTheDocument();
+    expect(document.getElementById("step-3")?.querySelector("[data-witness-grid]")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show 24 more steps/ })).toBeInTheDocument();
+  });
+
   it("loads a clipped step's full output on request", async () => {
     const base = sessionRecord();
     const target = base.steps[1]!;
@@ -460,6 +500,32 @@ describe("#440 kept: a clipped step's full output on request, and paging 100 at 
     expect(screen.getByText(/Steps 4–100/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show 100 more steps (150 left)" }));
     expect(screen.getByText(/Steps 4–200/)).toBeInTheDocument();
+  });
+});
+
+describe("files changed view", () => {
+  it("keeps recorded file changes and hides command rows and their output", async () => {
+    const base = sessionRecord();
+    const one = base.steps[0]!;
+    const steps = [
+      { ...one, n: 1, summary: "run tests", output: "test output", witnesses: { ...one.witnesses, snapshot: "unchanged" as const } },
+      { ...one, n: 2, summary: "edit source", output: "editor output", witnesses: { ...one.witnesses, snapshot: "changed" as const } },
+    ];
+    const written = [{ path: "src/example.ts", status: "M" as const, step: 2 }];
+    const readDiff = vi.fn<FetchStepDiff>(async () => stepOneDiff());
+    window.history.replaceState(null, "", "/runs/" + SESSION_RUN_ID);
+    render(<RunPage route={SESSION_ROUTE} fetchRunRecord={async () => ({ ...base, steps, written })} fetchStepDiff={readDiff} now={SESSION_NOW} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Files changed" }));
+    expect(screen.getByRole("button", { name: "Files changed" })).toHaveAttribute("aria-pressed", "true");
+    expect(window.location.search).toBe("?steps=files");
+    expect(screen.getByText("src/example.ts")).toBeInTheDocument();
+    expect(screen.queryByText("run tests")).toBeNull();
+    expect(screen.queryByText("edit source")).toBeNull();
+    expect(screen.queryByText("editor output")).toBeNull();
+    expect(readDiff).toHaveBeenCalledWith(SESSION_RUN_ID, 2, expect.anything());
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText("run tests")).toBeInTheDocument();
   });
 });
 
