@@ -70,7 +70,7 @@ func (f *fakeRegistrar) Register(_ context.Context, in RegisterInput) (Registere
 	}
 	f.next++
 	id := "run-fake" + string(rune('a'+f.next-1))
-	return RegisteredRun{RunID: id, SPIFFEID: "spiffe://innsegl.dev/agent/x/y/" + id, RunToken: "token-" + id}, nil
+	return RegisteredRun{RunID: id, SPIFFEID: "spiffe://innsegl.dev/agent/x/y/" + id}, nil
 }
 
 func (f *fakeRegistrar) Restore(_ context.Context, prior RunMapping, in RegisterInput) (RegisteredRun, error) {
@@ -81,7 +81,7 @@ func (f *fakeRegistrar) Restore(_ context.Context, prior RunMapping, in Register
 	if f.err != nil {
 		return RegisteredRun{}, f.err
 	}
-	return RegisteredRun{RunID: prior.RunID, RunToken: "token-" + prior.RunID}, nil
+	return RegisteredRun{RunID: prior.RunID}, nil
 }
 
 func (f *fakeRegistrar) Retire(_ context.Context, runID string) (string, error) {

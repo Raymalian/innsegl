@@ -18,6 +18,7 @@ func TestENG020CoreSettingsAcceptLegacyNames(t *testing.T) {
 			settings := map[string]string{
 				"ALSO": "gateway", "HEALTH_LISTEN": "127.0.0.1:19081",
 				"LOG_DIR": t.TempDir(), "SHUTDOWN_TIMEOUT": "12s",
+				"ADDR_FILE": filepath.Join(t.TempDir(), "health-address"),
 				"SVID_FILE": "svid.pem", "KEY_FILE": "key.pem", "BUNDLE_FILE": "bundle.pem",
 			}
 			for name, value := range settings {
@@ -37,7 +38,7 @@ func TestENG020CoreSettingsAcceptLegacyNames(t *testing.T) {
 			if strings.Join(opts.also, ",") != "gateway" || opts.healthListen != settings["HEALTH_LISTEN"] ||
 				opts.observeBodyDir != settings["LOG_DIR"] || opts.shutdownTimeout != 12*time.Second ||
 				opts.svidFile != settings["SVID_FILE"] || opts.keyFile != settings["KEY_FILE"] ||
-				opts.bundleFile != settings["BUNDLE_FILE"] {
+				opts.bundleFile != settings["BUNDLE_FILE"] || opts.addrFile != settings["ADDR_FILE"] {
 				t.Fatalf("settings from %s were not all applied", prefix)
 			}
 

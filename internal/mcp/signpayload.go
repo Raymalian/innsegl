@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -286,11 +287,8 @@ func SignPayloadForGateway(
 	// (get_credential, ADR-0019/0033), primed before Phase A exactly as
 	// sign_commit primes it — IP §6.1: any in-flight signing aborts before
 	// Phase A when the credential cannot be had.
-	// The run's own token (RM-212), derived here: no caller holds it on this
-	// path, and the relayed tool call already authorised the commit (gate 1).
-	runToken := RunToken(svc.runSecret, runID)
 	src := &signCommitSource{run: run, issue: func(ctx context.Context, r CredentialRun) (signing.Credential, error) {
-		return svc.credentials.IssueForSigning(ctx, r, runToken)
+		return svc.credentials.IssueForSigning(ctx, r)
 	}}
 	if perr := src.prime(ctx); perr != nil {
 		return commitpath.SignResponse{}, perr
@@ -338,45 +336,70 @@ func SignPayloadForGateway(
 	}
 
 	// ---- Phase B ------------------------------------------------------------
-	//
-	// gitsign runs INSIDE the core, with ADR-0031's discipline unchanged —
-	// signing.SignPayload holds it. The signer factory here has to be the
-	// shipped one: only it carries the Fulcio/Rekor/issuer configuration
-	// Phase B needs, and sign_commit's own SignCommitSigner interface has no
-	// SignPayload method to widen for this one caller (a fake bound to that
-	// interface elsewhere in this package would need to grow one it has no
-	// use for). NewGitsignSigners is the only production value of this type,
-	// so this is additive to what is already wired, not a second wiring.
-	gs, ok := svc.signers.(gitsignSigners)
-	if !ok {
-		return commitpath.SignResponse{}, Errorf(ClassInvariantViolation, runID,
-			"the configured signer factory does not support the commit-sign path "+
-				"(ADR-0059 decision 4 Phase B); only the shipped gitsign wrapper does")
+	// Save the signature before Phase C. A retry can then finish the ledger
+	// append with the original bytes even if the response was never delivered.
+	// Store the signed result's metadata and signature, without the commit body.
+	recordedKey := commitPathPhaseKey(commitPathRecordedKeyPrefix, req.ToolUseID, req.Payload)
+	type signedReply struct {
+		Response  commitpath.SignResponse
+		CommitSHA string
+		Rekor     signing.RekorEntry
 	}
-	signer, err := signing.NewSigner(gs.cfg, src)
-	if err != nil {
-		return commitpath.SignResponse{}, Errorf(ClassInvariantViolation, runID,
-			"no signer for run %s: %v", runID, err)
-	}
-	defer func() { _ = signer.Close() }()
+	outcome, err := svc.idem.Do(ctx, Call{
+		Tool:   "commit_sign_payload",
+		Key:    commitPathPhaseKey(commitPathReplyKeyPrefix, req.ToolUseID, req.Payload),
+		Params: map[string]any{"run_id": runID, "payload_digest": event.Digest(req.Payload), "args": req.Args},
+	}, func(signCtx context.Context) (any, error) {
+		// A historical record may outlive its reply. Refuse before contacting
+		// Sigstore when the original signature is unavailable.
+		if _, found, readErr := svc.ledger.EventByIdempotencyKey(signCtx, recordedKey); readErr != nil {
+			return nil, credentialLedgerError(runID, readErr)
+		} else if found {
+			return nil, Errorf(ClassDuplicateRequest, runID, "this payload was already signed and its original signature is unavailable")
+		}
+		gs, ok := svc.signers.(gitsignSigners)
+		if !ok {
+			return nil, Errorf(ClassInvariantViolation, runID,
+				"the configured signer factory does not support the commit-sign path "+
+					"(ADR-0059 decision 4 Phase B); only the shipped gitsign wrapper does")
+		}
+		signer, signerErr := signing.NewSigner(gs.cfg, src)
+		if signerErr != nil {
+			return nil, Errorf(ClassInvariantViolation, runID,
+				"no signer for run %s: %v", runID, signerErr)
+		}
+		defer func() { _ = signer.Close() }()
 
-	result, err := cfg.sign(ctx, signer, signing.PayloadRequest{
-		Args: req.Args, Payload: req.Payload, Claim: claim,
+		result, signErr := cfg.sign(signCtx, signer, signing.PayloadRequest{
+			Args: req.Args, Payload: req.Payload, Claim: claim,
+		})
+		if signErr != nil {
+			return nil, svc.signingError(signCtx, runID, signErr)
+		}
+
+		// A hosted core reads repositories only from its mirror, and the client
+		// pushed the commit's objects before it was signed, never the signed
+		// commit. So the core keeps the signed commit it just built, before
+		// recording it: a failure here is a signing failure, with nothing
+		// recorded and no signature handed back (ADR-0065).
+		if relayed.Installation != "" && cfg.mirror != nil {
+			if serr := cfg.mirror.StoreSigned(signCtx, run.Repo, result.CommitSHA, result.Object); serr != nil {
+				return nil, Errorf(ClassInvariantViolation, runID,
+					"the signed commit %s could not be kept in the mirror of %s: %v", result.CommitSHA, run.Repo, serr)
+			}
+		}
+		return signedReply{
+			Response:  commitpath.SignResponse{Signature: result.Signature, Status: result.Status},
+			CommitSHA: result.CommitSHA,
+			Rekor:     result.Rekor,
+		}, nil
 	})
 	if err != nil {
-		return commitpath.SignResponse{}, svc.signingError(ctx, runID, err)
+		return commitpath.SignResponse{}, err
 	}
-
-	// A hosted core reads repositories only from its mirror, and the client
-	// pushed the commit's objects before it was signed, never the signed
-	// commit. So the core keeps the signed commit it just built, before
-	// recording it: a failure here is a signing failure, with nothing
-	// recorded and no signature handed back (ADR-0065).
-	if relayed.Installation != "" && cfg.mirror != nil {
-		if serr := cfg.mirror.StoreSigned(ctx, run.Repo, result.CommitSHA, result.Object); serr != nil {
-			return commitpath.SignResponse{}, Errorf(ClassInvariantViolation, runID,
-				"the signed commit %s could not be kept in the mirror of %s: %v", result.CommitSHA, run.Repo, serr)
-		}
+	var result signedReply
+	if err := json.Unmarshal(outcome.Response, &result); err != nil {
+		return commitpath.SignResponse{}, Errorf(ClassInvariantViolation, runID, "decoding the recorded signature: %v", err)
 	}
 
 	// ---- Phase C ------------------------------------------------------------
@@ -390,7 +413,7 @@ func SignPayloadForGateway(
 		event.FieldSource:         event.SourceMCP,
 		event.FieldRunID:          runID,
 		event.FieldSpiffeID:       claim.Identity,
-		event.FieldIdempotencyKey: commitPathPhaseKey(commitPathRecordedKeyPrefix, req.ToolUseID, req.Payload),
+		event.FieldIdempotencyKey: recordedKey,
 		event.FieldRepo:           run.Repo,
 		event.FieldCommitSHA:      result.CommitSHA,
 		event.FieldTreeHash:       parsed.Tree,
@@ -402,7 +425,7 @@ func SignPayloadForGateway(
 		return commitpath.SignResponse{}, err
 	}
 
-	return commitpath.SignResponse{Signature: result.Signature, Status: result.Status}, nil
+	return result.Response, nil
 }
 
 // messageCarriesTrailers reports whether message's tail is exactly want,
@@ -479,6 +502,7 @@ func commitPathPatchID(ctx context.Context, worktree, tree string, parents []str
 const (
 	commitPathIntentKeyPrefix   = "commit_sign_payload/intent/"
 	commitPathRecordedKeyPrefix = "commit_sign_payload/recorded/"
+	commitPathReplyKeyPrefix    = "commit_sign_payload/reply/"
 	commitPathAdoptedKeyPrefix  = "commit_sign_payload/adopted/"
 )
 

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	svidv1 "github.com/spiffe/spire-api-sdk/proto/spire/api/server/svid/v1"
 	"github.com/spiffe/spire-api-sdk/proto/spire/api/types"
 	"google.golang.org/grpc"
@@ -164,14 +163,6 @@ type CredentialConfig struct {
 	// withdrew may still be restored here. See RegisterAgentConfig.AbandonAfter
 	// for why a horizon exists at all; zero means none.
 	AbandonAfter time.Duration
-	// RunTokenSecret keys the per-run token this tool requires (runtoken.go).
-	//
-	// EMPTY MEANS NO AUTHENTICATION, and that is the state every deployment
-	// before this was in: a run id is public, so anything that could reach this
-	// listener could mint any agent's credential. Set it and the token becomes
-	// mandatory. Left empty the tool behaves exactly as it did, so enabling it
-	// is an operator's decision and not a silent break of every running agent.
-	RunTokenSecret string
 	// Minter mints the JWT-SVID. Required.
 	Minter CredentialMinter
 	// Ledger records the issuance. Required — I3 admits no action without a
@@ -192,7 +183,6 @@ type credentialService struct {
 	runs      CredentialRuns
 	entries   CredentialEntries
 	restorer  CredentialRestorer
-	runSecret string
 	abandon   time.Duration
 	minter    CredentialMinter
 	ledger    CredentialLedger
@@ -242,7 +232,6 @@ func ConfigureGetCredential(cfg CredentialConfig) error {
 		runs:      cfg.Runs,
 		entries:   cfg.Entries,
 		restorer:  cfg.Restorer,
-		runSecret: cfg.RunTokenSecret,
 		abandon:   cfg.AbandonAfter,
 		minter:    cfg.Minter,
 		ledger:    cfg.Ledger,
@@ -257,11 +246,6 @@ func ConfigureGetCredential(cfg CredentialConfig) error {
 type getCredentialIn struct {
 	RunID    string `json:"run_id"`
 	Audience string `json:"audience"`
-	// RunToken is the secret register_agent handed this run once. Required
-	// when the deployment configures RunTokenSecret; ignored when it does not.
-	// Tool ARGUMENTS are additive and are not a protected surface (doc 08); the
-	// tool name and its error classes are, and neither moves.
-	RunToken string `json:"run_token,omitempty"`
 }
 
 // getCredentialOut is IP §4's result shape, exactly: {jwt_svid, expires_at}.
@@ -276,18 +260,7 @@ type getCredentialOut struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
-func init() { RegisterTool(ToolGetCredential, bindGetCredential) }
-
-func bindGetCredential(s *Server) error {
-	return Bind(s, &sdk.Tool{
-		Name: string(ToolGetCredential),
-		Description: wireDeprecated("Issue a JWT-SVID for one agent run, bound to one audience. " +
-			"The credential belongs to the run it was issued for and to no other; " +
-			"it is short-lived and is re-fetched rather than extended."),
-	}, getCredential)
-}
-
-func getCredential(ctx context.Context, _ *sdk.CallToolRequest, in getCredentialIn) (getCredentialOut, error) {
+func getCredential(ctx context.Context, in getCredentialIn) (getCredentialOut, error) {
 	svc := installed(&active.credential)
 	if svc == nil {
 		// Alert-level: a bound tool with no dependencies behind it is a defect
@@ -318,18 +291,6 @@ func (c *credentialService) issue(ctx context.Context, in getCredentialIn) (getC
 	// Gate 3 — the run exists and has not been retired. The ledger is what
 	// knows the difference between a run that was retired and one that never
 	// existed; SPIRE cannot tell them apart, because both have no entry.
-	// Gate 0 — the run's own token, when the deployment requires one.
-	//
-	// Before every other gate on purpose. The gates below report whether a run
-	// exists, whether it was retired and when: answered for an unauthenticated
-	// caller they are an oracle over every run id read off a commit trailer.
-	// One refusal, before anything is looked up, tells a caller nothing it did
-	// not already know.
-	if c.runSecret != "" && !RunTokenValid(c.runSecret, in.RunID, in.RunToken) {
-		return getCredentialOut{}, Errorf(ClassRunNotFound, in.RunID,
-			"no run %q", in.RunID)
-	}
-
 	run, found, err := c.runs.CredentialRun(ctx, in.RunID)
 	if err != nil {
 		return getCredentialOut{}, credentialLedgerError(in.RunID, err)

@@ -9,15 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
 )
 
 // observe_tool_call — RM-127 (#206), E11. doc 01 §4:
 //
-//	observe_tool_call(run_id, tool, body, run_token?) → {digest, stored}.
+//	observe_tool_call(run_id, tool, body) → {digest, stored}.
 //	Digests the body, stores it under the MCP's local volume, and appends the
 //	`tool_call` event.
 //
@@ -61,14 +59,6 @@ import (
 // while ADR-0004 equally requires the KEY on the `tool_call` it appends. Both
 // are satisfied by deriving the key from the pair: see observeIdempotencyKey.
 //
-// # The run token, and the refusal that is not an oracle
-//
-// get_credential's, unchanged and from the one implementation of it. A run_id
-// is public — it is in the `Agent-Run` trailer of every commit — so an unknown
-// run and a bad token are answered with the same class and the same message,
-// before the run directory is consulted at all. Answered differently, this
-// tool would tell an unauthenticated caller which run ids are real.
-//
 // # session_id is deprecated — ADR-0071
 //
 // RM-142 (#226) let a call name a SESSION instead of a run, registering an
@@ -90,8 +80,6 @@ import (
 // The reverse leftover is harmless and deliberate: a body whose append then
 // failed is an unreferenced file that no reader opens and the retention window
 // collects.
-
-func init() { RegisterTool(ToolObserveToolCall, bindObserveToolCall) }
 
 // MaxObservedBodyBytes bounds one body.
 //
@@ -142,9 +130,6 @@ type observeToolCallIn struct {
 	// Body is the observed call's own bytes. It is digested, written to the
 	// volume, and sent nowhere.
 	Body string `json:"body"`
-	// RunToken is the secret register_agent handed this run once. Required
-	// when the deployment configures RunTokenSecret.
-	RunToken string `json:"run_token,omitempty"`
 
 	// SessionID, CWD, AgentType and ParentSessionID named a run through
 	// observe_session's start (RM-142, RM-156). That start is deprecated
@@ -209,20 +194,14 @@ type ObserveToolCallConfig struct {
 	// any of them. Refusing at start-up is the same reading of I3 that makes
 	// Ledger required.
 	BodyDir string
-	// RunTokenSecret keys the per-run token this tool requires (runtoken.go).
-	// Empty means no authentication, exactly as it does for get_credential:
-	// enabling it is an operator's decision, not a silent break of every
-	// running shim.
-	RunTokenSecret string
 }
 
 // observeService is the configured tool.
 type observeService struct {
-	runs      CredentialRuns
-	ledger    ObserveToolCallLedger
-	idem      *IdempotencyStore
-	bodyDir   string
-	runSecret string
+	runs    CredentialRuns
+	ledger  ObserveToolCallLedger
+	idem    *IdempotencyStore
+	bodyDir string
 }
 
 // ConfigureObserveToolCall installs the dependencies observe_tool_call runs on
@@ -249,11 +228,10 @@ func ConfigureObserveToolCall(cfg ObserveToolCallConfig) (func(), error) {
 	}
 
 	svc := &observeService{
-		runs:      cfg.Runs,
-		ledger:    cfg.Ledger,
-		idem:      cfg.Idempotency,
-		bodyDir:   cfg.BodyDir,
-		runSecret: cfg.RunTokenSecret,
+		runs:    cfg.Runs,
+		ledger:  cfg.Ledger,
+		idem:    cfg.Idempotency,
+		bodyDir: cfg.BodyDir,
 	}
 	return install(&active.observe, svc), nil
 }
@@ -263,20 +241,7 @@ func observeMisconfigured(detail string) error {
 	return Errorf(ClassInvariantViolation, "", "observe_tool_call configuration: %s", detail)
 }
 
-func bindObserveToolCall(s *Server) error {
-	return Bind(s, &sdk.Tool{
-		Name: string(ToolObserveToolCall),
-		Description: wireDeprecated("Record one tool call a harness OBSERVED, with its body. " +
-			"The body is digested and written to the MCP's own local volume and is " +
-			"never sent anywhere; the event carries the digest and the tool name only. " +
-			"The same body observed twice for one run is one event. Name the run with " +
-			"run_id. session_id, cwd, agent_type and parent_session_id are deprecated " +
-			"(ADR-0071): a call that sends session_id is refused, and they are removed at " +
-			"the next major release."),
-	}, observeToolCall)
-}
-
-func observeToolCall(ctx context.Context, _ *sdk.CallToolRequest, in observeToolCallIn) (observeToolCallOut, error) {
+func observeToolCall(ctx context.Context, in observeToolCallIn) (observeToolCallOut, error) {
 	svc := installed(&active.observe)
 	if svc == nil {
 		// Alert-level: a bound tool with no dependencies behind it is a defect
@@ -298,19 +263,7 @@ func (c *observeService) observe(ctx context.Context, in observeToolCallIn) (obs
 		return observeToolCallOut{}, err
 	}
 
-	// Gate 2 — the run's own token, when the deployment requires one.
-	//
-	// Before every gate that touches state, and answered identically to an
-	// unknown run: get_credential's rule, its message and its class. The gates
-	// below report whether a run exists and whether it was retired, which for
-	// an unauthenticated caller would be an oracle over every run id read off
-	// a commit trailer.
-	if c.runSecret != "" && !RunTokenValid(c.runSecret, in.RunID, in.RunToken) {
-		return observeToolCallOut{}, Errorf(ClassRunNotFound, in.RunID,
-			"no run %q", in.RunID)
-	}
-
-	// Gate 3 — the tool that was invoked (ADR-0021).
+	// Gate 2 — the tool that was invoked (ADR-0021).
 	toolName, err := observeToolName(in.RunID, in.Tool)
 	if err != nil {
 		return observeToolCallOut{}, err
@@ -369,7 +322,7 @@ func observeNamedIdentity(in observeToolCallIn) error {
 	if in.SessionID != "" {
 		return Errorf(ClassInvariantViolation, "",
 			"session_id names a session through %s, which is deprecated (%s) and registers "+
-				"nothing. Name the run with run_id", ToolObserveSession, deprecatedADR)
+				"nothing. Name the run with run_id", ToolObserveSession, "ADR-0071")
 	}
 	if in.RunID == "" {
 		// INVARIANT_VIOLATION and not RUN_NOT_FOUND. RUN_NOT_FOUND says "the

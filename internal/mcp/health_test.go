@@ -107,7 +107,7 @@ func TestMCP012ReadinessNamesTheFailingDependency(t *testing.T) {
 			Identities:     identities,
 			Ledger:         store,
 			Sigstore:       s.probe(t),
-			Tools:          healthTestServer(t),
+			Tools:          healthHistoricalTools{},
 			Timeout:        20 * time.Second,
 			ClockSkewBound: 5 * time.Second,
 			Version:        "mcp-012",
@@ -341,15 +341,6 @@ func healthDump(r Readiness) string {
 		return fmt.Sprintf("%+v", r)
 	}
 	return string(b)
-}
-
-func healthTestServer(t *testing.T) *Server {
-	t.Helper()
-	s, err := New(Config{Version: "mcp-012"})
-	if err != nil {
-		t.Fatalf("mcp.New: %v", err)
-	}
-	return s
 }
 
 // ---------------------------------------------------------------------------
@@ -658,7 +649,7 @@ func TestLivenessIgnoresDependencies(t *testing.T) {
 	led := &healthFakeLedger{err: down}
 	sigs := &healthFakeSigstore{signing: down, transparency: down}
 
-	srv := healthTestServer(t)
+	srv := healthHistoricalTools{}
 	h := healthWithFakes(t, HealthConfig{
 		Identities: idents, Ledger: led, Sigstore: sigs, Tools: srv, Version: "v-live",
 	})
@@ -682,7 +673,7 @@ func TestLivenessIgnoresDependencies(t *testing.T) {
 
 func TestReadinessSurfacesTheIncompleteToolSurface(t *testing.T) {
 	t.Parallel()
-	srv := healthTestServer(t)
+	srv := healthHistoricalTools{}
 	h := healthWithFakes(t, HealthConfig{Tools: srv})
 
 	r := h.Ready(t.Context())
@@ -717,7 +708,7 @@ func TestReadinessWireShape(t *testing.T) {
 			Class: ledger.ClassLedgerUnavailable, Op: "head", Retryable: true,
 			Err: errors.New("connection refused"),
 		}},
-		Tools:          healthTestServer(t),
+		Tools:          healthHistoricalTools{},
 		ClockSkewBound: 5 * time.Second,
 		Version:        "v-wire",
 	})
@@ -787,7 +778,7 @@ func TestReadinessWireShape(t *testing.T) {
 
 func TestLivenessWireShape(t *testing.T) {
 	t.Parallel()
-	h := healthWithFakes(t, HealthConfig{Tools: healthTestServer(t), Version: "v-live"})
+	h := healthWithFakes(t, HealthConfig{Tools: healthHistoricalTools{}, Version: "v-live"})
 	raw, err := json.Marshal(h.Live())
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -1367,3 +1358,8 @@ func TestENG013ReadinessOmitsRetiredAdminCredential(t *testing.T) {
 		t.Fatal("readiness still reports the retired admin credential")
 	}
 }
+
+type healthHistoricalTools struct{}
+
+func (healthHistoricalTools) BoundTools() []ToolName   { return []ToolName{ToolRegisterAgent} }
+func (healthHistoricalTools) MissingTools() []ToolName { return []ToolName{ToolSignCommit} }
