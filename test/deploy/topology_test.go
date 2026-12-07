@@ -61,7 +61,6 @@ var doc05Rows = []struct {
 	// The dashboard row is one service since #475: `innsegl api` serves the
 	// UI, the read-only query API and the proof BFF.
 	{"innsegl-api", "read-only UI and BFF proof checks"},
-	{"demo-agent", "scripted agent that registers, commits and retires"},
 }
 
 func TestOPS007TheComposeStackShipsEveryDoc05Row(t *testing.T) {
@@ -83,11 +82,11 @@ func TestOPS007TheComposeStackShipsEveryDoc05Row(t *testing.T) {
 		missing = append(missing, row.service+" ("+row.role+")")
 	}
 	if len(missing) > 0 {
-		t.Errorf("doc 05 §1 names twelve services; %d of them are not compose "+
+		t.Errorf("doc 05 §1 names %d services; %d of them are not compose "+
 			"services in %v:\n  %s\n\nA reference deployment missing its own "+
 			"components is one nobody can point at, and every suite that needs "+
 			"one builds it ad hoc instead (#109).",
-			len(missing), composeFiles, strings.Join(missing, "\n  "))
+			len(doc05Rows), len(missing), composeFiles, strings.Join(missing, "\n  "))
 	}
 }
 

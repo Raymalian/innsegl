@@ -87,8 +87,8 @@ Deprecations are announced here one minor release ahead of removal.
 - The commit hook passes the signing configuration as `git -c` options placed
   before the commit subcommand, not as `GIT_CONFIG_COUNT` variables, which a
   harness's worktree-isolation guard refuses (#554).
-- The commit path signs on a core with no `-workspace`. `-workspace` now only
-  configures the deprecated `sign_commit` tool (#555).
+- The commit path signs on the core using the commit payload and the author
+  policy. Checkout contents stay with the client (#555, ADR-0084).
 - The gateway's refusals that name `innsegl retire` say it runs on the core
   host, with `make innsegl-retire RUN=<run_id>`.
 - **`innsegl retire` runs on the core** (ADR-0077): `docker exec innsegl-core
@@ -111,26 +111,16 @@ Deprecations are announced here one minor release ahead of removal.
   there is no migration; after `v0.1.0` the same change would be a major
   release with a migration attestation.
 
-### Deprecated
-
-- **The MCP wire surface** (ADR-0077). innsegl's gateway and commit hook call the
-  engine in process, and no shipped client calls the eight tools over the wire.
-  Every tool's description now begins with the same deprecation sentence. All
-  eight stay bound, with their arguments, results and error classes unchanged,
-  and the six working tools keep working. **The wire binding, both MCP
-  listeners and the admin credential are removed at the next major release.**
-- **`describe_workspace` and `observe_session`** (ADR-0071). Both read a
-  projects folder mounted into the core, and the core mounts none: it reads
-  repositories only from its mirror (ADR-0065). Their names are a protected
-  surface, so both stay advertised, with their argument and result shapes
-  unchanged, and refuse every call with `INVARIANT_VIOLATION` and a message
-  naming the ADR. **They are removed at the next major release.**
-  `observe_tool_call`'s `session_id`, `cwd`, `agent_type` and
-  `parent_session_id` arguments went through `observe_session`; a call that
-  sends `session_id` is refused the same way, and the four are removed with
-  it. Name the run with `run_id`.
-
 ### Removed
+
+- **MCP wire API** ([ADR-0084](docs/adr/0084-the-mcp-wire-is-removed.md)).
+  The core no longer opens an MCP listener or advertises the eight tools.
+  Remove any manual Innsegl MCP server entry and the retired `-listen`,
+  `-lifecycle-on-agent-listener`, `-session-timeout`, `-trusted-origins`,
+  `-run-token-secret`, `-workspace`, and the fixed-author serve options. The gateway and Git commit hook
+  call the engine in process. Existing signed commits, ledger records,
+  and historical idempotency keys remain valid. This removal follows the
+  pre-1.0 major-release procedure. The event schema is unchanged.
 
 - The implementation behind `describe_workspace` and `observe_session`, and
   what configured it (ADR-0071): `innsegl serve`'s `-host-projects`,

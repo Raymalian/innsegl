@@ -47,7 +47,7 @@ func TestOPS174ASecondMachineEnrolsWorksAndIsRefusedOnceRevoked(t *testing.T) {
 		}
 	}))
 	t.Cleanup(ready.Close)
-	t.Setenv(envMCPHealthListen, strings.TrimPrefix(ready.URL, "http://"))
+	t.Setenv(envCoreHealthListen, strings.TrimPrefix(ready.URL, "http://"))
 
 	g := startHostedGateway(t, f)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

@@ -7,14 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/identity"
@@ -331,21 +327,6 @@ func (e *raEnv) runRegisteredFor(t *testing.T, runID string) []event.Fields {
 	return out
 }
 
-// raServe binds register_agent through the seam of ADR-0016 §5 and serves it
-// over the real HTTP transport, so what a test calls is what an agent calls.
-func raServe(t *testing.T) *sdk.ClientSession {
-	t.Helper()
-	withEmptyToolRegistry(t)
-	RegisterTool(ToolRegisterAgent, bindRegisterAgent)
-	srv, err := New(Config{Version: "v0.0.0-test"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-	return connect(t, httpSrv.URL)
-}
-
 func raArgs(key string) map[string]any {
 	return map[string]any{
 		"agent_type":      raAgentType,
@@ -358,13 +339,11 @@ func raArgs(key string) map[string]any {
 	}
 }
 
-func raCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk.CallToolResult {
+func raCall(t *testing.T, args map[string]any) *engineTestResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := session.CallTool(ctx, &sdk.CallToolParams{
-		Name: string(ToolRegisterAgent), Arguments: args,
-	})
+	res, err := callEngineForTest(ctx, registerAgent, args)
 	if err != nil {
 		t.Fatalf("tools/call register_agent: %v", err)
 	}
@@ -372,9 +351,9 @@ func raCall(t *testing.T, session *sdk.ClientSession, args map[string]any) *sdk.
 }
 
 // raCallOK decodes a successful reply into IP §4's documented result shape.
-func raCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) registerAgentOut {
+func raCallOK(t *testing.T, args map[string]any) registerAgentOut {
 	t.Helper()
-	res := raCall(t, session, args)
+	res := raCall(t, args)
 	if res.IsError {
 		t.Fatalf("register_agent failed: %#v", res.StructuredContent)
 	}
@@ -390,9 +369,9 @@ func raCallOK(t *testing.T, session *sdk.ClientSession, args map[string]any) reg
 }
 
 // raCallFail returns the IP §4 structured error a failing call produced.
-func raCallFail(t *testing.T, session *sdk.ClientSession, args map[string]any) map[string]any {
+func raCallFail(t *testing.T, args map[string]any) map[string]any {
 	t.Helper()
-	res := raCall(t, session, args)
+	res := raCall(t, args)
 	if !res.IsError {
 		t.Fatalf("register_agent succeeded where it had to fail: %#v", res.StructuredContent)
 	}
@@ -418,9 +397,8 @@ func raWireMembers(t *testing.T, wire map[string]any) []string {
 // {spiffe_id, run_id, expires_at}.
 func TestMCP001RegisterAgentReturnsTheDocumentedShape(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
 
-	res := raCall(t, session, raArgs("reg-mcp-001"))
+	res := raCall(t, raArgs("reg-mcp-001"))
 	if res.IsError {
 		t.Fatalf("register_agent failed on valid input: %#v", res.StructuredContent)
 	}
@@ -445,7 +423,7 @@ func TestMCP001RegisterAgentReturnsTheDocumentedShape(t *testing.T) {
 		t.FailNow()
 	}
 
-	out := raCallOK(t, session, raArgs("reg-mcp-001"))
+	out := raCallOK(t, raArgs("reg-mcp-001"))
 	if err := event.ValidateIdentifier(out.RunID); err != nil {
 		t.Errorf("run_id %q is not doc 02 §5's identifier: %v", out.RunID, err)
 	}
@@ -468,71 +446,6 @@ func TestMCP001RegisterAgentReturnsTheDocumentedShape(t *testing.T) {
 	}
 }
 
-// TestMCP001RegisterAgentAdvertisesTheDocumentedSchemas: the shape a client
-// reads off tools/list is IP §4's, in and out.
-func TestMCP001RegisterAgentAdvertisesTheDocumentedSchemas(t *testing.T) {
-	raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
-	var tool *sdk.Tool
-	for _, candidate := range res.Tools {
-		if candidate.Name == string(ToolRegisterAgent) {
-			tool = candidate
-		}
-	}
-	if tool == nil {
-		t.Fatalf("tools/list does not advertise register_agent: %+v", res.Tools)
-	}
-	// IP §4's three, plus the three ADR-0045 adds. The ADR says why that is
-	// allowed where a renamed tool would not be: "Tool names and error classes
-	// are protected; arguments are additive, so this is not itself a protected
-	// surface change."
-	//
-	// The OUTPUT now carries a fourth, `run_token`, and that is a change to IP
-	// §4 rather than an inference from it: the operator amended line 76 to
-	// admit it. The compatibility argument is the one ADR-0045 already made for
-	// arguments — a client written against version 1 still reads every field it
-	// expects, and one that does not know `run_token` simply does not send it,
-	// which is exactly the deployment that configures no secret. It is OPTIONAL
-	// in the schema for that reason.
-	assertSchemaProperties(t, "inputSchema", tool.InputSchema,
-		[]string{"agent_type", "task_id", "idempotency_key", "repo", "branch", "parent_run_id"})
-	assertSchemaProperties(t, "outputSchema", tool.OutputSchema,
-		[]string{"spiffe_id", "run_id", "expires_at", "run_token"})
-}
-
-// assertSchemaProperties reads the advertised schema the way a client does —
-// as JSON off the wire — and holds its property names to IP §4's list.
-func assertSchemaProperties(t *testing.T, what string, schema any, want []string) {
-	t.Helper()
-	raw, err := json.Marshal(schema)
-	if err != nil {
-		t.Fatalf("re-encoding %s: %v", what, err)
-	}
-	var decoded struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decoding %s %s: %v", what, raw, err)
-	}
-	for _, name := range want {
-		if _, present := decoded.Properties[name]; !present {
-			t.Errorf("%s has no %q; IP §4 names it (schema: %s)", what, name, raw)
-		}
-	}
-	for name := range decoded.Properties {
-		if !slices.Contains(want, name) {
-			t.Errorf("%s carries %q; IP §4 names %v and no more", what, name, want)
-		}
-	}
-}
-
 // TestMCP007SameKeyIsOneIdentityAndOneEvent. Doc 07 MCP-007: "register_agent
 // same idempotency_key twice → Same run_id and spiffe_id; exactly one SPIRE
 // entry and one run_registered event." IP §6.6.
@@ -542,10 +455,10 @@ func assertSchemaProperties(t *testing.T, what string, schema any, want []string
 // created anything at all.
 func TestMCP007SameKeyIsOneIdentityAndOneEvent(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-mcp-007"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 
 	// The bite: prove the first call really minted something.
 	if got := env.identities.entryCount(); got != 1 {
@@ -575,7 +488,7 @@ func TestMCP007SameKeyIsOneIdentityAndOneEvent(t *testing.T) {
 	}
 
 	// Replay the identical request under the identical key.
-	second := raCallOK(t, session, raArgs(key))
+	second := raCallOK(t, raArgs(key))
 
 	if second.RunID != first.RunID {
 		t.Errorf("run_id: replay returned %q, first call returned %q — that is a second identity",
@@ -610,7 +523,7 @@ func TestMCP007ATakenOverClaimStillMintsOneIdentity(t *testing.T) {
 	// A zero lease makes every claim immediately takeable, which is the state
 	// a crashed replica leaves.
 	env := raSetup(t, 0, nil)
-	session := raServe(t)
+
 	const key = "reg-mcp-007-takeover"
 
 	env.identities.mu.Lock()
@@ -633,9 +546,7 @@ func TestMCP007ATakenOverClaimStillMintsOneIdentity(t *testing.T) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			res, err := session.CallTool(ctx, &sdk.CallToolParams{
-				Name: string(ToolRegisterAgent), Arguments: raArgs(key),
-			})
+			res, err := callEngineForTest(ctx, registerAgent, raArgs(key))
 			if err != nil {
 				results <- reply{err: err}
 				return
@@ -738,7 +649,7 @@ func raWireClass(t *testing.T, wire map[string]any, class Class, retryable bool)
 // the ledger and no identity exists.
 func TestRegisterAgentRecordsBeforeItMintsWhenSPIREIsDown(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-spire-down"
 
 	env.identities.mu.Lock()
@@ -748,7 +659,7 @@ func TestRegisterAgentRecordsBeforeItMintsWhenSPIREIsDown(t *testing.T) {
 	}
 	env.identities.mu.Unlock()
 
-	wire := raCallFail(t, session, raArgs(key))
+	wire := raCallFail(t, raArgs(key))
 	raWireClass(t, wire, ClassIdentityUnavailable, true)
 
 	if got := env.identities.entryCount(); got != 0 {
@@ -766,14 +677,13 @@ func TestRegisterAgentRecordsBeforeItMintsWhenSPIREIsDown(t *testing.T) {
 // all.
 func TestRegisterAgentFailsClosedWhenTheLedgerIsDown(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
 
 	// Only the ledger's pool is closed. The idempotency store has its own
 	// pool and stays up, so what is under test is a ledger outage and not a
 	// database outage.
 	env.ledger.Close()
 
-	wire := raCallFail(t, session, raArgs("reg-ledger-down"))
+	wire := raCallFail(t, raArgs("reg-ledger-down"))
 	raWireClass(t, wire, ClassLedgerUnavailable, true)
 
 	if got := env.identities.registerAttempts(); got != 0 {
@@ -788,9 +698,8 @@ func TestRegisterAgentReportsAnUnclassifiedLedgerFailure(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Ledger = raFailingLedger{err: errors.New("a ledger failure nobody classified")}
 	})
-	session := raServe(t)
 
-	wire := raCallFail(t, session, raArgs("reg-ledger-unclassified"))
+	wire := raCallFail(t, raArgs("reg-ledger-unclassified"))
 	raWireClass(t, wire, ClassInvariantViolation, false)
 	if got := env.identities.registerAttempts(); got != 0 {
 		t.Errorf("SPIRE saw %d RegisterRun attempts, want 0", got)
@@ -802,7 +711,6 @@ func TestRegisterAgentReportsAnUnclassifiedLedgerFailure(t *testing.T) {
 // cannot be one is refused before anything is recorded or minted.
 func TestRegisterAgentRefusesArgumentsThatCannotNameARun(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
 
 	cases := []struct {
 		name string
@@ -828,7 +736,7 @@ func TestRegisterAgentRefusesArgumentsThatCannotNameARun(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			wire := raCallFail(t, session, tc.args)
+			wire := raCallFail(t, tc.args)
 			raWireClass(t, wire, ClassInvariantViolation, false)
 		})
 	}
@@ -849,12 +757,12 @@ func TestRegisterAgentRefusesArgumentsThatCannotNameARun(t *testing.T) {
 // answered.
 func TestRegisterAgentRefusesAKeyThatNamesADifferentRequest(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-same-key-other-request"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 
-	wire := raCallFail(t, session, map[string]any{
+	wire := raCallFail(t, map[string]any{
 		"agent_type": "other-agent", "task_id": raTaskID, "idempotency_key": key,
 	})
 	raWireClass(t, wire, ClassDuplicateRequest, false)
@@ -880,8 +788,7 @@ func TestRegisterAgentIsNotServedUntilItIsConfigured(t *testing.T) {
 		registerAgentState.mu.Unlock()
 	})
 
-	session := raServe(t)
-	wire := raCallFail(t, session, raArgs("reg-unconfigured"))
+	wire := raCallFail(t, raArgs("reg-unconfigured"))
 	raWireClass(t, wire, ClassInvariantViolation, false)
 }
 
@@ -948,9 +855,8 @@ func TestRegisterAgentRefusesATrustDomainThatIsNotOne(t *testing.T) {
 	env.identities.mu.Lock()
 	env.identities.trustDomain = "INNSEGL.dev"
 	env.identities.mu.Unlock()
-	session := raServe(t)
 
-	wire := raCallFail(t, session, raArgs("reg-bad-trust-domain"))
+	wire := raCallFail(t, raArgs("reg-bad-trust-domain"))
 	raWireClass(t, wire, ClassInvariantViolation, false)
 
 	n, err := env.ledger.Count(context.Background())
@@ -967,7 +873,7 @@ func TestRegisterAgentRefusesATrustDomainThatIsNotOne(t *testing.T) {
 // failure. The reply names the entry that exists.
 func TestRegisterAgentAdoptsTheEntryItAlreadyCreated(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-adopt"
 
 	// SPIRE already holds this run's entry and says so, which is what it does
@@ -981,7 +887,7 @@ func TestRegisterAgentAdoptsTheEntryItAlreadyCreated(t *testing.T) {
 	}
 	env.identities.mu.Unlock()
 
-	out := raCallOK(t, session, raArgs(key))
+	out := raCallOK(t, raArgs(key))
 	if out.RunID != raRunID(key) {
 		t.Errorf("run_id = %q, want the derived %q", out.RunID, raRunID(key))
 	}
@@ -1006,7 +912,6 @@ func TestRegisterAgentAdoptsTheEntryItAlreadyCreated(t *testing.T) {
 // TestRegisterAgentReportsALookupFailureAfterADuplicate.
 func TestRegisterAgentReportsALookupFailureAfterADuplicate(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
 
 	env.identities.mu.Lock()
 	env.identities.registerErr = &spire.Error{
@@ -1018,7 +923,7 @@ func TestRegisterAgentReportsALookupFailureAfterADuplicate(t *testing.T) {
 	}
 	env.identities.mu.Unlock()
 
-	wire := raCallFail(t, session, raArgs("reg-lookup-fails"))
+	wire := raCallFail(t, raArgs("reg-lookup-fails"))
 	raWireClass(t, wire, ClassIdentityUnavailable, true)
 }
 
@@ -1029,7 +934,6 @@ func TestRegisterAgentReportsALookupFailureAfterADuplicate(t *testing.T) {
 // identity.
 func TestRegisterAgentRefusesToResurrectARetiredRun(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
 
 	env.identities.mu.Lock()
 	env.identities.registerErr = &spire.Error{
@@ -1038,7 +942,7 @@ func TestRegisterAgentRefusesToResurrectARetiredRun(t *testing.T) {
 	env.identities.forgetOnLookup = true
 	env.identities.mu.Unlock()
 
-	wire := raCallFail(t, session, raArgs("reg-retired"))
+	wire := raCallFail(t, raArgs("reg-retired"))
 	raWireClass(t, wire, ClassRunAlreadyRetired, false)
 	if got := env.identities.entryCount(); got != 0 {
 		t.Errorf("SPIRE holds %d entries, want 0: a retired run is not re-registered", got)
@@ -1050,7 +954,7 @@ func TestRegisterAgentRefusesToResurrectARetiredRun(t *testing.T) {
 // rather than handing back a zero-valued identity.
 func TestRegisterAgentRefusesAStoredReplyItCannotRead(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-unreadable-reply"
 
 	call := Call{
@@ -1072,7 +976,7 @@ func TestRegisterAgentRefusesAStoredReplyItCannotRead(t *testing.T) {
 		t.Fatalf("seeding a completed row: %v", err)
 	}
 
-	wire := raCallFail(t, session, raArgs(key))
+	wire := raCallFail(t, raArgs(key))
 	raWireClass(t, wire, ClassInvariantViolation, false)
 	if got := env.identities.registerAttempts(); got != 0 {
 		t.Errorf("SPIRE saw %d RegisterRun attempts, want 0", got)
@@ -1088,11 +992,11 @@ func TestRegisterAgentTakesItsSelectorsAndClockFromTheConfiguration(t *testing.T
 		cfg.Selectors = func(spire.RunRef) []spire.Selector { return custom }
 		cfg.Now = nil
 	})
-	session := raServe(t)
+
 	const key = "reg-custom-selectors"
 
 	before := time.Now().UTC()
-	out := raCallOK(t, session, raArgs(key))
+	out := raCallOK(t, raArgs(key))
 
 	env.identities.mu.Lock()
 	entry := env.identities.entries[out.SPIFFEID]
@@ -1132,8 +1036,8 @@ func TestRegisterAgentCreatesTheEntryWithOnlyTheRunSelector(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Selectors = nil
 	})
-	session := raServe(t)
-	out := raCallOK(t, session, raArgs("reg-adr-0053"))
+
+	out := raCallOK(t, raArgs("reg-adr-0053"))
 
 	env.identities.mu.Lock()
 	entry := env.identities.entries[out.SPIFFEID]
@@ -1279,10 +1183,10 @@ func (f *raSPIRE) reapAll() {
 // Healing is a repair to SPIRE, not a recomputation of the answer.
 func TestRegisterAgentReplayRestoresAReapedEntry(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-resume-after-reap"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 	if env.identities.entryCount() != 1 {
 		t.Fatalf("SPIRE holds %d entries after registration, want 1", env.identities.entryCount())
@@ -1296,7 +1200,7 @@ func TestRegisterAgentReplayRestoresAReapedEntry(t *testing.T) {
 	}
 
 	// The session resumes and re-registers under the same key.
-	second := raCallOK(t, session, raArgs(key))
+	second := raCallOK(t, raArgs(key))
 
 	if second.RunID != first.RunID {
 		t.Fatalf("resuming returned run %q, want the original %q — a fresh run for a task "+
@@ -1326,17 +1230,17 @@ func TestRegisterAgentReplayRestoresAReapedEntry(t *testing.T) {
 // MCP-009 asks every tool to agree about.
 func TestRegisterAgentReplayNeverResurrectsARetiredRun(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-no-resurrection"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 
 	// Retirement: the entry is deleted on purpose, and the directory says so.
 	env.identities.reapAll()
 	env.runs.retire(first.RunID, time.Date(2026, 8, 29, 10, 0, 0, 0, time.UTC))
 
-	second := raCallOK(t, session, raArgs(key))
+	second := raCallOK(t, raArgs(key))
 
 	if second.RunID != first.RunID {
 		t.Errorf("the replay returned run %q, want the recorded %q", second.RunID, first.RunID)
@@ -1353,14 +1257,14 @@ func TestRegisterAgentReplayNeverResurrectsARetiredRun(t *testing.T) {
 // assertion true.
 func TestRegisterAgentReplayLeavesAHealthyEntryAlone(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-healthy-replay"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 	before := env.identities.registerAttempts()
 
-	raCallOK(t, session, raArgs(key))
+	raCallOK(t, raArgs(key))
 
 	if got := env.identities.registerAttempts(); got != before {
 		t.Errorf("a replay with a healthy entry made %d RegisterRun attempts, want %d — "+
@@ -1378,15 +1282,15 @@ func TestRegisterAgentReplayLeavesAHealthyEntryAlone(t *testing.T) {
 // A directory that cannot be asked is not an answer that the run is healthy.
 func TestRegisterAgentReplaySurfacesADirectoryFailure(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-directory-down"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 	env.identities.reapAll()
 	env.runs.err = errors.New("the ledger is unreachable")
 
-	wire := raCallFail(t, session, raArgs(key))
+	wire := raCallFail(t, raArgs(key))
 	if wire == nil {
 		t.Fatal("a replay whose directory was unreachable succeeded; the entry is still gone")
 	}
@@ -1395,15 +1299,15 @@ func TestRegisterAgentReplaySurfacesADirectoryFailure(t *testing.T) {
 // A SPIRE that cannot be asked whether an entry exists is likewise not an answer.
 func TestRegisterAgentReplaySurfacesALookupFailure(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-lookup-down"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 	env.identities.reapAll()
 	env.identities.lookupErr = errors.New("spire-server is unreachable")
 
-	if wire := raCallFail(t, session, raArgs(key)); wire == nil {
+	if wire := raCallFail(t, raArgs(key)); wire == nil {
 		t.Fatal("a replay whose SPIRE lookup failed succeeded")
 	}
 }
@@ -1415,15 +1319,15 @@ func TestRegisterAgentReplayDoesNotHealALongAbandonedRun(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.AbandonAfter = 7 * 24 * time.Hour
 	})
-	session := raServe(t)
+
 	const key = "reg-abandoned"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.remember(first.RunID)
 	env.runs.expire(first.RunID, env.clock.at.Add(-30*24*time.Hour))
 	env.identities.reapAll()
 
-	raCallOK(t, session, raArgs(key))
+	raCallOK(t, raArgs(key))
 	if got := env.identities.entryCount(); got != 0 {
 		t.Fatalf("SPIRE holds %d entries after resuming a run abandoned for a month, want 0",
 			got)
@@ -1436,12 +1340,12 @@ func TestRegisterAgentReplayWithoutADirectoryHealsNothing(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, func(cfg *RegisterAgentConfig) {
 		cfg.Runs = nil
 	})
-	session := raServe(t)
+
 	const key = "reg-no-directory"
 
-	raCallOK(t, session, raArgs(key))
+	raCallOK(t, raArgs(key))
 	env.identities.reapAll()
-	raCallOK(t, session, raArgs(key))
+	raCallOK(t, raArgs(key))
 
 	if got := env.identities.entryCount(); got != 0 {
 		t.Fatalf("SPIRE holds %d entries with no run directory wired, want 0", got)
@@ -1458,10 +1362,10 @@ func TestRegisterAgentReplayWithoutADirectoryHealsNothing(t *testing.T) {
 // run_expired records name that second identity.
 func TestRM208AHealRecreatesTheRecordedIdentity(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-heal-after-secret-change"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.rememberAs(first.RunID, first.SPIFFEID)
 
 	// The deployment's pseudonym secret changes, as it did when the identity
@@ -1480,7 +1384,7 @@ func TestRM208AHealRecreatesTheRecordedIdentity(t *testing.T) {
 	t.Cleanup(restore)
 
 	env.identities.reapAll()
-	second := raCallOK(t, session, raArgs(key))
+	second := raCallOK(t, raArgs(key))
 	if second.SPIFFEID != first.SPIFFEID {
 		t.Fatalf("the replay answered %q, want the recorded %q", second.SPIFFEID, first.SPIFFEID)
 	}
@@ -1496,16 +1400,14 @@ func TestRM208AHealRecreatesTheRecordedIdentity(t *testing.T) {
 // identity is not guessed around: the heal refuses and creates nothing.
 func TestRM208AHealRefusesARecordedIdentityItCannotRead(t *testing.T) {
 	env := raSetup(t, DefaultIdempotencyLease, nil)
-	session := raServe(t)
+
 	const key = "reg-heal-unreadable-identity"
 
-	first := raCallOK(t, session, raArgs(key))
+	first := raCallOK(t, raArgs(key))
 	env.runs.rememberAs(first.RunID, "spiffe://innsegl.dev/not-a-run-identity")
 	env.identities.reapAll()
 
-	res, err := session.CallTool(t.Context(), &sdk.CallToolParams{
-		Name: string(ToolRegisterAgent), Arguments: raArgs(key),
-	})
+	res, err := callEngineForTest(t.Context(), registerAgent, raArgs(key))
 	if err != nil {
 		t.Fatalf("tools/call: %v", err)
 	}

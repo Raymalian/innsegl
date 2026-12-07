@@ -23,7 +23,7 @@ COVERPROFILE := cover.out
 .PHONY: all build install-release client-restart test test-clean lint cover smoke smoke-down spire-up spire-verify \
         spire-down spire-services-up spire-admin-relay-up spire-admin-relay-down \
         sigstore-up rekor-log-up rekor-index-ready sigstore-verify sigstore-down rekor-tlog-id rekor-reindex \
-        innsegl-verify innsegl-canary innsegl-demo innsegl-init \
+        innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
@@ -389,10 +389,9 @@ sigstore-down:
 # this target, or changing what it runs, is a release decision.
 #
 # It runs OPS-004, which boots the reference stack from a copy of the
-# repository's tracked-and-not-ignored files, runs the demo agent against the
-# MCP server over the real transport, and then verifies the resulting commit
-# from a container with the ledger network detached — VER-001's independence
-# property, demonstrated on first contact with the project.
+# repository's tracked-and-not-ignored files, drives a session through the
+# gateway, and verifies the signed commit from a container with the ledger
+# network detached. This proves VER-001's independence property.
 #
 # IT OWNS THE SHIPPED COMPOSE PROJECTS FOR THE LENGTH OF A RUN. To boot from
 # nothing it first takes `innsegl-spire` and `innsegl-sigstore` down WITH THEIR
@@ -405,7 +404,7 @@ sigstore-down:
 # inspection; `make smoke-down` then removes it.
 # ---------------------------------------------------------------------------
 
-## smoke: the fresh-clone contract — boot, run the demo agent, verify detached
+## smoke: the fresh-clone contract — boot, run a gateway session, verify detached
 #
 # THE GUARD RUNS FIRST, AND IT IS INSIDE THE RECIPE RATHER THAN A PREREQUISITE —
 # RM-170 (#275). `innsegl-stack-clean` is itself the `down -v` that #168 is
@@ -416,7 +415,7 @@ sigstore-down:
 smoke:
 	@scripts/test-suite.sh guard test/smoke
 	@$(MAKE) --no-print-directory innsegl-stack-clean
-	go test ./test/smoke -run TestOPS004 -count=1 -v -timeout 40m
+	go test -tags destructive ./test/smoke -run TestOPS004 -count=1 -v -timeout 40m
 
 # `make smoke` owns the shipped compose projects for the length of a run, and
 # since RM-076 (#109) there are THREE of them rather than two.
@@ -439,12 +438,12 @@ innsegl-stack-clean:
 	-@INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose -f deploy/compose/innsegl.yml \
-	  --profile demo --profile canary down -v \
+	  --profile canary down -v \
 	  --remove-orphans >/dev/null 2>&1 || true
 
 ## smoke-down: remove what a kept `make smoke` stack left behind
 smoke-down: innsegl-stack-clean
-	-docker rm --force --volumes innsegl-smoke-mcp innsegl-smoke-ledger-relay innsegl-smoke-postgres
+	-docker rm --force --volumes innsegl-smoke-core innsegl-smoke-ledger-relay innsegl-smoke-postgres
 	-docker network rm innsegl-smoke-ledger
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose -f deploy/compose/sigstore.yml down -v
@@ -469,8 +468,7 @@ INNSEGL_COMPOSE := $(INNSEGL_TRUST_ENV) docker compose $(INNSEGL_FILES)
 # `up` (OPS-165): see COMPOSE_UP.
 INNSEGL_COMPOSE_UP := $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(INNSEGL_FILES)
 
-# The repository the demo agent commits into, as doc 02 §5 spells a repo: an
-# identifier, resolved beneath the deployment's workspace root.
+# Default repository identifier for verifying commits in the legacy workspace.
 DEMO_REPO ?= github.com/innsegl-demo/scratch
 
 # ---------------------------------------------------------------------------
@@ -552,7 +550,6 @@ REPO      ?= $(shell git remote get-url origin 2>/dev/null | sed -e 's|^git@||' 
 # gateway registers and records in process and `innsegl retire` runs on the core
 # (ADR-0077). With it off the identity lifecycle is served on no listener at
 # all. Setting it is an operator's opt-in, reachable on the compose network only.
-INNSEGL_MCP_ADMIN_LISTEN ?=
 
 # THE REAPER IS BACK ON (#180 fixed, 2026-09-09).
 #
@@ -577,9 +574,9 @@ INNSEGL_MCP_ADMIN_LISTEN ?=
 # reaper to get wrong.
 #
 # It runs inside the MCP, with the sealer and the reconciler: compose's own
-# default for INNSEGL_MCP_ALSO is seal,reconcile,reap,gateway (ADR-0056, ADR-0060), and empty
+# default for INNSEGL_CORE_ALSO is seal,reconcile,reap,gateway (ADR-0056, ADR-0060), and empty
 # here leaves that default alone. Set it only for the separate topology.
-INNSEGL_MCP_ALSO ?=
+INNSEGL_CORE_ALSO ?=
 
 # ADR-0047 decision 4, and the reason it is on here.
 #
@@ -688,8 +685,7 @@ innsegl-here-services: innsegl-trust-volumes innsegl-images
 	  INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' \
 	  INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' \
 	  INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' \
-	  INNSEGL_MCP_ADMIN_LISTEN='$(INNSEGL_MCP_ADMIN_LISTEN)' \
-	  INNSEGL_MCP_ALSO='$(INNSEGL_MCP_ALSO)' \
+	  INNSEGL_CORE_ALSO='$(INNSEGL_CORE_ALSO)' \
 	  INNSEGL_REBASE_BRANCH='$(INNSEGL_REBASE_BRANCH)' \
 	  INNSEGL_REBASE_REPOS='$(INNSEGL_REBASE_REPOS)' \
 	  INNSEGL_WRITES_LOG_DIR='$(INNSEGL_WRITES_LOG_DIR)' \
@@ -1046,26 +1042,6 @@ innsegl-canary: innsegl-trust-volumes
 	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_COMPOSE) --profile canary run --rm innsegl-canary
 
-## innsegl-demo: register an identity, sign a commit under it, retire it
-##   (dev stack only: it serves the identity lifecycle on the agent listener)
-# The demo agent registers over the MCP wire, which no deployment serves any
-# more (ADR-0083). It recreates the dev core with -lifecycle-on-agent-listener
-# for the run, then brings the services up again as `make start` would, which
-# recreates the core without it, pass or fail. A live stack refuses.
-innsegl-demo: innsegl-trust-volumes
-	@[ "$$(scripts/stack-mode.sh mode)" = dev ] || { echo 'innsegl-demo: dev stack only (ADR-0083): it serves the identity lifecycle with no credential'; exit 2; }
-	@INNSEGL_MCP_LIFECYCLE_ON_AGENT_LISTENER=true \
-	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
-	  $(INNSEGL_COMPOSE) --profile demo run --rm demo-agent; status=$$?; \
-	 echo 'innsegl-demo: recreating the core without -lifecycle-on-agent-listener'; \
-	 $(DEMO_RECREATE_CORE) || status=1; \
-	 exit $$status
-
-# A recipe line that names $(MAKE) runs even under `make -n`, which would run
-# the demo above for real. Under a dry run the line names no $(MAKE), so it is
-# printed, not run (OPS-215).
-DEMO_RECREATE_CORE = $(if $(DRY_RUN),echo 'make innsegl-here-services',$(MAKE) --no-print-directory innsegl-here-services)
-
 ## innsegl-retire: end a run an operator knows is over (RUN=<run_id>)
 #
 # ADR-0077: `innsegl retire` runs inside the core's container, under the
@@ -1115,7 +1091,7 @@ innsegl-init: innsegl-trust-volumes
 
 ## innsegl-verify-commit: verify a commit with NO route to the ledger
 #
-# COMMIT=<sha> is required; `make innsegl-demo` prints the one it just signed.
+# COMMIT=<sha> identifies the commit to verify.
 #
 # This is VER-001's independence property, run the way doc 05 §1's smoke
 # describes it: a container joined ONLY to the Sigstore stack's published
@@ -1148,7 +1124,7 @@ innsegl-verify-commit:
 innsegl-down:
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
-	  $(INNSEGL_COMPOSE) --profile demo --profile canary --profile separate down
+	  $(INNSEGL_COMPOSE) --profile canary --profile separate down
 
 ## innsegl-purge: tear the innsegl stack down AND delete its data volumes
 # Everything innsegl-down's comment says will happen, on purpose.
@@ -1156,7 +1132,7 @@ innsegl-purge:
 	-INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_SPIRE_PARENT_ID=unset \
 	  $(INNSEGL_TRUST_ENV) $(GUARD) docker compose $(INNSEGL_FILES) \
-	  --profile demo --profile canary --profile separate down -v
+	  --profile canary --profile separate down -v
 
 # ---------------------------------------------------------------------------
 # The ledger backup (issue #160, RM-099).
