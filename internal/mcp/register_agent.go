@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/identity"
 	"innsegl.dev/innsegl/internal/ledger"
@@ -59,8 +57,6 @@ import (
 // Two executions of one call therefore ask SPIRE for the same entry, and SPIRE
 // answers the second with DUPLICATE_REQUEST rather than a second identity —
 // which is the inner idempotency ADR-0017 §5 relies on being there.
-
-func init() { RegisterTool(ToolRegisterAgent, bindRegisterAgent) }
 
 // registerAgentIn is IP §4's argument list, verbatim. The member names are
 // part of the tool contract that MCP-001 pins.
@@ -118,15 +114,6 @@ type registerAgentOut struct {
 	// timestamp form. It is read off the entry rather than off the request, so
 	// it never promises a lifetime SPIRE did not grant.
 	ExpiresAt string `json:"expires_at"`
-	// RunToken is the secret this run authenticates with (runtoken.go), present
-	// only when the deployment configures one.
-	//
-	// It is derived rather than stored, so a REPLAYED registration returns the
-	// same token — which is what lets a resumed agent keep working without a
-	// second identity. The recorded reply is not where it comes from: it is
-	// recomputed on the way out, so a token is never at rest in the idempotency
-	// store either.
-	RunToken string `json:"run_token,omitempty"`
 }
 
 // RegisterAgentIdentities is the SPIRE surface this tool needs — RM-015's
@@ -178,10 +165,6 @@ type RegisterAgentConfig struct {
 	//
 	// Zero means no horizon: a run stays restorable until it is retired.
 	AbandonAfter time.Duration
-	// RunTokenSecret keys the per-run token handed back at registration. Empty
-	// means no token is issued and get_credential requires none — the state
-	// every deployment before this was in. See runtoken.go.
-	RunTokenSecret string
 	// Runs resolves run_id to what the ledger knows about it, and is how a
 	// replay tells a REAPED run from a RETIRED one before restoring its entry.
 	//
@@ -307,15 +290,7 @@ func registerAgentConfigured() (*RegisterAgentConfig, error) {
 	return registerAgentState.cfg, nil
 }
 
-func bindRegisterAgent(s *Server) error {
-	return Bind(s, &sdk.Tool{
-		Name: string(ToolRegisterAgent),
-		Description: wireDeprecated("Register one agent run: record run_registered in the ledger and create the " +
-			"run's SPIRE entry. The same idempotency_key always names the same run."),
-	}, registerAgent)
-}
-
-func registerAgent(ctx context.Context, _ *sdk.CallToolRequest, in registerAgentIn) (registerAgentOut, error) {
+func registerAgent(ctx context.Context, in registerAgentIn) (registerAgentOut, error) {
 	cfg, err := registerAgentConfigured()
 	if err != nil {
 		return registerAgentOut{}, err
@@ -325,19 +300,6 @@ func registerAgent(ctx context.Context, _ *sdk.CallToolRequest, in registerAgent
 
 // register is the tool, once its dependencies are known.
 func (c *RegisterAgentConfig) register(ctx context.Context, in registerAgentIn) (registerAgentOut, error) {
-	// THE CREDENTIAL'S REPOSITORY AGAINST THE ARGUMENT (#264), before
-	// anything. This is the tool the whole check exists for: it is what MINTS
-	// a run, and a caller that can mint one for any repository is doc 04's
-	// AB-13 and AB-15 whatever the other five do.
-	//
-	// It is checked here rather than at the transport because the transport
-	// does not read arguments, and before the idempotency claim because a
-	// refused call must leave nothing behind — no key claimed, no identity, no
-	// event. With no credential in force this is true and register_agent is
-	// unchanged.
-	if !adminScopeAdmits(ctx, in.Repo) {
-		return registerAgentOut{}, adminScopeRefusal(ToolRegisterAgent)
-	}
 	run, err := registerAgentRun(in, c.Pseudonyms)
 	if err != nil {
 		return registerAgentOut{}, err
@@ -374,9 +336,6 @@ func (c *RegisterAgentConfig) register(ctx context.Context, in registerAgentIn) 
 			return registerAgentOut{}, err
 		}
 	}
-	// Recomputed here rather than read from the recorded reply, so the token is
-	// never written to the idempotency store and a replay still returns it.
-	out.RunToken = RunToken(c.RunTokenSecret, out.RunID)
 	return out, nil
 }
 

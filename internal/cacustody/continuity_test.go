@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,17 +69,34 @@ func TestOPS183ANewCustodianRenewsAtStart(t *testing.T) {
 		t.Fatalf("the token's TTL is %v after 4 s; the store is not counting it down", ttl)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// The store reports an absolute expiry. Comparing expiries also catches a
+	// renewal when the test is paused until the renewed TTL has ticked down.
+	expiry := func() time.Time {
+		t.Helper()
+		var token struct {
+			Data struct {
+				ExpiresAt time.Time `json:"expire_time"`
+			} `json:"data"`
+		}
+		if err := f.c.Store.call(t.Context(), http.MethodGet, "/v1/auth/token/lookup-self", tok, nil, &token); err != nil {
+			t.Fatalf("looking up the CA token's expiry: %v", err)
+		}
+		if token.Data.ExpiresAt.IsZero() {
+			t.Fatal("the store returned no expiry for the CA token")
+		}
+		return token.Data.ExpiresAt
+	}
+	before := expiry()
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go restarted(f).RunRenewer(ctx, time.Hour)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		ttl := tokenTTL(t, f.c.Store, tok)
-		if ttl >= shortPeriod-time.Second {
+		if after := expiry(); after.After(before) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("3 s after a new custodian started the token's TTL is %v; it did not renew at start", ttl)
+			t.Fatalf("the CA token's expiry did not advance from %s after the custodian restarted", before)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -20,7 +20,7 @@ There is no `gateway` entry in the command table. It runs as a companion:
 innsegl serve -also gateway            (compose default: -also seal,reconcile,reap,gateway)
 ```
 
-Set `INNSEGL_MCP_ALSO` to change the companions. Empty in the Makefile leaves
+Set `INNSEGL_CORE_ALSO` to change the companions. Empty in the Makefile leaves
 the compose default alone.
 
 ## Settings
@@ -42,7 +42,7 @@ Read from the environment when the gateway starts (`cmd/innsegl/gateway.go`):
 | `INNSEGL_GATEWAY_CA_KEY_DIR` | required | the gateway CA's private key |
 | `INNSEGL_GATEWAY_CA_CERT_DIR` | required | where the CA certificate is published |
 | `INNSEGL_GATEWAY_CERT_NAMES` | empty | extra names (IP or DNS) on the server certificate |
-| `INNSEGL_MCP_MESSAGE_KEY_DIR` | unset | where the derived message key is written for `innsegl api` |
+| `INNSEGL_CORE_MESSAGE_KEY_DIR` | unset | where the derived message key is written for `innsegl api` |
 | `INNSEGL_GATEWAY_CLIENT_AUTH` | empty | `spiffe` is hosted mode: every route needs an enrolled client certificate |
 | `INNSEGL_GATEWAY_ACCOUNTS_DSN` | unset | accounts writer; required in hosted mode |
 | `INNSEGL_GATEWAY_PORT` | `28095` | compose host port |

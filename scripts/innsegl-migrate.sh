@@ -432,8 +432,6 @@ ${s}-core_innsegl-object-data|sealed segments' bytes, under object lock
 ${s}-core_innsegl-object-filer-data|the object store's metadata
 ${s}-core_innsegl-s3-identities|the object gateway's S3 credentials
 ${s}-core_innsegl-message-key|RM-237's own derived agent-message key (check-only; the run page's query API verifies with it)
-${s}-core_innsegl-admin-key|the admin-credential private signing key
-${s}-core_innsegl-admin-jwks|the admin-credential public key set
 ${s}-core_innsegl-gateway-ca-key|the gateway's own CA private key (its certificate is republished on start)
 ${s}-core_innsegl-workspace|the working trees the sign_commit MCP tool resolves \`repo\` under
 ${s}-core_innsegl-backups|verified ledger backups and their reports

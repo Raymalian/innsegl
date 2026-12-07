@@ -161,7 +161,7 @@ const (
 	// reader could find it, and the run page's Brief/Replies stay
 	// unavailable — the same "unset means off" posture every other
 	// optional setting in this file takes.
-	envMessageKeyDir = "INNSEGL_MCP_MESSAGE_KEY_DIR"
+	envMessageKeyDir = "INNSEGL_CORE_MESSAGE_KEY_DIR"
 
 	// envGatewayClientAuth switches hosted mode on (RM-284, #460; ADR-0063):
 	// "spiffe" makes every client-facing route require an enrolled client's
@@ -525,7 +525,7 @@ func parseGatewayFlags(args []string, stderr io.Writer) (gatewayOptions, int, bo
 				"start -- a host bind mount in a compose deployment, so the host commands "+
 				"(internal/commitpath) can find and trust exactly it. REQUIRED: no default "+
 				"($"+envGatewayCACertDir+")")
-		messageKeyDir = fs.String("message-key-dir", os.Getenv(envMessageKeyDir),
+		messageKeyDir = fs.String("message-key-dir", coreEnv(envMessageKeyDir),
 			"directory the derived agent-message key (RM-237, ADR-0061 decision 2) is written "+
 				"to, by key id -- a named Docker volume mounted read-write here and read-only "+
 				"into innsegl-api in a compose deployment (E19, #395-#397), so the run page's "+
@@ -582,6 +582,7 @@ func parseGatewayFlags(args []string, stderr io.Writer) (gatewayOptions, int, bo
 		fprintf(stderr, "innsegl gateway: %s\n", problem)
 		return gatewayOptions{}, exitUsage, false
 	}
+	warnLegacyCoreEnv(stderr, envMessageKeyDir)
 	return o, exitOK, true
 }
 
@@ -1025,7 +1026,7 @@ func openGateway(ctx context.Context, o gatewayOptions, log *serveLog) (servedGa
 			running.sessionWorkspaces, running.sessionWorkspaceRateLimit, running.callers, log))
 	}
 	mountCommitPath(mux, running.commitResolver)
-	mountTelemetry(mux, os.Getenv(envObserveBodyDir))
+	mountTelemetry(mux, coreEnv(envObserveBodyDir))
 	if err := mountCoreJournal(mux, hosted, proxy, log); err != nil {
 		running.Close()
 		return nil, fmt.Errorf("mount the client-journal import: %w", err)
@@ -1527,7 +1528,20 @@ func openIdentityStack(
 
 	spawnRecorder := gateway.NewSpawnRecorder(tree, nil)
 
-	toolCallRecorder := gateway.NewToolCallRecorder(newToolCallRecorderConfig(running, hosted))
+	recorderConfig := newToolCallRecorderConfig(running, hosted)
+	if bodyRoot := coreEnv(envObserveBodyDir); bodyRoot != "" {
+		incomplete, historyErr := gateway.NewIncompleteCallStore(filepath.Join(bodyRoot, "gateway-incomplete"))
+		if historyErr != nil {
+			return nil, nil, nil, nil, fmt.Errorf("open incomplete observation history: %w", historyErr)
+		}
+		recorderConfig.IncompleteCalls = incomplete
+		states, stateErr := gateway.NewCallStateStore(bodyRoot)
+		if stateErr != nil {
+			return nil, nil, nil, nil, fmt.Errorf("open call observation history: %w", stateErr)
+		}
+		recorderConfig.CallStates = states
+	}
+	toolCallRecorder := gateway.NewToolCallRecorder(recorderConfig)
 	toolUse = gateway.CombineToolUseObservers(g, spawnRecorder, toolCallRecorder)
 
 	// The commit path (ADR-0059, E17) authorises a commit by a git commit
@@ -1593,7 +1607,7 @@ func openIdentityStack(
 func configureGatewayAgentMessages(
 	o gatewayOptions, dir *rundir.Directory, store *ledger.Store, running *runningGateway,
 ) (func(), error) {
-	bodyDir := os.Getenv(envObserveBodyDir)
+	bodyDir := coreEnv(envObserveBodyDir)
 	switch {
 	case o.identitySecret == "":
 		running.log.info("agent-message recording is not configured: -identity-secret " +
@@ -1744,7 +1758,7 @@ func newToolCallRecorderConfig(running *runningGateway, hosted *hostedCore) gate
 // newGatewaySnapshotter builds ADR-0060 decision 5's per-repository
 // snapshot store, inside a dedicated subdirectory of the SAME body-store
 // volume observe_tool_call is configured onto (envObserveBodyDir,
-// serve.go) -- no new flag, no new volume. Unset ($INNSEGL_MCP_LOG_DIR
+// serve.go) -- no new flag, no new volume. Unset ($INNSEGL_CORE_LOG_DIR
 // empty, or the value is not usable as an absolute store root), this
 // returns nil and every tool_call this replica records simply carries no
 // workspace_tree_hash -- ADR-0061 member 3 is optional for exactly this
@@ -1765,7 +1779,7 @@ func newGatewaySnapshotter(running *runningGateway, hosted bool) *gateway.Snapsh
 			"only from a snapshot ref its client pushed to the mirror (ADR-0065)")
 		return nil
 	}
-	root := os.Getenv(envObserveBodyDir)
+	root := coreEnv(envObserveBodyDir)
 	if root == "" {
 		running.log.info("workspace snapshotting is not configured: " +
 			"$" + envObserveBodyDir + " is unset, so recorded tool calls will carry no workspace_tree_hash")

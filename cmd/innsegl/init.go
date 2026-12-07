@@ -454,7 +454,7 @@ const (
 )
 
 // init's own admin-file env names, distinct from the MCP's
-// (envMCPSVIDFile...): a different process, a different set of flags, and
+// (envCoreSVIDFile...): a different process, a different set of flags, and
 // serve.go's own comment is explicit that this second path is for
 // "bootstrapping a trust domain" — precisely `init`'s first run.
 const (

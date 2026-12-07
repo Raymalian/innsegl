@@ -4,10 +4,8 @@ package contract
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -17,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	svidv1 "github.com/spiffe/spire-api-sdk/proto/spire/api/server/svid/v1"
 	"github.com/spiffe/spire-api-sdk/proto/spire/api/types"
 	"google.golang.org/grpc"
@@ -29,6 +26,7 @@ import (
 	"innsegl.dev/innsegl/internal/identity"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/mcp"
+	"innsegl.dev/innsegl/internal/signing"
 	"innsegl.dev/innsegl/internal/spire"
 )
 
@@ -529,8 +527,7 @@ func (c *fakeConn) failWith(code codes.Code, msg string) {
 }
 
 // ---------------------------------------------------------------------------
-// The stack: four real tools, one real ledger, one real idempotency store, and
-// the real HTTP transport with a real SDK client on the other end.
+// The stack: four in-process operations on the ledger and idempotency store.
 // ---------------------------------------------------------------------------
 
 const (
@@ -547,27 +544,15 @@ const (
 )
 
 type stack struct {
-	store   *ledger.Store
-	idem    *mcp.IdempotencyStore
-	spire   *fakeSPIRE
-	conn    *fakeConn
-	server  *mcp.Server
-	session *sdk.ClientSession
-	dsn     string
-
-	// scRoot is the sign_commit workspace root (RM-071, #94): a fresh
-	// directory per stack, under which signCommitRepo (sign_commit_test.go)
-	// creates one real git repository per fixture. scSigner is the fake
-	// SignCommitSigner every sign_commit matrix cell drives through.
-	scRoot   string
-	scSigner *fakeSCSigner
-
-	// observe_tool_call's local body volume, configured by the stack since
-	// #211 (see stackIngestion).
-	bodyDir string
+	store       *ledger.Store
+	idem        *mcp.IdempotencyStore
+	spire       *fakeSPIRE
+	conn        *fakeConn
+	outageRunID string
+	bodyDir     string
 }
 
-// newStack wires all eight shipped tools onto a fresh chain and serves them.
+// newStack configures the engine operations over a fresh PostgreSQL chain.
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	return newStackOn(t, freshDSN(t, requirePG(t)))
@@ -582,7 +567,7 @@ func newStackOn(t *testing.T, dsn string) *stack {
 	conn := &fakeConn{token: "contract.jwt.svid", expiry: time.Now().Add(5 * time.Minute)}
 	runs := ledgerRuns{store: store}
 
-	s := &stack{store: store, idem: idem, spire: fake, conn: conn, dsn: dsn}
+	s := &stack{store: store, idem: idem, spire: fake, conn: conn, bodyDir: t.TempDir()}
 
 	// The SHIPPED default: pseudonymous identity (RM-079, #116). The contract
 	// matrix is where a tool's observable behaviour is pinned, so it is pinned
@@ -609,14 +594,6 @@ func newStackOn(t *testing.T, dsn string) *stack {
 		t.Fatalf("ConfigureGetCredential: %v", cerr)
 	}
 
-	restoreRecord, err := mcp.ConfigureRecordEvent(mcp.RecordEventConfig{
-		Runs: runs, Ledger: store, Idempotency: idem,
-	})
-	if err != nil {
-		t.Fatalf("ConfigureRecordEvent: %v", err)
-	}
-	t.Cleanup(restoreRecord)
-
 	restoreRetire, err := mcp.ConfigureRetireAgent(mcp.RetireAgentConfig{
 		Runs: runs, Entries: fake, Ledger: store,
 	})
@@ -625,211 +602,94 @@ func newStackOn(t *testing.T, dsn string) *stack {
 	}
 	t.Cleanup(restoreRetire)
 
-	// sign_commit (RM-071, #94). Workspace and Repos are the SHIPPED
-	// implementations over a real, disposable git repository per fixture
-	// (signCommitRepo); Credentials is the shipped SignCommitThroughGetCredential,
-	// reusing the get_credential wiring above verbatim — one mint path, one
-	// place it can fail. Sigstore and Signers are fakes: see the block comment
-	// on the sign_commit matrix cells in contract_test.go for why, and which
-	// claim that is and is not making.
-	scRoot := t.TempDir()
-	workspace, err := mcp.NewWorkspace(scRoot)
-	if err != nil {
-		t.Fatalf("NewWorkspace: %v", err)
-	}
-	scSigner := &fakeSCSigner{}
-	restoreSignCommit, err := mcp.ConfigureSignCommit(mcp.SignCommitConfig{
-		Runs: runs, Ledger: store, Idempotency: idem,
-		Workspace:   workspace,
-		Sigstore:    fakeSCSigstore{},
-		Credentials: mcp.SignCommitThroughGetCredential{},
-		Signers:     fakeSCSigners{signer: scSigner},
-		AuthorName:  scAuthorName, AuthorEmail: scAuthorEmail,
-		Pseudonyms: pseudonyms,
-	})
-	if err != nil {
-		t.Fatalf("ConfigureSignCommit: %v", err)
-	}
-	t.Cleanup(restoreSignCommit)
-	s.scRoot, s.scSigner = scRoot, scSigner
-
-	// E11's three, on the same terms as the five above (#211).
-	stackIngestion(t, s, runs)
-
-	srv, err := mcp.New(mcp.Config{Version: "v0.0.0-contract"})
-	if err != nil {
-		t.Fatalf("mcp.New: %v", err)
-	}
-	s.server = srv
-
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
-
-	client := sdk.NewClient(&sdk.Implementation{Name: "innsegl-contract", Version: "v0"}, nil)
-	session, err := client.Connect(testCtx(t, 30*time.Second),
-		&sdk.StreamableClientTransport{Endpoint: httpSrv.URL}, nil)
-	if err != nil {
-		t.Fatalf("connecting to %s: %v", httpSrv.URL, err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	s.session = session
-	return s
-}
-
-// stackIngestion configures observe_tool_call on s, through its own shipped
-// Configure function. describe_workspace and observe_session are deprecated
-// (ADR-0071) and have nothing to configure.
-//
-// # Why this is in the stack and no longer beside the cells
-//
-// It was not, and that was the defect #211 closes. RM-126, RM-127 and RM-128
-// (#205, #206, #207) each bound a tool that `cmd/innsegl/servewiring.go` never
-// configured, so nothing in this package could reach any of the three through
-// the wiring a deployment serves — each test that wanted one installed the
-// configuration itself, and a test that FORGOT met a tool answering one
-// INVARIANT_VIOLATION from its config gate to every input. The matrix calls
-// that class reachable for every tool, so every hostile row would have passed
-// while proving nothing whatever. Three doc comments in contract_test.go said
-// so in as many words and could do nothing about it.
-//
-// Now the stack wires every configurable tool, exactly as `serve` does, and a cell that
-// needs a HOSTILE configuration — a volume that genuinely cannot be written to
-// — installs that over the top for its own duration. That is a different thing
-// from a missing one, and the difference is now visible: TestMCP060 drives
-// every bound tool and refuses any that answers its own unwired gate.
-func stackIngestion(t *testing.T, s *stack, runs ledgerRuns) {
-	t.Helper()
-
-	s.bodyDir = t.TempDir()
 	restoreObserve, err := mcp.ConfigureObserveToolCall(mcp.ObserveToolCallConfig{
-		Runs: runs, Ledger: s.store, Idempotency: s.idem, BodyDir: s.bodyDir,
+		Runs: runs, Ledger: store, Idempotency: idem, BodyDir: s.bodyDir,
 	})
 	if err != nil {
 		t.Fatalf("ConfigureObserveToolCall: %v", err)
 	}
 	t.Cleanup(restoreObserve)
+	return s
 }
 
-// call invokes one tool over the transport and returns the raw result.
-func (s *stack) call(t *testing.T, tool mcp.ToolName, args map[string]any) *sdk.CallToolResult {
+type operation string
+
+const (
+	registerOperation operation = "register"
+	issueOperation    operation = "issue signing credential"
+	retireOperation   operation = "retire"
+	recordOperation   operation = "record tool call"
+)
+
+func expectError(t *testing.T, op operation, err error) *mcp.Error {
 	t.Helper()
-	res, err := s.session.CallTool(testCtx(t, 60*time.Second), &sdk.CallToolParams{
-		Name: string(tool), Arguments: args,
-	})
+	var engineErr *mcp.Error
+	var spireErr *spire.Error
+	if !errors.As(err, &engineErr) && !errors.As(err, &spireErr) {
+		t.Fatalf("%s returned %v, want a classified engine error", op, err)
+	}
+	return mcp.Classify(err)
+}
+
+func (s *stack) registerError(t *testing.T, in mcp.GatewayRegistration) *mcp.Error {
+	t.Helper()
+	_, err := mcp.RegisterRunForGateway(testCtx(t, time.Minute), in)
+	return expectError(t, registerOperation, err)
+}
+
+func (s *stack) issue(t *testing.T, runID, spiffeID string) (signing.Credential, error) {
+	t.Helper()
+	// The engine resolves this ID itself, including against a failed ledger.
+	return (mcp.SignCommitThroughGetCredential{}).IssueForSigning(testCtx(t, time.Minute),
+		mcp.CredentialRun{RunID: runID, SPIFFEID: spiffeID})
+}
+
+func (s *stack) issueError(t *testing.T, runID string) *mcp.Error {
+	t.Helper()
+	_, err := s.issue(t, runID, "")
+	return expectError(t, issueOperation, err)
+}
+
+func (s *stack) retireError(t *testing.T, runID string) *mcp.Error {
+	t.Helper()
+	_, err := mcp.RetireRunForGateway(testCtx(t, time.Minute), runID)
+	return expectError(t, retireOperation, err)
+}
+
+func (s *stack) recordError(t *testing.T, in mcp.GatewayToolCallInput) *mcp.Error {
+	t.Helper()
+	_, err := mcp.RecordGatewayToolCall(testCtx(t, time.Minute), in)
+	return expectError(t, recordOperation, err)
+}
+
+func (s *stack) record(t *testing.T, in mcp.GatewayToolCallInput) mcp.GatewayToolCallOutput {
+	t.Helper()
+	out, err := mcp.RecordGatewayToolCall(testCtx(t, time.Minute), in)
 	if err != nil {
-		t.Fatalf("tools/call %s: transport failure %v", tool, err)
-	}
-	return res
-}
-
-// wireError is IP §4's structured error as it arrived on the wire.
-type wireError struct {
-	Class     string
-	Message   string
-	Retryable bool
-	RunID     string
-	RunIDSeen bool
-	Extra     []string
-}
-
-// callExpectingError invokes a tool and insists it failed with an IP §4 error.
-func (s *stack) callExpectingError(t *testing.T, tool mcp.ToolName, args map[string]any) wireError {
-	t.Helper()
-	res := s.call(t, tool, args)
-	if !res.IsError {
-		t.Fatalf("%s(%v) succeeded; this case exists to reach an error class", tool, args)
-	}
-	return decodeWireError(t, tool, res)
-}
-
-func decodeWireError(t *testing.T, tool mcp.ToolName, res *sdk.CallToolResult) wireError {
-	t.Helper()
-	raw, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("%s: structuredContent is %T, want the IP §4 error object", tool, res.StructuredContent)
-	}
-	// Every member's TYPE is part of IP §4's shape, so a member of the wrong
-	// type is a failure here rather than a zero value carried on silently.
-	str := func(key string, v any) string {
-		t.Helper()
-		s, isString := v.(string)
-		if !isString {
-			t.Fatalf("%s: wire error member %q is %T, IP §4 makes it a string", tool, key, v)
-		}
-		return s
-	}
-	out := wireError{}
-	for k, v := range raw {
-		switch k {
-		case "error_class":
-			out.Class = str(k, v)
-		case "message":
-			out.Message = str(k, v)
-		case "retryable":
-			flag, isBool := v.(bool)
-			if !isBool {
-				t.Fatalf("%s: wire error member \"retryable\" is %T, IP §4 makes it a bool", tool, v)
-			}
-			out.Retryable = flag
-		case "run_id":
-			out.RunID = str(k, v)
-			out.RunIDSeen = true
-		default:
-			out.Extra = append(out.Extra, k)
-		}
+		t.Fatalf("recording tool call: %v", err)
 	}
 	return out
 }
 
-// callExpectingSuccess invokes a tool and decodes its documented result shape.
-func (s *stack) callExpectingSuccess(t *testing.T, tool mcp.ToolName, args map[string]any, out any) {
+func (s *stack) registerRun(t *testing.T, key string) mcp.GatewayRegisteredRun {
 	t.Helper()
-	res := s.call(t, tool, args)
-	if res.IsError {
-		t.Fatalf("%s(%v) failed: %v", tool, args, decodeWireError(t, tool, res))
-	}
-	body, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("%s: re-encoding the result: %v", tool, err)
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		t.Fatalf("%s: result %s is not the documented shape: %v", tool, body, err)
-	}
-}
-
-// registerAgentResult is IP §4's register_agent reply.
-type registerAgentResult struct {
-	SPIFFEID  string `json:"spiffe_id"`
-	RunID     string `json:"run_id"`
-	ExpiresAt string `json:"expires_at"`
-}
-
-// retireAgentResult is IP §4's retire_agent reply.
-type retireAgentResult struct {
-	RetiredAt string `json:"retired_at"`
-}
-
-// registerRun registers one run for real and returns it.
-func (s *stack) registerRun(t *testing.T, key string) registerAgentResult {
-	t.Helper()
-	var out registerAgentResult
-	s.callExpectingSuccess(t, mcp.ToolRegisterAgent, map[string]any{
-		"agent_type": testAgentType, "task_id": testTaskID, "idempotency_key": key,
-		"repo": testRepo, "branch": testBranch,
-	}, &out)
-	if out.RunID == "" || out.SPIFFEID == "" || out.ExpiresAt == "" {
-		t.Fatalf("register_agent returned %+v; IP §4 requires all three members", out)
+	out, err := mcp.RegisterRunForGateway(testCtx(t, time.Minute), mcp.GatewayRegistration{
+		AgentType: testAgentType, TaskID: testTaskID, IdempotencyKey: key, Repo: testRepo, Branch: testBranch,
+	})
+	if err != nil || out.RunID == "" || out.SPIFFEID == "" || out.ExpiresAt == "" {
+		t.Fatalf("registering a run: id=%q, identity=%q, expiry=%q, error=%v", out.RunID, out.SPIFFEID, out.ExpiresAt, err)
 	}
 	s.conn.set(func(f *fakeConn) { f.id = out.SPIFFEID })
 	return out
 }
 
-// retireRun retires a run for real.
-func (s *stack) retireRun(t *testing.T, runID string) retireAgentResult {
+func (s *stack) retireRun(t *testing.T, runID string) string {
 	t.Helper()
-	var out retireAgentResult
-	s.callExpectingSuccess(t, mcp.ToolRetireAgent, map[string]any{"run_id": runID}, &out)
-	return out
+	retiredAt, err := mcp.RetireRunForGateway(testCtx(t, time.Minute), runID)
+	if err != nil {
+		t.Fatalf("retiring %s: %v", runID, err)
+	}
+	return retiredAt
 }
 
 // appendRaw writes one event straight to the chain, bypassing the tools.
@@ -916,4 +776,19 @@ func TestHAR005AnAbsentDependencyIsASkipAndAFaultIsAFailure(t *testing.T) {
 			}
 		}
 	})
+}
+
+func (s *stack) countEvents(t *testing.T, runID, kind string) int {
+	t.Helper()
+	records, err := s.store.EventsForRun(testCtx(t, 30*time.Second), runID)
+	if err != nil {
+		t.Fatalf("reading events for %s: %v", runID, err)
+	}
+	count := 0
+	for _, record := range records {
+		if record[event.FieldEventType] == kind {
+			count++
+		}
+	}
+	return count
 }
