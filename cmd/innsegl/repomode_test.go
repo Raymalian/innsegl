@@ -25,8 +25,8 @@ func TestOPS175RepoModeSettings(t *testing.T) {
 	base := serveOptions{
 		dsn: "postgres://x", spireAddress: "h:1", trustDomain: "innsegl.dev",
 		parentID: "spiffe://innsegl.dev/spire/agent/x", fulcioURL: "http://f", rekorURL: "http://r",
-		listen: "127.0.0.1:0", healthListen: "127.0.0.1:0",
-		rateCalls: 1, rateWindow: 60_000_000_000,
+		healthListen: "127.0.0.1:0",
+		rateCalls:    1, rateWindow: 60_000_000_000,
 		identityMode: string(identity.ModePseudonymous), identitySecret: testIdentitySecret,
 	}
 

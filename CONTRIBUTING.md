@@ -26,10 +26,10 @@ What follows from that:
   containerised SPIRE and a local Fulcio/Rekor — never mocks. A mocked
   Fulcio proves nothing about independent verifiability. Mocks are fine for
   unit and contract tests.
-- Coverage is a floor, not a goal: **90% line** coverage on the MCP server
+- Coverage is a floor, not a goal: **90% line** coverage on the identity engine
   and ledger packages, and **100% branch** coverage on hash-chain append,
   segment sealing, signature verification, and every error-return path of
-  every MCP tool.
+  each engine operation.
 
 A PR whose diff adds behaviour but no test that was red before it is not
 reviewable. Say in the PR description which test drove the change and, where
@@ -40,7 +40,7 @@ it is not obvious, what the red output looked like.
 Some strings and structures are load-bearing for verification that must
 still work years from now. They are listed in [VERSIONING.md](VERSIONING.md):
 the event schema and canonical serialization, the commit trailer keys, the
-SPIFFE ID grammar, the MCP tool names and error-class vocabulary, and the
+SPIFFE ID grammar, the engine error-class vocabulary, and the
 `innsegl` namespace.
 
 If your change touches any of them — including a rename, a reordering, a

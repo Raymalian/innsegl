@@ -16,7 +16,7 @@
 
 go-module|innsegl.dev/innsegl|go.mod, this repository
 cli-binary|innsegl|Makefile BINARY, cmd/innsegl/
-mcp-server|innsegl|VERSIONING.md surface 5, the MCP server name
+mcp-server|innsegl|VERSIONING.md surface 5, reserved after ADR-0084
 npm-package|innsegl|https://www.npmjs.com/package/innsegl
 npm-scope|@innsegl|https://www.npmjs.com/org/innsegl (org locks the whole scope)
 pypi-project|innsegl|https://pypi.org/project/innsegl/

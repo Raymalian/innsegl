@@ -68,7 +68,7 @@ artifact is itself a security event — report it.
 ## The project's canonical names
 
 Innsegl publishes under exactly the names enumerated in
-`namespace/canonical-names.txt` — the Go module path, the CLI binary, the MCP
+`namespace/canonical-names.txt` — the Go module path, the CLI binary, the reserved MCP
 server name, the npm package and `@innsegl` scope, the PyPI project, the
 domain, and this repository. That file is the single authority; anything not
 in it is not ours.

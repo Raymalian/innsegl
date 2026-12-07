@@ -641,7 +641,7 @@ func (s *stack) issue(t *testing.T, runID, spiffeID string) (signing.Credential,
 	t.Helper()
 	// The engine resolves this ID itself, including against a failed ledger.
 	return (mcp.SignCommitThroughGetCredential{}).IssueForSigning(testCtx(t, time.Minute),
-		mcp.CredentialRun{RunID: runID, SPIFFEID: spiffeID}, "")
+		mcp.CredentialRun{RunID: runID, SPIFFEID: spiffeID})
 }
 
 func (s *stack) issueError(t *testing.T, runID string) *mcp.Error {

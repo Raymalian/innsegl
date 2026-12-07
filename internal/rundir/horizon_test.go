@@ -111,7 +111,7 @@ func TestMCP078HorizonIsMeasuredFromTheLapseBeingRestored(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("reading the registered run: found=%t, error=%v", found, err)
 	}
-	issued, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(t.Context(), run, "")
+	issued, err := (mcp.SignCommitThroughGetCredential{}).IssueForSigning(t.Context(), run)
 	if err != nil {
 		t.Fatalf("restoring the lapse at %s under a %s horizon: %v", horizonSecondLapseTS, horizonTestAbandonAfter, err)
 	}

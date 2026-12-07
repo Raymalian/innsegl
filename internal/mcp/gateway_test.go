@@ -26,11 +26,8 @@ package mcp
 // issue's "no rule duplicated" forbid.
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
-	"time"
 
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/identity"
@@ -44,22 +41,20 @@ const gwAgentType = "gw-test"
 // appears in no store or log.
 // ---------------------------------------------------------------------------
 
-func TestGID001RegisterRunForGatewayRegistersExactlyOneRunAndHoldsTheTokenInMemoryOnly(t *testing.T) {
-	idem, dsn := newStore(t, WithIdempotencyLease(DefaultIdempotencyLease))
+func TestGID001RegisterRunForGatewayRegistersExactlyOneRun(t *testing.T) {
+	idem, _ := newStore(t, WithIdempotencyLease(DefaultIdempotencyLease))
 	lg := newRetireLedger()
 	ids := newRASPIRE(raTrustDomain)
 	literal, err := identity.New(identity.ModeLiteral, "")
 	if err != nil {
 		t.Fatalf("identity.New: %v", err)
 	}
-	const secret = "gid-001-run-token-secret"
 	restore, err := ConfigureRegisterAgent(RegisterAgentConfig{
-		Identities:     ids,
-		Ledger:         lg,
-		Idempotency:    idem,
-		ParentID:       raParentID,
-		Pseudonyms:     literal,
-		RunTokenSecret: secret,
+		Identities:  ids,
+		Ledger:      lg,
+		Idempotency: idem,
+		ParentID:    raParentID,
+		Pseudonyms:  literal,
 	})
 	if err != nil {
 		t.Fatalf("ConfigureRegisterAgent: %v", err)
@@ -94,38 +89,6 @@ func TestGID001RegisterRunForGatewayRegistersExactlyOneRunAndHoldsTheTokenInMemo
 		t.Fatalf("SPIRE holds %d entries after one registration, want 1", got)
 	}
 
-	// The run token is held in memory: correctly derived, and returned only
-	// in this value.
-	wantToken := RunToken(secret, out.RunID)
-	if out.RunToken == "" || out.RunToken != wantToken {
-		t.Fatalf("run token = %q, want the derived token %q", out.RunToken, wantToken)
-	}
-
-	// It appears in no store: not in the run_registered event just
-	// appended...
-	for field, value := range regs[0] {
-		if s, ok := value.(string); ok && strings.Contains(s, out.RunToken) {
-			t.Errorf("ledger event field %q carries the run token; the ledger must never hold it", field)
-		}
-	}
-	// ...and not in the idempotency store's own recorded reply, which is
-	// what a replay is answered from. register_agent.go's register method
-	// recomputes RunToken AFTER outcome.Response is unmarshalled, precisely
-	// so the recorded bytes never carry it — this reads those bytes back to
-	// hold that claim to measurement rather than to the source comment.
-	conn := rawConn(t, dsn)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var response []byte
-	if err := conn.QueryRow(ctx,
-		`SELECT response FROM innsegl.idempotency WHERE idempotency_key = $1`, key,
-	).Scan(&response); err != nil {
-		t.Fatalf("reading back the recorded reply: %v", err)
-	}
-	if strings.Contains(string(response), out.RunToken) {
-		t.Errorf("the idempotency store's recorded reply contains the run token (%s); "+
-			"it must never be at rest there", response)
-	}
 }
 
 // ---------------------------------------------------------------------------
