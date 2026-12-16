@@ -7,35 +7,33 @@ rebuild. After an update, the installed copy has to be the new build and the
 service has to run it: the CLI reaches the core through it, and an old
 service does not know the CLI's newer calls.
 
-"Machine" below is the enrolled machine, in the checkout its client service
-runs from. The `make` targets run there: `cd` into the checkout first, or
-name it, `make -C <checkout> client-restart`.
+Run these commands in the checkout on the enrolled machine, or use
+`make -C <checkout> update-client`.
 
 ## Update
 
 **Machine (macOS or Linux):**
 
 ```sh
-git pull && make build && make install-release && make client-restart
+make update-client PULL=1
 ```
 
-- `make build` compiles `./innsegl`. On macOS it then signs it with the
+Omit `PULL=1` to use the current checkout without a fast-forward.
+
+- `make build-binary` compiles `./innsegl`. On macOS it then signs it with the
   newest-issued `Developer ID Application` identity in your keychain, as
   `dev.innsegl.cli`. macOS keeps the binary's Local Network permission across
   rebuilds only for a signed binary; an unsigned one is asked about again
   after every build. Most commands reach the core through the client service
   and do not need it; `innsegl connect` itself does, and so does
   `connect --disconnect` when the service is down. With no Developer ID
-  identity it builds unsigned and says so. It then links the binary as
-  `~/.local/bin/innsegl`, so `innsegl` runs by name from any directory, and
-  says so once if `~/.local/bin` is not on your PATH. That link is for the CLI
-  only. It says when the installed copy is another build. It restarts nothing.
-- `make install-release` prints one `sudo sh -c '…'` line and runs it; sudo
-  asks for your password. The line copies `./innsegl` to a file of root's,
-  checks it against the SHA-256 printed, and renames it into place as
-  `/usr/local/libexec/innsegl/innsegl`. A build changed after the line was
-  printed is refused. Without a terminal it installs nothing and exits 3: run
-  the printed line yourself, in a terminal.
+  identity it builds unsigned and says so.
+- `make install-release` prints the source, destination and SHA-256. Run it
+  in a terminal so sudo can prompt. It verifies a private copy against the
+  printed hash before replacing `/usr/local/libexec/innsegl/innsegl` and
+  linking `~/.local/bin/innsegl` to that release. A regular file at the link
+  path is left alone. `SHOW_COMMAND=1` prints the privileged command and
+  still executes it when run in a terminal.
 - `make client-restart` restarts the client service, but only if it runs the
   `./innsegl` this checkout just built or the installed copy of it. If it
   runs another binary, it names that binary and leaves the service alone. It returns once the restarted
@@ -82,7 +80,7 @@ scheduled; the backup now runs in the deployment. Run the removal it prints.
 innsegl status
 ```
 
-`innsegl` here is `~/.local/bin/innsegl`, the link `make build` made; in the
+`innsegl` here is `~/.local/bin/innsegl`, the link `make install-release` made; in the
 checkout, `./innsegl status` is the same binary. It says `client service up`,
 and a `core up` line with the core's version. On macOS, `codesign -dv ./innsegl`
 shows `Identifier=dev.innsegl.cli`.
@@ -92,7 +90,7 @@ shows `Identifier=dev.innsegl.cli`.
 | Output | What to do |
 |---|---|
 | `innsegl connect: hooks and the client service run only a copy of innsegl you cannot change, …` | this build is not installed: `make install-release`, then the same command again |
-| `install-release: not installed: there is no terminal to ask for sudo in` | run the printed `sudo sh -c '…'` line yourself, in a terminal |
+| `install-release: not installed.` | Run `make update-client` in a terminal so sudo can prompt. |
 | `client-restart: the client service runs /usr/local/libexec/innsegl/innsegl, the installed copy of another build` | `make install-release`, then `make client-restart` |
 | `link-bin: hooks and the client service run /usr/local/libexec/innsegl/innsegl, another build` | `make install-release` |
 | `client-restart: the client service runs <path>, not <path>; left as it is` | the service runs another binary. To move it onto this checkout's: `./innsegl connect --update --service`, with the same `--hardened` and `--managed-settings` you connected with. To restart it as it is: the command printed |

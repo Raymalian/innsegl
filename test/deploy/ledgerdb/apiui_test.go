@@ -213,7 +213,9 @@ func TestTheUpdateRemovesTheContainersOfRemovedServices(t *testing.T) {
 		t.Errorf("innsegl-here-services runs %q without --remove-orphans; an old innsegl-dashboard "+
 			"would keep the dashboard's ports", up)
 	}
-	if !regexp.MustCompile(`(?ms)^update:\n.*\$\(MAKE\) --no-print-directory innsegl-here-services`).MatchString(mk) {
+	update := deploytest.MakeRecipe(t, mk, "update")
+	if !strings.Contains(mk, "\nUPDATE_SUBMAKE = $(MAKE)\n") ||
+		!strings.Contains(update, "$(UPDATE_SUBMAKE) --no-print-directory innsegl-here-services") {
 		t.Error("make update no longer goes through innsegl-here-services")
 	}
 }

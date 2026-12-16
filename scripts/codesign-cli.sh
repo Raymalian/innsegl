@@ -109,4 +109,4 @@ if ! out="$(codesign -f -s "${hash}" -i "${IDENTIFIER}" "${bin}" 2>&1)"; then
   echo "codesign: signing ${bin} with ${name} (${hash}) failed: ${out}" >&2
   exit 1
 fi
-echo "codesign: signed ${bin} as ${IDENTIFIER} with ${name} (${hash})"
+echo 'macOS code signature applied.'

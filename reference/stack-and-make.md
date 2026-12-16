@@ -14,6 +14,7 @@ Every target with a `##` help line:
 | Target | Does |
 |---|---|
 | `make build` | compile the single innsegl binary; on macOS, sign it with the newest-issued Developer ID the keychain holds, so it keeps its Local Network permission across rebuilds (`scripts/codesign-cli.sh`, OPS-169); then link it as `~/.local/bin/innsegl`, leaving a file there that is not a link alone, and say so if `~/.local/bin` is not on PATH (`scripts/link-bin.sh`, OPS-171). Restarts nothing |
+| `make update-client` | Build, verify and install the release, link the CLI and restart the enrolled client. Add `PULL=1` to fast-forward first. Later builds preserve the installed link. |
 | `make client-restart` | restart this machine's client service, only if it runs the binary `make build` wrote, and return once it answers on its port (`scripts/client-restart.sh`, OPS-170; `INNSEGL_CLIENT_RESTART_TIMEOUT` seconds, default 30). Run it in the checkout, or `make -C <checkout> client-restart`; see [client-and-connect.md](client-and-connect.md) |
 | `make test` | the full suite with the race detector, through `scripts/test-suite.sh` |
 | `make lint` | `go vet` and `golangci-lint` |
