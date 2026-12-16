@@ -135,7 +135,8 @@ fresh "${NEW}|${NAME}|Mar  1 09:00:00 2026 GMT" \
   "${OLD}|${NAME}|Feb 28 09:00:00 2026 GMT"
 run
 if [ "${rc}" -eq 0 ] && grep -qx "codesign -f -s ${NEW} -i dev.innsegl.cli ${TOP}/innsegl" <<<"${calls}" \
-  && [ "$(grep -c '^codesign' <<<"${calls}")" -eq 1 ] && grep -q "${NEW}" <<<"${out}"; then
+  && [ "$(grep -c '^codesign' <<<"${calls}")" -eq 1 ] \
+  && [ "${out}" = 'macOS code signature applied.' ]; then
   ok "OPS-169c the newest-issued Developer ID is used, by its SHA-1, as dev.innsegl.cli"
 else
   bad "OPS-169c did not sign with the newest Developer ID" "exit=${rc} out=${out}

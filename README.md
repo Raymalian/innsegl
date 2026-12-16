@@ -46,6 +46,27 @@ first use. `--hardened` also locks the harness down, and `--egress-control
 <file>` with it limits the sandbox's network to the hosts in a file. A token
 can also be minted on the core with `innsegl accounts enrol-token …`.
 
+## Update an enrolled workstation
+
+From the Innsegl checkout, run:
+
+```sh
+make update-client PULL=1
+```
+
+This fast-forwards the current branch, builds and installs the client release,
+then restarts the existing client service and waits for it to answer. The
+installer shows the source, destination, and expected SHA-256 before sudo can
+prompt for your administrator password. On failure it names the failed step
+and gives a retry hint.
+Use `make install-release SHOW_COMMAND=1` to see the exact privileged command.
+If you already pulled, run `make update-client` to use the current checkout.
+
+For a client service still pointing at an older checkout, run
+`innsegl connect --update --service` with your existing managed-settings options
+and flags, then retry the update. The core host has its own update target,
+`make update`.
+
 ## What gets installed where
 
 On the core host, by `install.sh`:

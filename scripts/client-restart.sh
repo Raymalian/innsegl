@@ -49,7 +49,7 @@ case "$(uname -s)" in
     target="gui/$(id -u)/${LABEL}"
     if ! info="$(launchctl print "${target}" 2>/dev/null)"; then
       echo "client-restart: the client service (${target}) is not loaded; nothing restarted." \
-        "\`innsegl connect\` installs it." >&2
+        "On an enrolled machine, run \`innsegl connect --update --service\`." >&2
       exit 1
     fi
     program="$(printf '%s\n' "${info}" | sed -nE 's/^[[:space:]]*program = (.*)$/\1/p' | head -n 1)"
@@ -61,7 +61,7 @@ case "$(uname -s)" in
   Linux)
     if [ "$(systemctl --user show -p LoadState --value "${UNIT}" 2>/dev/null)" != "loaded" ]; then
       echo "client-restart: the client service (${UNIT}) is not installed; nothing restarted." \
-        "\`innsegl connect\` installs it." >&2
+        "On an enrolled machine, run \`innsegl connect --update --service\`." >&2
       exit 1
     fi
     execstart="$(systemctl --user show -p ExecStart --value "${UNIT}" 2>/dev/null)"
@@ -84,7 +84,7 @@ if [ -n "${program}" ] && [ "$(canon "${program}")" != "$(canon "${bin}")" ] && 
 elif [ -n "${program}" ] && [ "$(canon "${program}")" = "$(canon "${release}")" ] \
   && [ "$(canon "${program}")" != "$(canon "${bin}")" ]; then
   echo "client-restart: the client service runs ${program}, the installed copy of another build than ${bin};" \
-    "left as it is. Install this one first: make install-release" >&2
+    "left as it is. Run \`make update-client\` to install and restart." >&2
   exit 1
 elif [ -z "${program}" ] || [ "$(canon "${program}")" != "$(canon "${bin}")" ]; then
   echo "client-restart: the client service runs ${program:-an unknown binary}, not ${bin}; left as it is." \
@@ -103,11 +103,11 @@ deadline=$((SECONDS + TIMEOUT))
 while :; do
   code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "${url}" 2>/dev/null)"
   if [ -n "${code}" ] && [ "${code}" != "000" ]; then
-    echo "client-restart: restarted the client service on ${bin}; it answers on ${listen}"
+    echo "Client service is responding at ${listen}."
     exit 0
   fi
   if [ "${SECONDS}" -ge "${deadline}" ]; then
-    echo "client-restart: restarted the client service on ${bin}, but it did not answer on ${listen}" \
+    echo "client-restart: restarted the client service on ${program}, but it did not answer on ${listen}" \
       "within ${TIMEOUT}s. Check its log, then \`innsegl status\`." >&2
     exit 1
   fi

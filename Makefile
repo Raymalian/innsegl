@@ -19,8 +19,9 @@ LDFLAGS := -X $(VERSION_PKG).version=$(VERSION) \
            -X $(VERSION_PKG).date=$(DATE)
 
 COVERPROFILE := cover.out
+RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innsegl
 
-.PHONY: all build install-release client-restart test test-clean lint cover smoke smoke-down spire-up spire-verify \
+.PHONY: all build build-binary install-release client-restart update-client test test-clean lint cover smoke smoke-down spire-up spire-verify \
         spire-down spire-services-up spire-admin-relay-up spire-admin-relay-down \
         sigstore-up rekor-log-up rekor-index-ready sigstore-verify sigstore-down rekor-tlog-id rekor-reindex \
         innsegl-verify innsegl-canary innsegl-init \
@@ -41,27 +42,36 @@ all: build test lint
 # across rebuilds (scripts/codesign-cli.sh; $INNSEGL_CODESIGN_IDENTITY picks
 # the identity, =none skips it). Nothing on Linux. The link puts the binary on
 # the PATH (scripts/link-bin.sh); a file there that is not a link is left
-# alone. It restarts nothing: that is client-restart, asked for on its own.
-build:
-	go build -ldflags '$(LDFLAGS)' -o $(BINARY) $(CMD)
-	@scripts/codesign-cli.sh $(BINARY)
-	@scripts/link-bin.sh $(CURDIR)/$(BINARY)
+# alone, as is a link already pointing at the installed release. Use
+# update-client to install and restart.
+build: build-binary
+	@scripts/link-bin.sh "$(CURDIR)/$(BINARY)"
 
-## install-release: install the binary build wrote as the root-owned copy hooks and the client service run (sudo, hash-checked)
-#
-# /usr/local/libexec/innsegl/innsegl (#599). `innsegl connect` names only that
-# copy and refuses a binary the user can change: hooks run on every agent
-# prompt, and ./innsegl is rewritten by any agent building in this checkout.
-# One sudo line, printed first, copies the binary to root, checks its SHA-256
-# and renames it into place (scripts/install-release.sh). Without a terminal
-# it prints the line and exits 3. The dev loop is
-# `make build && make install-release && make client-restart`.
+build-binary:
+	go build -ldflags '$(LDFLAGS)' -o "$(BINARY)" $(CMD)
+	@scripts/codesign-cli.sh "$(BINARY)"
+
+## install-release: install the built binary for hooks and the client service (sudo, hash-checked)
 install-release:
-	@scripts/install-release.sh $(CURDIR)/$(BINARY)
+	@INNSEGL_SHOW_INSTALL_COMMAND=$(if $(filter 1,$(SHOW_COMMAND)),1,0) scripts/install-release.sh "$(CURDIR)/$(BINARY)"
+	@scripts/link-bin.sh "$(RELEASE_BINARY)"
 
-## client-restart: restart this machine's client service, if it runs the binary build just wrote (or its installed copy)
+## client-restart: restart this machine's client service if it runs this build
 client-restart:
-	@scripts/client-restart.sh $(CURDIR)/$(BINARY)
+	@scripts/client-restart.sh "$(CURDIR)/$(BINARY)"
+
+## update-client: build, install and restart an enrolled workstation client
+##   Use PULL=1 to fast-forward the checkout first.
+update-client:
+ifeq ($(PULL),1)
+	@echo "Updating the checkout…"
+	@git pull --ff-only --quiet
+endif
+	@echo "Building the Innsegl client…"
+	@$(MAKE) --no-print-directory -s build-binary
+	@$(MAKE) --no-print-directory -s install-release
+	@echo "Restarting the client service…"
+	@$(MAKE) --no-print-directory -s client-restart
 
 ## test: run the full suite with the race detector
 #
@@ -756,11 +766,11 @@ backup-freshness:
 
 # SIGNING_ENV: what scripts/update-signing.sh needs to name the core and the repair.
 SIGNING_ENV = INNSEGL_STACK_PREFIX='$(STACK_PREFIX)' INNSEGL_CA_CUSTODY='$(CA_CUSTODY)'
-# The update's recipe line runs its $(MAKE) calls, so make runs the whole
-# line even under `make -n`. A dry run asks no core whether it can sign: the
-# probe is `:` there, which keeps `make -n update` a dry run (OPS-135).
-DRY_RUN = $(findstring n,$(filter-out --% %=%,$(MAKEFLAGS)))
-UPDATE_SIGNING = $(if $(DRY_RUN),:,$(SIGNING_ENV) scripts/update-signing.sh)
+# A direct $(MAKE) reference makes GNU Make execute the entire compound
+# recipe even under -n. Indirection keeps the probes and marker write in
+# an ordinary recipe so Make itself handles dry runs (OPS-135).
+UPDATE_SUBMAKE = $(MAKE)
+UPDATE_SIGNING = $(SIGNING_ENV) scripts/update-signing.sh
 
 ## update: rebuild and restart innsegl's own services only, for a stack that
 ##   is already up (`make start` once). SPIRE and Fulcio keep running; the
@@ -777,8 +787,36 @@ UPDATE_SIGNING = $(if $(DRY_RUN),:,$(SIGNING_ENV) scripts/update-signing.sh)
 ##   already failed before the update is said so first (#587).
 update:
 	@scripts/stack-mode.sh check
-	@docker ps --format '{{.Names}}' | grep -qx $(STACK_PREFIX)-spire-server && docker ps --format '{{.Names}}' | grep -qx $(STACK_PREFIX)-sigstore-rekor || \
-	  { echo "make update: SPIRE or Rekor is not running; run make start"; exit 2; }
+	@if ! containers=$$(docker ps --format '{{.Names}}' 2>&1); then \
+	   cause="Docker could not list containers."; \
+	   fix="Check that Docker is running and that you selected the core host's Docker context."; \
+	   case "$$containers" in \
+	     *"dial unix "*"no such file or directory"*) \
+	       cause="Docker socket is missing."; \
+	       fix="Start Docker, or switch to the core host's Docker context." ;; \
+	     *"permission denied"*) \
+	       cause="Docker denied access."; \
+	       fix="Check your access to the current Docker context." ;; \
+	   esac; \
+	   printf 'Core update blocked\n  Cause    %s\n  Fix      %s\n  Retry    make update\n' "$$cause" "$$fix" >&2; \
+	   if [ "$(if $(filter 1,$(VERBOSE)),1,0)" = 1 ]; then \
+	     printf '\nDocker diagnostic\n%s\n' "$$containers" >&2; \
+	   else \
+	     printf '  Details  make update VERBOSE=1\n' >&2; \
+	   fi; \
+	   exit 2; \
+	 fi; \
+	 missing=""; \
+	 for service in $(STACK_PREFIX)-spire-server $(STACK_PREFIX)-sigstore-rekor; do \
+	   if ! printf '%s\n' "$$containers" | grep -Fqx "$$service"; then \
+	     missing="$${missing}$${missing:+, }$$service"; \
+	   fi; \
+	 done; \
+	 if [ -n "$$missing" ]; then \
+	   printf 'Core update blocked\n  Cause    Required services are stopped.\n  Missing  %s\n  Fix      Run make start on the core host.\n  Retry    make update\n' \
+	     "$$missing" >&2; \
+	   exit 2; \
+	 fi
 	@deployed=$$(cat '$(DEPLOYED_FILE)' 2>/dev/null); \
 	 down=""; for c in $(STACK_PREFIX)-core $(if $(CA_CUSTODY),$(STACK_PREFIX)-ca-store $(STACK_PREFIX)-ca-custodian); do \
 	   st=$$(docker inspect -f '{{.State.Status}} restarting={{.State.Restarting}}' $$c 2>/dev/null); \
@@ -789,14 +827,13 @@ update:
 	 [ "$$deployed" = "$(DEPLOY_STATE)" ] && echo "make update: not running:$$down; starting again"; \
 	 echo "make update: deployed $${deployed:-an unrecorded checkout}, checkout is $(DEPLOY_STATE)"; \
 	 $(UPDATE_SIGNING) before; before=$$?; \
-	 $(MAKE) --no-print-directory spire-services-up && \
-	 $(MAKE) --no-print-directory rekor-log-up && \
-	 $(MAKE) --no-print-directory fulcio-file-ca-up && \
-	 $(MAKE) --no-print-directory innsegl-here-services && \
+	 $(UPDATE_SUBMAKE) --no-print-directory spire-services-up && \
+	 $(UPDATE_SUBMAKE) --no-print-directory rekor-log-up && \
+	 $(UPDATE_SUBMAKE) --no-print-directory fulcio-file-ca-up && \
+	 $(UPDATE_SUBMAKE) --no-print-directory innsegl-here-services && \
 	 INNSEGL_SIGNING_BEFORE=$$before $(UPDATE_SIGNING) after && \
-	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)'
-	@echo
-	@echo "updated: only the services whose image or settings changed were restarted"
+	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)' && \
+	 printf '\n%s\n' "updated: only the services whose image or settings changed were restarted"
 
 ## image-bundle: build the images once, here, for the deployment host
 ##   (INNSEGL_IMAGE_PLATFORM, default linux/amd64), into one file in dist/
