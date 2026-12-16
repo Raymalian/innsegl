@@ -59,7 +59,8 @@ then restarts the existing client service and waits for it to answer. The
 installer shows the source, destination, and expected SHA-256 before sudo can
 prompt for your administrator password. On failure it names the failed step
 and gives a retry hint.
-Use `make install-release SHOW_COMMAND=1` to see the exact privileged command.
+`make install-release SHOW_COMMAND=1` prints the privileged command and
+still runs the installer in a terminal.
 If you already pulled, run `make update-client` to use the current checkout.
 
 For a client service still pointing at an older checkout, run

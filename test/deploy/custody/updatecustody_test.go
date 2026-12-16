@@ -29,7 +29,12 @@ func fakeDocker(t *testing.T, running ...string) string {
 	dir := t.TempDir()
 	script := "#!/bin/sh\ncase \"$1\" in\n" +
 		"  ps) printf 'innsegl-spire-server\\ninnsegl-sigstore-rekor\\n' ;;\n" +
-		"  inspect) for c in " + strings.Join(running, " ") + "; do [ \"$c\" = \"$4\" ] && { echo 'running restarting=false'; exit 0; }; done; exit 1 ;;\n" +
+		"  inspect) for c in " + strings.Join(running, " ") + "; do\n" +
+		"    [ \"$c\" = \"$4\" ] || continue\n" +
+		"    case \"$3\" in '{{.State.Running}}') echo true ;; *) echo 'running restarting=false' ;; esac\n" +
+		"    exit 0\n" +
+		"  done; exit 1 ;;\n" +
+		"  exec) case \"$3\" in printenv) echo https://ca.invalid ;; innsegl) echo \"called $4\" ;; esac ;;\n" +
 		"esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
