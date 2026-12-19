@@ -515,10 +515,7 @@ func TestGREC003EndToEndTheToolCallCarriesTheWorkspaceTreeHashThroughRealOpenGat
 	bodyDir := configureGRECObserveToolCall(t, f)
 	projects, repo := configureGWIdentityWorkspace(t)
 
-	// Both roots the production Snapshotter defaults its own ProjectRoots
-	// to (mcp.ProjectMountRoots) when cmd/innsegl/gateway.go's own
-	// newGatewaySnapshotter builds it -- this is what lets this test's
-	// working tree actually be snapshottable at all.
+	// Give the production snapshotter an explicit root for the test tree.
 	t.Setenv(mcp.EnvHostProjects, projects)
 	// The SAME body-store volume observe_tool_call is configured onto
 	// (envObserveBodyDir), so newGatewaySnapshotter finds a store root to

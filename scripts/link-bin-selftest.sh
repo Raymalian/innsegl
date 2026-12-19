@@ -68,6 +68,19 @@ else
   bad "OPS-171c the link was not moved" "exit=${rc} out=${out} link=$(readlink "${LINK}")"
 fi
 
+# A developer build leaves a link to the installed release in place.
+newhome
+release="${TOP}/release/innsegl"
+mkdir -p "${HOMEDIR}/.local/bin" "$(dirname "${release}")"
+cp -p "${BIN}" "${release}"
+ln -s "${release}" "${LINK}"
+out="$(HOME="${HOMEDIR}" PATH="${BASEPATH}" INNSEGL_RELEASE_DIR="$(dirname "${release}")" "${SCRIPT}" "${BIN}" 2>&1)"
+if [ "$(readlink "${LINK}")" = "${release}" ]; then
+  ok "OPS-171 a build preserves the installed CLI link"
+else
+  bad "OPS-171 a build replaced the installed CLI link" "${out}"
+fi
+
 # OPS-171d
 newhome
 mkdir -p "${HOMEDIR}/.local/bin"
@@ -97,7 +110,7 @@ fi
 
 # OPS-171f — read from the Makefile itself, recipe lines only.
 recipe() { awk -v t="$1:" '$1 == t { on = 1; next } on && /^\t/ { print; next } on { exit }' "${ROOT}/Makefile"; }
-if grep -q 'scripts/link-bin.sh $(CURDIR)/$(BINARY)' <<<"$(recipe build)"; then
+if grep -q 'scripts/link-bin.sh "$(CURDIR)/$(BINARY)"' <<<"$(recipe build)"; then
   ok "OPS-171f make build links the binary it built"
 else
   bad "OPS-171f the build target" "$(recipe build)"

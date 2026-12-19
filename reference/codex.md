@@ -16,6 +16,15 @@ It sets `openai_base_url` as well as the custom provider URL, without changing
 conversations keep their provider identity. Both URLs use the selected
 authentication mode and change together on update. See
 [Codex provider configuration](https://learn.chatgpt.com/docs/config-file/config-advanced).
+
+The selected mode is the default route, not a requirement to log in that way.
+The client service reads the kind of credential on each Codex request and uses
+the route that credential belongs to: an API key (`sk-…`) goes to the API
+route, a ChatGPT login token to the ChatGPT route. Logging in the other way
+therefore needs no `connect --update`. A credential of neither kind stays on
+the configured route. Only the kind is read; the credential is not kept. The
+same choice applies when the core is unreachable and the request goes straight
+to the provider.
 Setup checks the CLI's effective configuration through `config/read` before
 reporting success. A CLI that cannot load the required settings produces an
 explicit setup error; there is no exact CLI-version pin.
@@ -176,7 +185,8 @@ OAI-020 is an opt-in installed-CLI HTTP probe against a synthetic provider throu
 the real gateway route; it asserts that the supported CLI does not attempt a
 WebSocket upgrade. OAI-022 verifies complete and fragmented Responses WebSocket
 events, connection-end observations, and the routed handshake. OAI-024 also verifies the fixed model-catalog routes for API
-and ChatGPT endpoints. OAI-023–025 cover capability negotiation, provider
+and ChatGPT endpoints, and that the credential's kind selects between them on
+both the core and the outage path. OAI-023–025 cover capability negotiation, provider
 selection, missing lifecycle statements and explicit incomplete observations.
 Run the probe with:
 
@@ -194,6 +204,8 @@ capture as an attestation that every action or successful result has been witnes
 
 [ADR-0085](../docs/adr/0085-capture-additional-wire-formats-through-adapters-in-the-one-gateway.md)
 is proposed. ADR-0057 and ADR-0068 continue to govern forwarding and journaling.
+[ADR-0086](../docs/adr/0086-the-credential-kind-selects-between-the-fixed-codex-routes.md)
+lets the credential's kind select between the two fixed Codex routes.
 The signing path also accepts bounded `call_` IDs, scoped to independently observed direct Codex calls; existing `toolu_` IDs retain their Claude path.
 
 ## Runbooks
