@@ -73,8 +73,10 @@ func makeDryRunCustody(t *testing.T, mode string, targets ...string) string {
 	return string(out)
 }
 
+// A dry run prints update's submake commands without executing them. Expand
+// the service target separately to check its compose overlays as well.
 var custodyTargets = []string{"ca-custody-up", "ca-custody-volumes", "ca-custody-ready", "ca-custody-stage",
-	"ca-custody-switch", "ca-custody-restore", "innsegl-ca-custody-init", "update"}
+	"ca-custody-switch", "ca-custody-restore", "innsegl-ca-custody-init", "update", "innsegl-here-services"}
 
 // OPS-129 (#585) — a live core's custody is exactly what it was: the same
 // compose files, containers, networks and trust volumes.

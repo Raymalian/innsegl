@@ -7,7 +7,7 @@
 # refuses a binary the user can change, because hooks run on every agent
 # prompt and a build in a checkout is rewritten by any agent working there.
 #
-# It writes one line, run as root through sudo:
+# The privileged step runs through sudo:
 #
 #   1. copy the binary to a temporary file of root's,
 #   2. check that copy's SHA-256 against the one printed here,
@@ -18,8 +18,8 @@
 # signed process whose file changes under it). On macOS the copy keeps the
 # signature `make build` gave it.
 #
-# In a terminal it runs that line (sudo asks for the password). Without one
-# it prints the line and exits 3: run it yourself, in a terminal.
+# In a terminal it runs the privileged step (sudo may ask for a password).
+# Set INNSEGL_SHOW_INSTALL_COMMAND=1 to inspect the exact privileged command.
 #
 # USAGE
 #   scripts/install-release.sh <binary>
@@ -31,7 +31,7 @@
 #   0  installed
 #   1  the install failed (sudo refused, or the hash check)
 #   2  usage
-#   3  not installed: no terminal to ask for sudo in; the line is printed
+#   3  not installed: no terminal for sudo
 set -uo pipefail
 
 bin="${1:-}"
@@ -55,34 +55,91 @@ dest="${dir}/innsegl"
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 if [ "$(uname -s)" = Darwin ]; then
-  sum="$(shasum -a 256 "${bin}" | cut -d' ' -f1)"
-  check="shasum -a 256 -c -"
+  hash=(shasum -a 256)
+  check="shasum -a 256 -c --status -"
 else
-  sum="$(sha256sum "${bin}" | cut -d' ' -f1)"
-  check="sha256sum -c -"
+  hash=(sha256sum)
+  check="sha256sum -c --status -"
 fi
-
-# set -e stops at the first failure, and the hash check ends its pipeline,
-# so a mismatch installs nothing and gives nothing to root.
-new="${dir}/.innsegl.new"
-script="set -e; t=\$(mktemp); trap 'rm -f \"\$t\"' EXIT; cat $(q "${bin}") > \"\$t\"; echo \"${sum}  \$t\" | ${check}"
-script="${script}; mkdir -p $(q "${dir}"); chown 0:0 $(q "${dir}"); chmod 0755 $(q "${dir}")"
-script="${script}; install -m 0755 \"\$t\" $(q "${new}"); chown 0:0 $(q "${new}"); mv -f $(q "${new}") $(q "${dest}")"
-line="sudo sh -c $(q "${script}")"
-
-echo "install-release: installing ${bin} (sha256 ${sum}) as ${dest}, owned by root:"
-echo
-echo "  ${line}"
-echo
-
-if [ ! -t 0 ]; then
-  echo "install-release: not installed: there is no terminal to ask for sudo in. Run the line above in one." >&2
-  exit 3
-fi
-if ! sudo sh -c "${script}"; then
-  echo "install-release: not installed: the line above failed" >&2
+if ! sum="$("${hash[@]}" "${bin}" | cut -d' ' -f1)"; then
+  echo "install-release: could not calculate the build's SHA-256." >&2
+  echo 'Check that the build is readable and the SHA-256 tool is installed, then retry make install-release.' >&2
   exit 1
 fi
-echo "install-release: installed ${dest}. Hooks and the client service run it once \`innsegl connect --update\`" \
-  "names it; \`make client-restart\` restarts the service on it."
-exit 0
+
+script="$(
+  printf 'source=%s\nrelease_dir=%s\nexpected_sha256=%s\n\n' "$(q "${bin}")" "$(q "${dir}")" "$(q "${sum}")"
+  printf 'verify_sha256() { %s; }\n\n' "${check}"
+  cat <<'SH'
+set -e
+copy=
+staged=
+stage='create a temporary copy'
+retry='Check available space in the temporary directory, then retry make install-release.'
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'install-release: failed to %s.\n' "$stage" >&2
+    printf '%s\n' "$retry" >&2
+  fi
+  if [ -n "$copy" ]; then rm -f "$copy"; fi
+  if [ -n "$staged" ]; then rm -f "$staged"; fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+copy=$(mktemp)
+stage='copy the built binary'
+retry='Check that the build is readable and the temporary directory has free space, then retry make install-release.'
+cat "$source" > "$copy"
+
+stage='verify the build SHA-256'
+retry='Run make build, then retry make install-release.'
+printf '%s  %s\n' "$expected_sha256" "$copy" | verify_sha256
+
+stage='prepare the root-owned release directory'
+retry="Check that $release_dir is on a writable filesystem and that its ownership can be set, then retry make install-release."
+mkdir -p "$release_dir"
+chown 0:0 "$release_dir"
+chmod 0755 "$release_dir"
+
+stage='stage the root-owned release binary'
+retry="Check available space and write access in $release_dir, then retry make install-release."
+staged=$(mktemp "$release_dir/.innsegl.XXXXXX")
+install -m 0755 "$copy" "$staged"
+chown 0:0 "$staged"
+
+stage='replace the installed binary'
+retry="Check that $release_dir/innsegl can be replaced by root, then retry make install-release."
+if [ -d "$release_dir/innsegl" ]; then
+  printf '%s is a directory.\n' "$release_dir/innsegl" >&2
+  exit 1
+fi
+mv -f "$staged" "$release_dir/innsegl"
+SH
+)"
+
+print_command() {
+  printf "sudo sh -s <<'INNSEGL_INSTALL'\n%s\nINNSEGL_INSTALL\n" "${script}"
+}
+
+if [ ! -t 0 ]; then
+  echo 'install-release: not installed. Run make install-release in a terminal so sudo can prompt.' >&2
+  if [ "${INNSEGL_SHOW_INSTALL_COMMAND:-0}" = 1 ]; then
+    printf '\n' >&2
+    print_command >&2
+  fi
+  exit 3
+fi
+printf 'Install Innsegl release\n  Source       %s\n  Destination  %s\n  SHA-256      %s\n\n' "${bin}" "${dest}" "${sum}"
+echo 'sudo will verify the copy and install it as root.'
+if [ "${INNSEGL_SHOW_INSTALL_COMMAND:-0}" = 1 ]; then
+  printf '\n'
+  print_command
+  printf '\n'
+fi
+if ! sudo sh -s <<<"${script}"; then
+  echo 'If sudo refused access, check it with sudo -v in your terminal.' >&2
+  exit 1
+fi
+echo 'Installed successfully. SHA-256 verified.'

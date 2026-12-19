@@ -174,8 +174,7 @@ func TestNewSnapshotterRejectsAnEmptyOrRelativeStoreRoot(t *testing.T) {
 func TestSnapshotRejectsAnEmptyOrRelativeOrNonexistentWorkingDirectory(t *testing.T) {
 	projects := t.TempDir()
 	store := t.TempDir()
-	// An empty entry in ProjectRoots (mcp.ProjectMountRoots's own shape when
-	// EnvHostProjects is unset) is skipped rather than matched.
+	// An empty entry in ProjectRoots is skipped rather than matched.
 	snap := snapMustSnapshotter(t, SnapshotConfig{StoreRoot: store, ProjectRoots: []string{"", projects}})
 	ctx := context.Background()
 

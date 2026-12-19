@@ -7,7 +7,8 @@
 #
 #   - No link yet: makes ~/.local/bin if it must, and the link.
 #   - A link already there: points it at <binary> (a link to another binary,
-#     another checkout's, is moved, and the old target named).
+#     another checkout's, is moved, and the old target named). A link to an
+#     installed release stays there when building in a checkout.
 #   - A file there that is not a link: left exactly as it is, with a warning.
 #     It is somebody's own binary, and replacing it is not this script's call.
 #   - ~/.local/bin not on PATH: says how to add it.
@@ -38,28 +39,32 @@ esac
 
 dir="${HOME}/.local/bin"
 link="${dir}/innsegl"
+release="${INNSEGL_RELEASE_DIR:-/usr/local/libexec/innsegl}/innsegl"
+target="${bin}"
+if [ -f "${release}" ] && [ -L "${link}" ] && [ "$(readlink "${link}")" = "${release}" ]; then
+  target="${release}"
+fi
 
 if [ -e "${link}" ] && [ ! -L "${link}" ]; then
   echo "link-bin: ${link} is not a link; left as it is. Remove it to have \`make build\` put this" \
     "checkout's binary there, or run ${bin}." >&2
-elif [ -L "${link}" ] && [ "$(readlink "${link}")" = "${bin}" ]; then
+elif [ -L "${link}" ] && [ "$(readlink "${link}")" = "${target}" ]; then
   :
 else
   old=""
   [ -L "${link}" ] && old="$(readlink "${link}")"
-  if ! mkdir -p "${dir}" || ! ln -sfn "${bin}" "${link}"; then
-    echo "link-bin: could not link ${link} to ${bin}" >&2
+  if ! mkdir -p "${dir}" || ! ln -sfn "${target}" "${link}"; then
+    echo "link-bin: could not link ${link} to ${target}" >&2
   elif [ -n "${old}" ]; then
-    echo "link-bin: ${link} now points at ${bin} (it pointed at ${old})"
+    echo "link-bin: ${link} now points at ${target} (it pointed at ${old})"
   else
-    echo "link-bin: ${link} -> ${bin}"
+    echo "link-bin: ${link} -> ${target}"
   fi
 fi
 
-release="${INNSEGL_RELEASE_DIR:-/usr/local/libexec/innsegl}/innsegl"
 if [ -f "${release}" ] && ! cmp -s "${bin}" "${release}"; then
   echo "link-bin: hooks and the client service run ${release}, another build than ${bin}." \
-    "Install this one: make install-release" >&2
+    "To install and restart, run make update-client. To install only, run make install-release." >&2
 fi
 
 case ":${PATH}:" in

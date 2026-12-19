@@ -215,10 +215,12 @@ jobs:
       - name: make build puts the binary on the PATH
         run: ./scripts/link-bin-selftest.sh
       # OPS-211 (#599). `make install-release` installs a root-owned copy
-      # through one hash-checked sudo line; sudo and chown are fakes here,
+      # through a hash-checked sudo command; sudo and chown are fakes here,
       # and the destination is a temporary folder.
       - name: make install-release installs only the binary whose hash it printed
         run: ./scripts/install-release-selftest.sh
+      - name: Workstation Make targets build, install and restart in order
+        run: ./scripts/update-client-selftest.sh
 
   setup-link:
     name: setup link
@@ -371,6 +373,8 @@ jobs:
       # stack beside it, and every host script names its dev containers.
       - name: A development stack is never the live one
         run: ./scripts/stack-mode-selftest.sh
+      - name: make update records deployment only after signing passes
+        run: ./scripts/update-selftest.sh
 
   ca-custody:
     name: ca custody
