@@ -502,7 +502,7 @@ function StepBody({
       ) : null}
       {failed ? (
         <p className={stepRefusedNote}>
-          {step.outcome.kind === "refused" ? `${strings.timeline.refusedBySandbox} ` : ""}
+          {step.outcome.kind === "refused" ? `${strings.timeline.refusedByHarness} ` : ""}
           {strings.timeline.failedIsRecord}
         </p>
       ) : null}

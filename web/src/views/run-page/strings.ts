@@ -72,13 +72,7 @@ export const strings = {
     failedExitCode: (code: number) => `failed · exit ${code}`,
     failedNoExitCode: "failed",
     outcomeUnknown: "outcome unknown",
-    /* The mockup's exact sentence is shown only when the record itself says
-     * the step was refused (`outcome.kind === "refused"`) — this view cannot
-     * truthfully claim a sandbox refusal for an ordinary "error" the contract
-     * did not categorise that way (doc 06 P1: evidence over assertion). Every
-     * other non-ok outcome gets the second, general sentence alone, which is
-     * true of any failure. */
-    refusedBySandbox: "Blocked by the sandbox.",
+    refusedByHarness: "The harness refused this step.",
     failedIsRecord: "A step that failed is part of the record, shown as it happened.",
     witnessGateway: "Gateway",
     witnessSnapshot: "Workspace snapshot",

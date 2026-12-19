@@ -385,6 +385,9 @@ func (rs *recordServer) buildSteps(
 				}
 			}
 			step.Outcome = outcomeOf(toolName, body)
+			if step.Outcome.Kind != "ok" && telemetryRefused(logDir, body.ToolUseID) {
+				step.Outcome = RecordOutcome{Kind: "refused"}
+			}
 			step.Summary = summaryOf(toolName, body)
 
 			if toolName == "Bash" && !body.isError() {
@@ -506,11 +509,9 @@ func hasPrefixSHA(full, short string) bool {
 // ---------------------------------------------------------------------------
 
 // outcomeOf derives RecordOutcome. See recordbody.go's exitCodeLine for
-// the one textual signal this rule reads, and this file's own package
-// comment for why "refused" is never produced: nothing in a retained body
-// distinguishes a harness refusal from an ordinary tool error (ADR-0057:
-// "a refused action surfaced the same way"), and this handler does not
-// guess between them.
+// the one textual signal this rule reads. A retained body does not
+// distinguish a harness refusal from an ordinary tool error (ADR-0057).
+// The step builder can classify a refusal using an explicit telemetry decision.
 //
 // ExitCode is populated ONLY for the Bash tool — the one tool whose result
 // is a process's own exit status. For Bash: 0 on an observed success; an
@@ -765,9 +766,9 @@ func nonNilInts(s []int) []int {
 // summarizeWitness folds RecordWitness (record.go): per step, Agree when
 // every AVAILABLE witness is consistent, Disagree when one of them actively
 // says otherwise, and Unchecked when there was nothing yet to judge —
-// either this step's own body could not be read at all (Outcome.Kind ==
-// "unknown"), or its telemetry is still "pending" (inside the window,
-// genuinely undecided, never a disagreement).
+// either the step's outcome is unknown and its telemetry has no match, or its
+// telemetry is still "pending". A matching telemetry record corroborates the
+// recorded call even when its command outcome cannot be determined.
 //
 // "Inactive" telemetry (this deployment has none configured, or this call
 // predates it) counts toward Agree rather than Disagree: it is not a
@@ -776,7 +777,7 @@ func summarizeWitness(steps []RecordStep, bodiesStored, bodiesVerified int) Reco
 	w := RecordWitness{Steps: len(steps), BodiesStored: bodiesStored, BodiesVerified: bodiesVerified}
 	for _, st := range steps {
 		switch {
-		case st.Outcome.Kind == "unknown", st.Witnesses.Telemetry == "pending":
+		case st.Outcome.Kind == "unknown" && st.Witnesses.Telemetry != "matched", st.Witnesses.Telemetry == "pending":
 			w.Unchecked++
 		case st.Witnesses.Gateway == "present" && st.Witnesses.Telemetry != "missing":
 			w.Agree++
