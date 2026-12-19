@@ -29,6 +29,7 @@ Every target with a `##` help line:
 | `make innsegl-up-here` | the stack, built from this working tree |
 | `make update` | update a running stack: a step runs only when what it reads has changed, and within it only the services whose image or settings changed restart. `FULL=1` runs every step |
 | `make image-bundle` | build the images once into `dist/` with a `.sha256`, for another host |
+| `make image-publish OUT=<file>` | for the image workflow: build and push this commit's images that are not yet published and signed, and list what was pushed in `<file>` |
 | `make link` | install the commit hook in a project (see [commit-path.md](commit-path.md)) |
 | `make spire-up` | boot SPIRE and create its bootstrap entries |
 | `make spire-verify` | prove SPIRE issues an SVID for an agent run |
@@ -103,6 +104,27 @@ this mechanism runs every step, because nothing is recorded yet.
 After a good update, bundles in `dist/` for other commits are removed
 (`scripts/image-bundle.sh prune`), and so are untagged images of innsegl's
 own.
+
+**Published images** (ADR-0087). After a merge, the `images` workflow builds
+the three images for `linux/amd64` and `linux/arm64`, pushes them and signs
+each one by digest. It is not one of a pull request's checks.
+`scripts/image-registry.sh` names them, one image per input commit:
+
+```
+usage: image-registry.sh names | publish <file>
+
+<registry>/innsegl:<go commit>-<os>-<arch>
+<registry>/innsegl-api:<go commit>-<ui commit>-<os>-<arch>
+<registry>/innsegl-backup:<backup commit>-<os>-<arch>
+```
+
+`publish` skips a name the verifier already accepts for the workflow's own
+identity, so a merge that changed none of an image's inputs builds nothing.
+The build job cannot sign; the sign job checks nothing out and signs only a
+digest of one of the three images. cosign is installed from one pin,
+`scripts/cosign.pin`, by `scripts/cosign-install.sh <destination file>`,
+which refuses a file that does not match it. A host does not use these
+images yet: it still takes a bundle or builds.
 
 Signing is proved on both sides of the update (OPS-190, OPS-191, #587):
 `scripts/update-signing.sh before` runs the core's `innsegl signing-probe`
@@ -213,6 +235,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_WRITES_LOG_DIR`, `INNSEGL_WRITES_REPOS` | up-here | [`/harness-log`, empty] |
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
 | `INNSEGL_IMAGE_PLATFORM`, `INNSEGL_IMAGE_BUNDLE` | image-bundle, update | [`linux/amd64`, `dist/` for this commit] |
+| `INNSEGL_IMAGE_REGISTRY`, `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | where the images are (lower case, no scheme); the signing identity and its provider to look for; the verifier [`cosign`] |
 | `INNSEGL_SUITE_SHARD`, `INNSEGL_SUITE_WEIGHTS` | `scripts/test-suite.sh packages` | `<i>/<n>` prints shard i of n of the suite and nothing else; CI runs the suite as four. Balanced by [`scripts/test-suite-weights.txt`]. Unset: the whole suite |
 | `INNSEGL_REKOR_PORT` | many | [`scripts/rekor-port.sh`, compose default `23000`] |
 | `INNSEGL_BIND` | compose | [`127.0.0.1`] |
@@ -286,6 +309,8 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 | `stack-mode.sh` | 5 | REFUSED: a live-named stack is running here |
 | `teardown-guard.sh` | 9 | REFUSED: would have destroyed a trust volume |
 | `image-bundle.sh` | 1 | refused (dirty tree, or a bundle that fails its checks); `current`: the images are not this checkout's |
+| `image-registry.sh` | 1 | refused (no registry named, capitals in it, a dirty commit) or a push failed |
+| `cosign-install.sh` | 1 | refused: no checksum for this platform, the download failed, or the file does not match the pin |
 | `update-step.sh unchanged` | 0, 1 | skip the step; run it |
 | `make update` | 2 | SPIRE or Rekor is not running |
 | `update-signing.sh` (`make update`) | 1 | after the update, signing fails or the probe could not be set up; reason and repair line printed |
@@ -309,9 +334,10 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
   `ledgerdb`, `objectstore`, `lifecycle` and `custody` so each package runs
   well inside `go test`'s ten-minute `-timeout` (`scripts/test-no-skips.sh`
   prints each package's runtime).
+- `test/deploy/imageworkflow_test.go` (OPS-220, OPS-221, PROPOSED: the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`)
 - `test/deploy/referencedocs_test.go` (DOC-001, PROPOSED); `devpins_test.go` (OPS-196, PROPOSED: install hints name the CI pins)
 - `scripts/stack-mode-selftest.sh` (OPS-129), `innsegl-update-selftest.sh`,
-  `image-bundle-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
+  `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
   `test-suite-selftest.sh` (also the shards: every package in exactly one), `coverage-merge-selftest.sh`, `worktree-link-selftest.sh` (OPS-040, OPS-041),
   `codesign-cli-selftest.sh` (OPS-169, PROPOSED), `client-restart-selftest.sh`
   (OPS-170, PROPOSED), `link-bin-selftest.sh` (OPS-171, PROPOSED), `innsegl-migrate-selftest.sh` (OPS-168, PROPOSED, #560)
@@ -326,6 +352,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - [ADR-0067](../docs/adr/0067-the-developer-machine-runs-a-development-stack-never-the-live-one.md) developer machine stack
 - [ADR-0070](../docs/adr/0070-build-once-deploy-a-verified-image-bundle.md) image bundle
 - [ADR-0072](../docs/adr/0072-a-development-stack-is-never-the-live-one.md) dev stack
+- [ADR-0087](../docs/adr/0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) CI publishes signed images
 - [ADR-0088](../docs/adr/0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) an update step runs only when its inputs changed
 
 ## Runbooks

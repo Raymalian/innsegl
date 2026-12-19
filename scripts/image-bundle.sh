@@ -8,6 +8,9 @@
 #   create       build the three images for INNSEGL_IMAGE_PLATFORM and save
 #                them into one bundle with a .sha256 beside it. Run on the
 #                machine that builds; `make image-bundle` is how.
+#   build        build the three images under their staging tags and stop:
+#                what `create` builds, with no bundle written. The image
+#                workflow publishes from these (ADR-0087).
 #   find         print the bundle to use for this checkout, or nothing: the
 #                one INNSEGL_IMAGE_BUNDLE names, else the one in the bundle
 #                directory for this commit and the daemon's platform.
@@ -59,7 +62,7 @@ refuse() {
 }
 
 usage() {
-  echo "usage: image-bundle.sh create | find | load <bundle> | current | prune" >&2
+  echo "usage: image-bundle.sh create | build | find | load <bundle> | current | prune" >&2
   exit 2
 }
 
@@ -118,10 +121,12 @@ server_platform() {
   docker version -f '{{.Server.Os}}/{{.Server.Arch}}'
 }
 
-# --- create -------------------------------------------------------------------
-cmd_create() {
-  local platform="${INNSEGL_IMAGE_PLATFORM:-linux/amd64}" untracked line staging final target
-  local -a build_args tags
+# --- build --------------------------------------------------------------------
+# build_images <os/arch> — the three images, under their staging tags. Sets
+# the array `tags`.
+build_images() {
+  local platform="$1" untracked staging final target
+  local -a build_args
 
   # A tracked change anywhere makes HEAD the wrong name for what is built.
   # An untracked file under an image's inputs would be copied into it. One
@@ -152,6 +157,18 @@ cmd_create() {
       "${build_args[@]}" -t "$staging" --load -f "$REPO/Dockerfile" "$REPO"
     tags+=("$staging")
   done <<< "$IMAGES"
+}
+
+cmd_build() {
+  local -a tags
+  build_images "${INNSEGL_IMAGE_PLATFORM:-linux/amd64}"
+}
+
+# --- create -------------------------------------------------------------------
+cmd_create() {
+  local platform="${INNSEGL_IMAGE_PLATFORM:-linux/amd64}"
+  local -a tags
+  build_images "$platform"
 
   mkdir -p "$DIR"
   local name out tmp
@@ -325,6 +342,7 @@ cmd_prune() {
 
 case "${1:-}" in
   create) cmd_create ;;
+  build) cmd_build ;;
   find) cmd_find ;;
   load) shift; cmd_load "$@" ;;
   current) cmd_current ;;
