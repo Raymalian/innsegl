@@ -378,7 +378,7 @@ func TestOPS012TheReaderGateBitesAndTheStackHandsItTheReader(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // OPS-013 — the SHIPPED binary, on the role the SHIPPED deployment provisioned:
-// `innsegl api` binds, `GET /api/v1/health` reports the reader, and the same
+// `innsegl api` binds, logs the reader probe, serves minimal health, and the same
 // binary handed the appending credential exits 13 rather than serving.
 //
 // This is the case that makes the other two matter. OPS-011 measures the ACL
@@ -402,38 +402,26 @@ func TestOPS013TheShippedAPIBindsOnTheReaderAndRefusesTheAppender(t *testing.T) 
 
 	bin := buildInnsegl(ctx, t)
 
-	// ---- the reader: it binds, and /health says so -------------------------
-	addr, stop := startAPI(ctx, t, bin, pg.ReaderDSN(), pg.AuthwriterDSN())
+	addr, stop, startupLog := startAPI(ctx, t, bin, pg.ReaderDSN(), pg.AuthwriterDSN())
 	defer stop()
 
 	health := fetchHealth(ctx, t, addr)
-	if health.Database.Role != deploytest.ReaderRole {
-		t.Errorf("GET /api/v1/health reports role %q, wanted %q.\nThe health surface is "+
-			"where doc 05 §1's \"no write credentials mounted\" stops being a claim and "+
-			"becomes something an operator can read back.", health.Database.Role, deploytest.ReaderRole)
+	if len(health) != 1 || string(health["auth"]) != `{"enrolled":false}` {
+		t.Errorf("unexpected public health response: %s", health)
 	}
-	if health.Database.Superuser {
-		t.Errorf("GET /api/v1/health reports a SUPERUSER credential, which no ACL binds")
-	}
-	if len(health.Database.Probes) == 0 {
-		t.Errorf("GET /api/v1/health carries no write probes; the report IS the evidence")
-	}
-	for _, p := range health.Database.Probes {
-		if p.Allowed {
-			t.Errorf("the API is serving on a credential allowed to %q — api.Open should "+
-				"have refused it: %s", p.Name, p.Detail)
-		}
-		if p.SQLState != sqlStateInsufficientPrivilege {
-			t.Errorf("probe %q was refused with SQLSTATE %q, not %s; only the ACL's "+
-				"refusal is a privilege boundary", p.Name, p.SQLState,
-				sqlStateInsufficientPrivilege)
-		}
-	}
-	t.Logf("OPS-013 bound on %s; /api/v1/health role=%s superuser=%v "+
-		"default_transaction_read_only=%v writes_refused=%d",
-		addr, health.Database.Role, health.Database.Superuser,
-		health.Database.DefaultTransactionReadOnly, len(health.Database.Probes))
 	stop()
+	var report string
+	for line := range strings.SplitSeq(startupLog(), "\n") {
+		if strings.Contains(line, "database credential is read-only, as measured on the server") {
+			report = line
+			break
+		}
+	}
+	for _, want := range []string{"role=" + deploytest.ReaderRole, "superuser=false", "writes_refused=8"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the API reader probe did not report %q: %s", want, report)
+		}
+	}
 
 	// ---- the appender: 13, and nothing served ------------------------------
 	for _, tc := range []struct{ name, dsn string }{
@@ -458,23 +446,6 @@ func TestOPS013TheShippedAPIBindsOnTheReaderAndRefusesTheAppender(t *testing.T) 
 // ---------------------------------------------------------------------------
 // Helpers.
 // ---------------------------------------------------------------------------
-
-// healthBody mirrors internal/api's Health, read off the wire rather than
-// imported: what an operator and a reverse proxy see is the JSON.
-type healthBody struct {
-	Database struct {
-		Role                       string `json:"role"`
-		Superuser                  bool   `json:"superuser"`
-		DefaultTransactionReadOnly bool   `json:"default_transaction_read_only"`
-		Probes                     []struct {
-			Name     string `json:"name"`
-			Allowed  bool   `json:"allowed"`
-			SQLState string `json:"sqlstate"`
-			Detail   string `json:"detail"`
-		} `json:"probes"`
-	} `json:"database"`
-	Repos []string `json:"repos"`
-}
 
 // ledgerForTest is the #101 outcome shape, once, for the three cases above.
 func ledgerForTest(ctx context.Context, t *testing.T, id, why string) *deploytest.LedgerContainer {
@@ -540,7 +511,7 @@ func apiEnv(dsn, authDSN, mirrorDir string) []string {
 }
 
 // startAPI runs `innsegl api` and returns the address it printed on stdout.
-func startAPI(ctx context.Context, t *testing.T, bin, dsn, authDSN string) (string, func()) {
+func startAPI(ctx context.Context, t *testing.T, bin, dsn, authDSN string) (string, func(), func() string) {
 	t.Helper()
 	runCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(runCtx, bin, "api")
@@ -597,12 +568,12 @@ func startAPI(ctx context.Context, t *testing.T, bin, dsn, authDSN string) (stri
 			stop()
 			t.Fatalf("`innsegl api` published no address before exiting.\n%s", stderr.String())
 		}
-		return addr, stop
+		return addr, stop, stderr.String
 	case <-time.After(90 * time.Second):
 		stop()
 		t.Fatalf("`innsegl api` never published an address.\n%s", stderr.String())
 	}
-	return "", stop
+	return "", stop, stderr.String
 }
 
 // runAPIOnce runs the command to completion and returns its exit status.
@@ -619,7 +590,7 @@ func runAPIOnce(ctx context.Context, t *testing.T, bin, dsn, authDSN string) (in
 	return cmd.ProcessState.ExitCode(), string(out)
 }
 
-func fetchHealth(ctx context.Context, t *testing.T, addr string) healthBody {
+func fetchHealth(ctx context.Context, t *testing.T, addr string) map[string]json.RawMessage {
 	t.Helper()
 	url := "http://" + addr + "/api/v1/health"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -634,7 +605,7 @@ func fetchHealth(ctx context.Context, t *testing.T, addr string) healthBody {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s returned %d", url, resp.StatusCode)
 	}
-	var body healthBody
+	var body map[string]json.RawMessage
 	if decErr := json.NewDecoder(resp.Body).Decode(&body); decErr != nil {
 		t.Fatalf("decoding the health body: %v", decErr)
 	}

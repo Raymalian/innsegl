@@ -494,6 +494,7 @@ func TestAPI010TheFiveRoutesAnswerThroughTheCommand(t *testing.T) {
 		{"GET /api/v1/runs", base + "/api/v1/runs", http.StatusOK, true},
 		{"GET /api/v1/overview", base + "/api/v1/overview", http.StatusOK, true},
 		{"GET /api/v1/health", base + "/api/v1/health", http.StatusOK, false},
+		{"GET /api/v1/account/health", base + "/api/v1/account/health", http.StatusUnauthorized, false},
 		// An empty ledger holds no run, and "no such run" is an answer.
 		{"GET /api/v1/runs/{run_id}", base + "/api/v1/runs/01234567-89ab-7def-8000-000000000000",
 			http.StatusNotFound, true},
@@ -517,11 +518,11 @@ func TestAPI010TheFiveRoutesAnswerThroughTheCommand(t *testing.T) {
 		})
 	}
 
-	// /health carries the probe evidence, so "read-only" is a measured fact an
+	// Operator health carries the probe evidence, so "read-only" is a measured fact an
 	// operator reads back rather than a claim in a README.
-	status, body := getJSON(t, base+"/api/v1/health")
+	status, body := getJSON(t, base+"/api/v1/account/health", cookie)
 	if status != http.StatusOK {
-		t.Fatalf("/api/v1/health = %d", status)
+		t.Fatalf("/api/v1/account/health = %d: %s", status, body)
 	}
 	var health struct {
 		Database struct {
@@ -536,7 +537,7 @@ func TestAPI010TheFiveRoutesAnswerThroughTheCommand(t *testing.T) {
 		Repos *[]string `json:"repos"`
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
-		t.Fatalf("decode /api/v1/health: %v\n%s", err, body)
+		t.Fatalf("decode /api/v1/account/health: %v\n%s", err, body)
 	}
 	if health.Database.Role != apiReaderRole {
 		t.Errorf("health reports role %q, want %q", health.Database.Role, apiReaderRole)
@@ -553,11 +554,11 @@ func TestAPI010TheFiveRoutesAnswerThroughTheCommand(t *testing.T) {
 				p.Name, p.SQLState)
 		}
 	}
-	// RM-189: the public health endpoint names no repository.
+	// RM-189: neither health response names a repository.
 	if health.Repos != nil {
 		t.Errorf("health lists repos %v; an unauthenticated endpoint must not name them", *health.Repos)
 	}
-	t.Logf("API-010 /api/v1/health role=%s superuser=%v writes_refused=%d",
+	t.Logf("API-010 operator health role=%s superuser=%v writes_refused=%d",
 		health.Database.Role, health.Database.Superuser,
 		len(health.Database.Probes))
 }
