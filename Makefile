@@ -27,7 +27,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
-        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state \
+        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
         ca-custody-stage ca-custody-switch ca-custody-back ca-custody-restore \
         innsegl-stack-clean innsegl-up-here verify-branch \
@@ -914,6 +914,14 @@ update:
 ##   instead of building.
 image-bundle:
 	@$(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh create
+
+## image-publish: for the image workflow — build and push the images of this
+##   commit that are not yet published and signed, and write what was pushed
+##   into OUT=<file> (ADR-0087). The workflow signs exactly those. Needs
+##   INNSEGL_IMAGE_REGISTRY, INNSEGL_IMAGE_SIGNER and INNSEGL_IMAGE_ISSUER.
+image-publish:
+	@test -n "$(OUT)" || { echo 'image-publish: pass OUT=<file>'; exit 2; }
+	@$(IMAGE_BUNDLE_ENV) scripts/image-registry.sh publish '$(OUT)'
 
 ## link: install the commit hook in a project — make link DIR=<project>
 # The innsegl binary `link` runs: the one `make build` writes here, the same

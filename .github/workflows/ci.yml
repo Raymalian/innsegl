@@ -484,6 +484,15 @@ jobs:
       # the repository is a throwaway one; nothing is built, loaded or run.
       - name: an image bundle is accepted only for the commit it was built from
         run: ./scripts/image-bundle-selftest.sh
+      # ADR-0087. The name an image is published under, and that CI pushes
+      # only what is not yet published and signed. Hermetic: docker and the
+      # verifier are fakes on PATH.
+      - name: an image is published once, under the commits of its inputs
+        run: ./scripts/image-registry-selftest.sh
+      # ADR-0087 decision 7. The verifier is installed from one pin, and a
+      # file that does not match it is never left in place. Hermetic.
+      - name: the verifier is installed from its pin or not at all
+        run: ./scripts/cosign-install-selftest.sh
 
   backup-gate:
     name: backup gate

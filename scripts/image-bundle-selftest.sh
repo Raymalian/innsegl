@@ -51,6 +51,10 @@
 #              .sha256; this commit's, a named one and
 #              every other file are kept
 #          29. a dirty checkout                            -> removes nothing
+#   build  30. a clean tree                                -> the three images
+#              built as create builds them, and no bundle
+#              file written
+#          31. a tracked change anywhere                   -> refused, nothing built
 #
 # USAGE
 #   scripts/image-bundle-selftest.sh
@@ -438,6 +442,25 @@ if [ "$rc" -eq 0 ] && [ -f "$old1" ] && [ -f "$old1.sha256" ]; then
   ok "a dirty checkout removes no bundle: it cannot say which one is its own"
 else bad "a dirty checkout removes no bundle" "rc=$rc out=$out"; fi
 rm -rf "$D"
+
+# 30
+out="$(C_PLATFORM=linux/arm64 run "$TMP/b30" build 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(built "$TMP/b30")" = 3 ] \
+   && [ "$(grep '^buildx build' "$TMP/b30/calls" | grep -c -- '--platform linux/arm64')" = 3 ] \
+   && [ ! -e "$REPO/dist" ] && ! printf '%s' "$out" | grep -q 'scp '; then
+  ok "build builds the three images for the platform and writes no bundle"
+else bad "build builds the three images and writes no bundle" "rc=$rc out=$out"; fi
+for want in "--target runtime" "--target api" "--target backup" "COMMIT=$GO" "UI_COMMIT=$UI" "COMMIT=$BK" "VERSION=compose" "DATE=unknown"; do
+  if ! grep -q -- "$want" "$TMP/b30/calls"; then bad "build passes $want to the build"; fi
+done
+
+# 31
+printf 'edited\n' >> "$REPO/docs-x/notes.md"
+out="$(run "$TMP/b31" build 2>&1)"; rc=$?
+git -C "$REPO" checkout -q -- docs-x/notes.md
+if [ "$rc" -ne 0 ] && [ "$(built "$TMP/b31")" = 0 ] && printf '%s' "$out" | grep -q 'dirty'; then
+  ok "build refuses a tracked change anywhere, and builds nothing"
+else bad "build refuses a tracked change anywhere" "rc=$rc out=$out"; fi
 
 echo
 echo "image-bundle-selftest: $pass passed, $fail failed"
