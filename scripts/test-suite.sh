@@ -66,6 +66,7 @@
 #   scripts/test-suite.sh stack              describe what is running; exit 0 if up
 #   scripts/test-suite.sh destructive        print the destructive package dirs
 #   scripts/test-suite.sh packages           print the package operands to test
+#                                            (one shard of them, see below)
 #   scripts/test-suite.sh guard PKG...       refuse a destructive package, or exit 0
 #   scripts/test-suite.sh run [go-test-args] guard, then run the suite
 #   scripts/test-suite.sh gate [root]        refuse a wrapper that decides for itself
@@ -86,6 +87,16 @@
 #                                  scripts/teardown-guard.sh takes the same
 #                                  shape for the same reason — a yes, or a 1, is
 #                                  what an accident looks like from the inside.
+#
+#   INNSEGL_SUITE_SHARD            `<i>/<n>`: `packages` prints shard i of n
+#                                  and nothing else. Every package is in exactly
+#                                  one shard. CI sets it so that the suite runs
+#                                  on n runners at once (RM-386, #739). Anything
+#                                  that is not a shard is refused, exit 2: it
+#                                  never means the whole suite, or none of it.
+#   INNSEGL_SUITE_WEIGHTS          the file of measured package runtimes the
+#                                  shards are balanced by. Default:
+#                                  scripts/test-suite-weights.txt.
 #
 # EXIT
 #   0   safe, or the question does not apply
@@ -296,6 +307,10 @@ suite_packages() {
   # show up on a host with a deployment running — which is to say, once, badly.
   sroot="${1:-}"
   [ -n "${sroot}" ] || sroot="${ROOT}"
+  if [ -n "${INNSEGL_SUITE_SHARD:-}" ]; then
+    shard_packages "${INNSEGL_SUITE_SHARD}" "${sroot}"
+    return $?
+  fi
   if [ "$(stack_state)" = "absent" ]; then
     printf './...\n'
     return 0
@@ -323,6 +338,104 @@ suite_packages() {
 # ---------------------------------------------------------------------------
 # The refusal.
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Shards (RM-386, #739).
+#
+# One runner took 23 minutes for the suite; n runners each take a share of it.
+# The share is decided here and nowhere else, for the reason `packages` exists
+# at all: a workflow that worked out its own split is a workflow that can leave
+# a package out, and a package nobody runs fails nothing.
+#
+# The split is by measured runtime, heaviest first, each package to whichever
+# shard is lightest so far. A package with no recorded runtime counts as one
+# second: it is placed like any other and never dropped. The same input gives
+# the same split on every runner, which is what makes n separate answers add
+# up to one suite.
+# ---------------------------------------------------------------------------
+shard_refuse() {
+  printf 'test-suite: %s\n' "$1" >&2
+  printf '  INNSEGL_SUITE_SHARD is `<i>/<n>` with 1 <= i <= n, for example 2/4.\n' >&2
+  printf '  Nothing was listed: a shard that cannot be worked out is not the whole suite.\n' >&2
+  return "${EXIT_USAGE}"
+}
+
+shard_packages() {
+  spec="$1"
+  hroot="$2"
+  case "${spec}" in
+    */*/*|*[!0-9/]*|/*|*/|'') shard_refuse "\`${spec}\` is not a shard"; return $? ;;
+    */*) : ;;
+    *) shard_refuse "\`${spec}\` is not a shard"; return $? ;;
+  esac
+  si="${spec%/*}"
+  sn="${spec#*/}"
+  if [ "${sn}" -lt 1 ] || [ "${si}" -lt 1 ] || [ "${si}" -gt "${sn}" ]; then
+    shard_refuse "\`${spec}\` is not a shard"; return $?
+  fi
+  weights="${INNSEGL_SUITE_WEIGHTS:-${HERE}/test-suite-weights.txt}"
+  if [ ! -f "${weights}" ]; then
+    shard_refuse "the weights file ${weights} is not there"; return $?
+  fi
+
+  # The destructive packages build only with their tag, so the list is asked
+  # for with it; with the deployment up they are taken out again, as below.
+  all="$(cd -- "${hroot}" && go list -tags destructive ./... 2>/dev/null)"
+  if [ -z "${all}" ]; then
+    shard_refuse "\`go list ./...\` said nothing in ${hroot}"; return $?
+  fi
+  if [ "$(stack_state)" != "absent" ]; then
+    excl="$(destructive_dirs | sed 's#^#/#' | tr '\n' '|' | sed 's/|$//')"
+    all="$(printf '%s\n' "${all}" | grep -vE "(${excl})\$")"
+  fi
+
+  mine="$(printf '%s\n' "${all}" | awk -v wfile="${weights}" '
+      BEGIN {
+        while ((getline line < wfile) > 0) {
+          split(line, f, " ")
+          if (f[1] == "" || substr(f[1], 1, 1) == "#") continue
+          w[f[1]] = f[2] + 0
+        }
+      }
+      NF { printf "%d %s\n", (($1 in w) && w[$1] > 0 ? w[$1] : 1), $1 }
+    ' | sort -k1,1nr -k2,2 | awk -v i="${si}" -v n="${sn}" '
+      {
+        best = 1
+        for (b = 2; b <= n; b++) if (load[b] + 0 < load[best] + 0) best = b
+        load[best] += $1
+        if (best == i) print $2
+      }
+    ' | sort)"
+  if [ -z "${mine}" ]; then
+    shard_refuse "shard ${spec} would hold no package; there are fewer packages than shards"
+    return $?
+  fi
+  printf '%s\n' "${mine}"
+}
+
+# shard_matrices refuses a workflow whose matrix does not ask for every shard.
+# Read: lines of the form `shard: ["1/4", "2/4", ...]`.
+shard_matrices() {
+  mroot="$1"
+  mrc=0
+  for f in "${mroot}"/.github/workflows/*.yml; do
+    [ -f "${f}" ] || continue
+    grep -n '^[[:space:]]*shard:[[:space:]]*\[' "${f}" 2>/dev/null | while IFS= read -r row; do
+      line="${row%%:*}"
+      problem="$(printf '%s\n' "${row#*:}" | tr -d ' "'"'"'[]' | sed 's/^shard://' | tr ',' '\n' | awk -F/ '
+        NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ { printf "`%s` is not a shard", $0; bad = 1; exit }
+        { if (n == "") n = $2; if ($2 != n) { printf "it mixes %s and %s shards", n, $2; bad = 1; exit } seen[$1 + 0] = 1 }
+        END {
+          if (bad) exit
+          missing = ""
+          for (i = 1; i <= n; i++) if (!(i in seen)) missing = missing " " i "/" n
+          if (missing != "") printf "it leaves out%s", missing
+        }')"
+      [ -n "${problem}" ] || continue
+      printf '  %s:%s: %s\n' "${f#"${mroot}"/}" "${line}" "${problem}"
+    done
+  done
+}
 
 refuse() {
   dir="$1"
@@ -422,6 +535,20 @@ gate() {
       echo
       echo "  On a host with no deployment \`packages\` prints \`./...\`, so nothing about"
       echo "  CI changes. With one up it prints the tree without the two."
+      echo
+    } >&2
+    return "${EXIT_GATE}"
+  fi
+  short="$(shard_matrices "${groot}")"
+  if [ -n "${short}" ]; then
+    {
+      echo
+      echo "REFUSED: a workflow does not ask for every shard of the suite."
+      echo
+      printf '%s\n' "${short}"
+      echo
+      echo "  A shard no runner is given is a part of the suite that never runs, and"
+      echo "  nothing fails. A matrix names every shard of one count, 1/n to n/n."
       echo
     } >&2
     return "${EXIT_GATE}"
