@@ -512,13 +512,8 @@ docker compose -f deploy/compose/innsegl.yml \
   run --rm --entrypoint sh innsegl-db-init /innsegl/init/verify-reader-role.sh
 ```
 
-Or ask the running service, which reports what `api.Open` measured when it
-started rather than re-measuring:
-
-```sh
-docker compose -f deploy/compose/innsegl.yml exec innsegl-api \
-  wget -q -O- http://127.0.0.1:8082/api/v1/health
-```
+The running service reports the startup measurement to signed-in operators
+at `GET /api/v1/account/health`.
 
 ### Two ordering requirements, and why they exist
 

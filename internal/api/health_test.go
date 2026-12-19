@@ -30,12 +30,53 @@ func TestRM189HealthResponseNamesNoRepository(t *testing.T) {
 	}
 }
 
+func TestAUTH001HealthDiagnosticsRequireAnOperator(t *testing.T) {
+	h := newOrgHarness(t, roleOwner, true)
+	const health = "/api/v1/health"
+	const diagnostics = "/api/v1/account/health"
+	for _, cookie := range [][]*http.Cookie{nil, {h.cookie}} {
+		a := get(t, h.srv.URL, health, cookie...)
+		if a.status != http.StatusOK || string(bytes.TrimSpace(a.body)) != `{"auth":{"enrolled":true}}` {
+			t.Fatalf("unexpected health response: %d %s", a.status, a.body)
+		}
+	}
+	if a := get(t, h.srv.URL, diagnostics); a.status != http.StatusUnauthorized {
+		t.Errorf("anonymous diagnostics = %d, want 401", a.status)
+	}
+	for _, tc := range []struct {
+		role     string
+		operator bool
+		status   int
+	}{
+		{roleOwner, true, http.StatusOK},
+		{roleAdmin, true, http.StatusOK},
+		{roleMember, true, http.StatusForbidden},
+		{roleOwner, false, http.StatusForbidden},
+	} {
+		h.orgs.mu.Lock()
+		h.orgs.memberships[h.userID] = []OrgMembership{{AccountID: orgA, Role: tc.role, Operator: tc.operator}}
+		h.orgs.mu.Unlock()
+		a := get(t, h.srv.URL, diagnostics, h.cookie)
+		if a.status != tc.status {
+			t.Errorf("diagnostics with role %s (operator %v) = %d, want %d", tc.role, tc.operator, a.status, tc.status)
+			continue
+		}
+		if tc.status == http.StatusOK {
+			var report Health
+			decodeBody(t, a, &report)
+			if len(report.Database.Probes) == 0 || report.Database.Writable() || report.Resolver == nil || report.TrustExpiries == nil {
+				t.Errorf("operator diagnostics missing report fields: %s", a.body)
+			}
+		}
+	}
+}
+
 // ADR-0073: the health response carries when each CA in use expires, so the
 // dashboard can warn a year and 90 days ahead. Always a list: empty when the
 // deployment has no trust history to read them from, never absent.
 func TestHealthCarriesTheTrustExpiries(t *testing.T) {
-	srv, _ := testServer(t)
-	a := get(t, srv.URL, "/api/v1/health")
+	h := newOrgHarness(t, roleOwner, true)
+	a := get(t, h.srv.URL, "/api/v1/account/health", h.cookie)
 	var fields map[string]json.RawMessage
 	decodeBody(t, a, &fields)
 	if _, ok := fields["trust_problems"]; !ok {

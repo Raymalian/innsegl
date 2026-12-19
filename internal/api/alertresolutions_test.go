@@ -405,8 +405,8 @@ func TestRM330WithNoResolverCredentialResolvingIsUnavailable(t *testing.T) {
 }
 
 func TestRM330HealthReportsTheResolverScope(t *testing.T) {
-	h := newResolutionHarness(t, 1, true)
-	a := get(t, h.srv.URL, "/api/v1/health")
+	h := newOrgHarness(t, roleOwner, true)
+	a := get(t, h.srv.URL, "/api/v1/account/health", h.cookie)
 	var health Health
 	decodeBody(t, a, &health)
 	if health.Resolver == nil || health.Resolver.Ledger.Role != ResolverRole {
@@ -416,9 +416,9 @@ func TestRM330HealthReportsTheResolverScope(t *testing.T) {
 		t.Error("the read-only pool reports itself writable")
 	}
 
-	none := newResolutionHarness(t, 1, false)
+	none := newOrgHarness(t, roleOwner, true, func(cfg *ServerConfig) { cfg.Resolver = nil })
 	var bare Health
-	decodeBody(t, get(t, none.srv.URL, "/api/v1/health"), &bare)
+	decodeBody(t, get(t, none.srv.URL, "/api/v1/account/health", none.cookie), &bare)
 	if bare.Resolver != nil {
 		t.Errorf("a server with no resolver reports one: %+v", bare.Resolver)
 	}
