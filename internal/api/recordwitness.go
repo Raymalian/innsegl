@@ -3,10 +3,13 @@
 package api
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"innsegl.dev/innsegl/internal/commitpath"
 )
 
 // recordwitness.go derives record.go's RecordWitnesses for one step — the
@@ -100,6 +103,24 @@ func telemetryActiveSinceEntries(entries []telemetryEntry) (time.Time, bool) {
 func telemetryEntryExists(logDir, toolUseID string) bool {
 	_, err := os.Stat(filepath.Join(telemetryDirPath(logDir), toolUseID+".json"))
 	return err == nil
+}
+
+func telemetryRefused(logDir, toolUseID string) bool {
+	if logDir == "" || !commitpath.IsToolUseID(toolUseID) {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(telemetryDirPath(logDir), toolUseID+".json"))
+	if err != nil {
+		return false
+	}
+	var witness struct {
+		ToolUseID string `json:"tool_use_id"`
+		Decision  string `json:"decision"`
+		Success   *bool  `json:"success"`
+	}
+	return json.Unmarshal(data, &witness) == nil &&
+		witness.ToolUseID == toolUseID && witness.Decision == "reject" &&
+		witness.Success != nil && !*witness.Success
 }
 
 // telemetryWitness is the pure core internal/reconciler's own checkWitness
