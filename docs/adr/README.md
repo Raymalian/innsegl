@@ -108,6 +108,7 @@ maintainer ask "why is it like this?"
 | [0083](0083-the-identity-lifecycle-is-served-on-no-listener-by-default.md) | The identity lifecycle is served on no listener by default | accepted | 2026-10-12 |
 | [0084](0084-the-mcp-wire-is-removed.md) | The MCP wire is removed | accepted | 2026-10-12 |
 | [0085](0085-machine-enrollment-outlives-its-session-certificate.md) | Machine enrollment outlives its session certificate | accepted | 2026-11-12 |
+| [0086](0086-the-credential-kind-selects-between-the-fixed-codex-routes.md) | The credential's kind selects between the two fixed Codex routes | accepted | 2026-12-19 |
 
 ## Open items
 
