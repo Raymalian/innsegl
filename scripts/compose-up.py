@@ -41,6 +41,22 @@ WHAT THIS DOES, in three steps.
 without touching a container:
 
     scripts/compose-up.py <compose global args...> list
+
+`state` says what an `up` of the same services would be working from, and
+whether they are up, in one line (ADR-0088). It starts and changes nothing:
+
+    scripts/compose-up.py <compose global args...> state [--reads PATH]... [services]
+
+    <fingerprint> settled|unsettled
+
+The fingerprint covers the rendered definition of the named services and
+what they depend on, the content of every PATH given, the content of every
+path of this repository one of them mounts, the ID of every image they run,
+and the content of every volume one of them reads at start. It is
+the same until one of those changes. `settled` means every long-running
+service among them is running, not restarting, and healthy where it has a
+health check. `make update` skips a step whose fingerprint it recorded and
+which is settled; it has to be called with the settings the `up` is.
 """
 
 import hashlib
@@ -240,20 +256,93 @@ def current_labels(cfg):
     return out
 
 
+def step_state(cfg, ins, sargs):
+    """`state`: the fingerprint of what an `up` of these services reads, and
+    whether their long-running services are up. Prints one line."""
+    reads, named, take = [], [], False
+    for a in sargs:
+        if take:
+            reads.append(a)
+            take = False
+        elif a == "--reads":
+            take = True
+        elif a.startswith("-"):
+            fail("state: unknown flag %s" % a, 2)
+        else:
+            named.append(a)
+    if take:
+        fail("state: --reads needs a path", 2)
+    services = cfg.get("services") or {}
+    for n in named:
+        if n not in services:
+            fail("state: no service %s in this project" % n, 2)
+    closure = sorted(closure_of(cfg, named, False))
+
+    h = hashlib.sha256()
+    definition = {n: services[n] for n in closure}
+    shared = {k: cfg.get(k) for k in ("volumes", "networks", "secrets", "configs")}
+    h.update(json.dumps([definition, shared], sort_keys=True).encode())
+    for path in reads:
+        real = os.path.realpath(path)
+        if not os.path.exists(real):
+            fail("state: --reads %s is not there" % path)
+        h.update(("reads\0%s\0%s\n" % (path, hash_path(real))).encode())
+    # Every path of this checkout a service mounts, one-shots included: the
+    # migrations a one-shot applies are read from here, not from an image.
+    binds = set()
+    for n in closure:
+        for m in services[n].get("volumes") or []:
+            if m.get("type") != "bind":
+                continue
+            real = os.path.realpath(m.get("source") or "")
+            if (real == REPO or real.startswith(REPO + os.sep)) and os.path.exists(real):
+                binds.add(real)
+    for real in sorted(binds):
+        h.update(("bind\0%s\0%s\n" % (os.path.relpath(real, REPO), hash_path(real))).encode())
+    images = sorted({services[n].get("image") or "" for n in closure} - {""})
+    for image in images:
+        p = docker("image", "inspect", "-f", "{{.Id}}", image, check=False)
+        ident = p.stdout.decode().strip() if p.returncode == 0 else "absent"
+        h.update(("image\0%s\0%s\n" % (image, ident)).encode())
+    cache = {}
+    for svc in closure:
+        for kind, ident, tgt in ins.get(svc, []):
+            if kind == "volume":
+                h.update(("volume\0%s\0%s\0%s\n" % (svc, tgt, hash_volume(ident, cache))).encode())
+
+    project = cfg.get("name") or ""
+    down = []
+    for svc in closure:
+        if not long_running(services[svc]):
+            continue
+        ids = docker("ps", "-a", "-q", "--filter", "label=com.docker.compose.project=" + project,
+                     "--filter", "label=com.docker.compose.service=" + svc).stdout.decode().split()
+        if not ids:
+            down.append(svc)
+            continue
+        st = json.loads(docker("inspect", "-f", "{{json .State}}", ids[0]).stdout or b"{}")
+        health = (st.get("Health") or {}).get("Status")
+        if not st.get("Running") or st.get("Restarting") or health not in (None, "healthy"):
+            down.append(svc)
+    for svc in down:
+        say("%s is not up" % svc)
+    print("%s %s" % (h.hexdigest(), "unsettled" if down else "settled"))
+    return 0
+
+
 def main(argv):
-    if "up" in argv:
-        i = argv.index("up")
-        mode = "up"
-    elif "list" in argv:
-        i = argv.index("list")
-        mode = "list"
-    else:
-        fail("usage: compose-up.py <compose args...> up|list [args...]", 2)
+    modes = [(argv.index(m), m) for m in ("up", "list", "state") if m in argv]
+    if not modes:
+        fail("usage: compose-up.py <compose args...> up|list|state [args...]", 2)
+    i, mode = min(modes)
     gargs, uargs = argv[:i], argv[i + 1:]
 
     cfg = compose_config(gargs)
     cfg_all = compose_config(["--profile", "*", *gargs])
     ins = {s: v for s, v in inputs(cfg, cfg_all).items() if v}
+
+    if mode == "state":
+        return step_state(cfg, ins, uargs)
 
     if mode == "list":
         for svc in sorted(ins):

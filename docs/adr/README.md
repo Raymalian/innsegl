@@ -109,6 +109,8 @@ maintainer ask "why is it like this?"
 | [0084](0084-the-mcp-wire-is-removed.md) | The MCP wire is removed | accepted | 2026-10-12 |
 | [0085](0085-machine-enrollment-outlives-its-session-certificate.md) | Machine enrollment outlives its session certificate | accepted | 2026-11-12 |
 | [0086](0086-the-credential-kind-selects-between-the-fixed-codex-routes.md) | The credential's kind selects between the two fixed Codex routes | accepted | 2026-12-19 |
+| [0087](0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) | CI publishes signed images; a host that names a registry deploys only an image it verified | accepted | 2026-12-19 |
+| [0088](0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) | An update runs a step only when what that step reads has changed | accepted | 2026-12-19 |
 
 ## Open items
 

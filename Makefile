@@ -27,6 +27,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
+        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
         ca-custody-stage ca-custody-switch ca-custody-back ca-custody-restore \
         innsegl-stack-clean innsegl-up-here verify-branch \
@@ -200,8 +201,15 @@ dev-stack:
 	@scripts/stack-mode.sh mark-dev
 
 ## innsegl-trust-volumes: create the six volumes the trust root lives in
+# Inside `make update` the check has already run once, before the steps
+# (ADR-0088): INNSEGL_UPDATE_SHARED_DONE makes the steps' own prerequisite a
+# no-op. It was once run three times in one update.
+ifdef INNSEGL_UPDATE_SHARED_DONE
+innsegl-trust-volumes: ; @:
+else
 innsegl-trust-volumes:
 	deploy/compose/trust-volumes.sh ensure
+endif
 
 ## spire-up: boot the reference SPIRE stack and create its bootstrap entries
 spire-up:
@@ -213,6 +221,13 @@ spire-up:
 # the running server and agent (OPS-165); on most updates it changes nothing.
 spire-services-up:
 	$(COMPOSE_UP) $(SPIRE_FILES) up -d
+
+# The state of each `make update` step (ADR-0088): what its `up` would work
+# from, and whether its services are up. Each is the step's own compose
+# command with `state` where the step has `up`, so the two never render a
+# different definition.
+spire-services-state:
+	@$(COMPOSE_UP) $(SPIRE_FILES) $(UPDATE_STATE)
 
 ## spire-verify: prove the SPIRE stack issues an SVID for an agent run
 spire-verify:
@@ -312,13 +327,18 @@ sigstore-up: innsegl-trust-volumes
 # running host. Fulcio is NOT named: on a host that runs it under
 # sigstore.keycustody.yml, an `up` of fulcio from sigstore.yml alone would
 # put the file CA back. `make start` brings Fulcio up as it always has.
-rekor-log-up: innsegl-trust-volumes
-	@test -n '$(INNSEGL_REKOR_ALLOW_NEW_TREE)' || scripts/rekor-tlog-pin.sh guard
-	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
+REKOR_LOG_SERVICES := trillian-db trillian-log-server trillian-log-signer rekor
+REKOR_LOG_COMPOSE = INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
 	  INNSEGL_REKOR_PORT='$(INNSEGL_REKOR_PORT)' \
-	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) up -d trillian-db trillian-log-server trillian-log-signer rekor
+	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES)
+rekor-log-up: innsegl-trust-volumes
+	@test -n '$(INNSEGL_REKOR_ALLOW_NEW_TREE)' || scripts/rekor-tlog-pin.sh guard
+	$(REKOR_LOG_COMPOSE) up -d $(REKOR_LOG_SERVICES)
 	@$(MAKE) --no-print-directory rekor-index-ready
+
+rekor-log-state:
+	@$(REKOR_LOG_COMPOSE) $(UPDATE_STATE) $(REKOR_LOG_SERVICES)
 
 # fulcio-file-ca-up: Fulcio brought up again from sigstore.yml, for
 # `make update`, on a host that runs the file CA. #533 changed how Fulcio
@@ -344,6 +364,13 @@ fulcio-file-ca-run: innsegl-trust-volumes
 	        INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
 	        $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) up -d fulcio ;; \
 	 esac
+
+# The CA step's state, for whichever of the two CAs this host runs.
+fulcio-ca-state:
+	@$(if $(CA_CUSTODY),INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
+	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) $(UPDATE_STATE) innsegl-ca-store innsegl-ca-custodian innsegl-ca-bootstrap fulcio,INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
+	   INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
+	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) $(UPDATE_STATE) fulcio)
 
 # rekor-index-ready: the log pinned and its search index complete, before
 # anything that verifies starts. sigstore-up and rekor-log-up both end here.
@@ -656,14 +683,21 @@ stack-announce:
 ##   Everything that runs innsegl:local depends on it, the CA custodian
 ##   included: it once provisioned a store with the previous build's policy
 ##   because the store came up before the build (OPS-160).
+# Inside `make update` the images are loaded or built once, before the steps
+# (ADR-0088); two steps each asked for them and the build ran twice.
+ifdef INNSEGL_UPDATE_SHARED_DONE
+innsegl-images: ; @:
+else
 innsegl-images:
-	@bundle="$$($(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh find)" || exit $$?; \
+	@if $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh current; then exit 0; fi; \
+	 bundle="$$($(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh find)" || exit $$?; \
 	 if [ -n "$$bundle" ]; then \
 	   $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh load "$$bundle"; \
 	 else \
 	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); building here"; \
 	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES); \
 	 fi
+endif
 
 # innsegl-here-services: innsegl's own services in THIS working tree, built
 # and brought up; the trust services (SPIRE, Fulcio, Rekor) are left as they
@@ -679,6 +713,17 @@ innsegl-images:
 # stops this target before anything starts; it never falls back to a build.
 # --no-build: the start that follows uses the images just loaded or built,
 # and never builds one of its own.
+INNSEGL_HERE_COMPOSE = INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
+	  INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' \
+	  INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' \
+	  INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' \
+	  INNSEGL_CORE_ALSO='$(INNSEGL_CORE_ALSO)' \
+	  INNSEGL_REBASE_BRANCH='$(INNSEGL_REBASE_BRANCH)' \
+	  INNSEGL_REBASE_REPOS='$(INNSEGL_REBASE_REPOS)' \
+	  INNSEGL_WRITES_LOG_DIR='$(INNSEGL_WRITES_LOG_DIR)' \
+	  INNSEGL_WRITES_REPOS='$(INNSEGL_WRITES_REPOS)' \
+	  INNSEGL_LOG_DIR='$(INNSEGL_LOG_DIR)' \
+	  $(INNSEGL_COMPOSE_UP)
 innsegl-here-services: innsegl-trust-volumes innsegl-images
 	@scripts/stack-mode.sh check
 	@test -n "$(REPO)" || { echo 'innsegl-up-here: no origin remote; pass REPO=host/org/name'; exit 2; }
@@ -691,17 +736,10 @@ innsegl-here-services: innsegl-trust-volumes innsegl-images
 	  "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
 	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  deploy/compose/spire/register.sh
-	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
-	  INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' \
-	  INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' \
-	  INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' \
-	  INNSEGL_CORE_ALSO='$(INNSEGL_CORE_ALSO)' \
-	  INNSEGL_REBASE_BRANCH='$(INNSEGL_REBASE_BRANCH)' \
-	  INNSEGL_REBASE_REPOS='$(INNSEGL_REBASE_REPOS)' \
-	  INNSEGL_WRITES_LOG_DIR='$(INNSEGL_WRITES_LOG_DIR)' \
-	  INNSEGL_WRITES_REPOS='$(INNSEGL_WRITES_REPOS)' \
-	  INNSEGL_LOG_DIR='$(INNSEGL_LOG_DIR)' \
-	  $(INNSEGL_COMPOSE_UP) up -d --remove-orphans --no-build
+	$(INNSEGL_HERE_COMPOSE) up -d --remove-orphans --no-build
+
+innsegl-here-state:
+	@$(INNSEGL_HERE_COMPOSE) $(UPDATE_STATE)
 
 # ---------------------------------------------------------------------------
 # link: install the commit hook in one repository on this machine.
@@ -770,6 +808,29 @@ SIGNING_ENV = INNSEGL_STACK_PREFIX='$(STACK_PREFIX)' INNSEGL_CA_CUSTODY='$(CA_CU
 # recipe even under -n. Indirection keeps the probes and marker write in
 # an ordinary recipe so Make itself handles dry runs (OPS-135).
 UPDATE_SUBMAKE = $(MAKE)
+
+# AN UPDATE RUNS A STEP ONLY WHEN WHAT THAT STEP READS HAS CHANGED (ADR-0088).
+#
+# UPDATE_STEP_READS is what every step reads besides its own rendered compose
+# definition, its images and its start-read volumes: this file, the scripts
+# the steps run, and the compose directory with its settings file and every
+# config a service mounts. OPS-219 fails when a service mounts a path of this
+# checkout that is not under one of these.
+UPDATE_STEP_READS := Makefile scripts deploy/compose
+UPDATE_STATE      = state $(foreach p,$(UPDATE_STEP_READS),--reads $(p))
+UPDATE_STEPS_DIR  := .innsegl/update-steps$(if $(DEV_OVERLAY),-dev)
+# UPDATE_STEP,<name>,<target>,<state target>: skip the step when its state is
+# the one recorded after it last succeeded and its services are up; run it
+# otherwise, and record its state once it has succeeded. A step that runs
+# makes every step after it run: the order is the dependency. FULL=1 runs
+# them all. The shared work is already done, so the step is told not to
+# repeat it.
+UPDATE_STEP = { state="$$($(UPDATE_SUBMAKE) -s --no-print-directory $(3))"; \
+	   if [ -z '$(FULL)' ] && [ -z "$$ran" ] && scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$state; then :; \
+	   else ran=1; scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
+	     $(UPDATE_SUBMAKE) --no-print-directory INNSEGL_UPDATE_SHARED_DONE=1 $(2) && \
+	     { scripts/update-step.sh record '$(UPDATE_STEPS_DIR)' $(1) $$($(UPDATE_SUBMAKE) -s --no-print-directory $(3)) || true; }; \
+	   fi; }
 UPDATE_SIGNING = $(SIGNING_ENV) scripts/update-signing.sh
 
 ## update: rebuild and restart innsegl's own services only, for a stack that
@@ -827,13 +888,17 @@ update:
 	 [ "$$deployed" = "$(DEPLOY_STATE)" ] && echo "make update: not running:$$down; starting again"; \
 	 echo "make update: deployed $${deployed:-an unrecorded checkout}, checkout is $(DEPLOY_STATE)"; \
 	 $(UPDATE_SIGNING) before; before=$$?; \
-	 $(UPDATE_SUBMAKE) --no-print-directory spire-services-up && \
-	 $(UPDATE_SUBMAKE) --no-print-directory rekor-log-up && \
-	 $(UPDATE_SUBMAKE) --no-print-directory fulcio-file-ca-up && \
-	 $(UPDATE_SUBMAKE) --no-print-directory innsegl-here-services && \
+	 $(UPDATE_SUBMAKE) --no-print-directory innsegl-trust-volumes innsegl-images && \
+	 ran="" && \
+	 $(call UPDATE_STEP,spire,spire-services-up,spire-services-state) && \
+	 $(call UPDATE_STEP,log,rekor-log-up,rekor-log-state) && \
+	 $(call UPDATE_STEP,ca,fulcio-file-ca-up,fulcio-ca-state) && \
+	 $(call UPDATE_STEP,innsegl,innsegl-here-services,innsegl-here-state) && \
 	 INNSEGL_SIGNING_BEFORE=$$before $(UPDATE_SIGNING) after && \
 	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)' && \
-	 printf '\n%s\n' "updated: only the services whose image or settings changed were restarted"
+	 { $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh prune || true; } && \
+	 { docker image prune -f --filter label=dev.innsegl.commit >/dev/null 2>&1 || true; } && \
+	 printf '\n%s\n' "updated: a step ran only when what it reads had changed; within it, only the services whose image or settings changed were restarted"
 
 ## image-bundle: build the images once, here, for the deployment host
 ##   (INNSEGL_IMAGE_PLATFORM, default linux/amd64), into one file in dist/

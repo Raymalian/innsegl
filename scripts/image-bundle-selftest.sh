@@ -40,6 +40,17 @@
 #          19. an extra image in the bundle               -> refused, no retag
 #          20. the images are for another platform        -> refused, no retag
 #          21. the checkout is dirty                      -> refused, not loaded
+#   current 22. the three images compose runs are this
+#              checkout's, for this host                  -> exit 0, nothing built
+#          23. one of them is not there                   -> exit 1
+#          24. the runtime image's Go commit is another    -> exit 1
+#          25. the api image's UI commit is another        -> exit 1
+#          26. they are for another platform               -> exit 1
+#          27. the checkout is dirty                       -> exit 1
+#   prune  28. bundles for other commits                   -> removed with their
+#              .sha256; this commit's, a named one and
+#              every other file are kept
+#          29. a dirty checkout                            -> removes nothing
 #
 # USAGE
 #   scripts/image-bundle-selftest.sh
@@ -348,6 +359,85 @@ out="$(C_GO="$GO-dirty" run "$TMP/l21" load "$LB" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && [ "$(loaded "$TMP/l21")" = 0 ] && printf '%s' "$out" | grep -q 'dirty'; then
   ok "a dirty checkout refuses every bundle before loading it"
 else bad "a dirty checkout refuses every bundle" "rc=$rc out=$out"; fi
+
+echo "image-bundle current"
+
+# have_images <case-dir> [platform] [runtime Go] [api Go] [UI] [backup] — the
+# three images compose runs, as an earlier load or build left them.
+have_images() {
+  local stub="$1"; shift
+  mkdir -p "$stub/img"
+  local p="${1:-linux/amd64}"
+  printf 'IMAGE innsegl:local\nPLATFORM %s\nLABEL dev.innsegl.commit %s\n' "$p" "${2:-$GO}" > "$stub/img/innsegl_local"
+  printf 'IMAGE innsegl-api:local\nPLATFORM %s\nLABEL dev.innsegl.commit %s\nLABEL dev.innsegl.ui-commit %s\n' "$p" "${3:-$GO}" "${4:-$UI}" > "$stub/img/innsegl-api_local"
+  printf 'IMAGE innsegl-backup:local\nPLATFORM %s\nLABEL dev.innsegl.commit %s\n' "$p" "${5:-$BK}" > "$stub/img/innsegl-backup_local"
+}
+
+# 22
+have_images "$TMP/k22"
+out="$(run "$TMP/k22" current 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(built "$TMP/k22")" = 0 ] && [ "$(retagged "$TMP/k22")" = 0 ] && [ "$(loaded "$TMP/k22")" = 0 ]; then
+  ok "images already built from this checkout's inputs are current, and nothing is built or loaded"
+else bad "images already built from this checkout's inputs are current" "rc=$rc out=$out"; fi
+
+# 23
+have_images "$TMP/k23"; rm -f "$TMP/k23/img/innsegl-backup_local"
+out="$(run "$TMP/k23" current 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "a missing image is not current"
+else bad "a missing image is not current" "rc=$rc out=$out"; fi
+
+# 24
+have_images "$TMP/k24" linux/amd64 eeeeeeeeeeee
+out="$(run "$TMP/k24" current 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "a runtime image from other Go inputs is not current"
+else bad "a runtime image from other Go inputs is not current" "rc=$rc out=$out"; fi
+
+# 25
+have_images "$TMP/k25" linux/amd64 "$GO" "$GO" eeeeeeeeeeee
+out="$(run "$TMP/k25" current 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "an api image from another dashboard is not current"
+else bad "an api image from another dashboard is not current" "rc=$rc out=$out"; fi
+
+# 26
+have_images "$TMP/k26" linux/arm64
+out="$(run "$TMP/k26" current 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "images for another platform are not current"
+else bad "images for another platform are not current" "rc=$rc out=$out"; fi
+
+# 27
+have_images "$TMP/k27" linux/amd64 "$GO-dirty" "$GO-dirty"
+out="$(C_GO="$GO-dirty" run "$TMP/k27" current 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "a dirty checkout has no current images, whatever their labels say"
+else bad "a dirty checkout has no current images" "rc=$rc out=$out"; fi
+
+echo "image-bundle prune"
+
+# 28
+D="$REPO/dist"
+rm -rf "$D"; mkdir -p "$D"
+mine="$D/innsegl-images-$HEADC-linux-amd64.tar.gz"
+old1="$D/innsegl-images-111111111111-linux-amd64.tar.gz"
+old2="$D/innsegl-images-222222222222-linux-arm64.tar.gz"
+named="$D/innsegl-images-333333333333-linux-amd64.tar.gz"
+for f in "$mine" "$old1" "$old2" "$named"; do make_bundle "$f" "$(good_records)"; done
+printf 'keep\n' > "$D/notes.txt"
+printf 'partial\n' > "$D/innsegl-images-444444444444-linux-amd64.tar.gz.partial"
+out="$(C_BUNDLE="$named" run "$TMP/p28" prune 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$mine" ] && [ -f "$mine.sha256" ] && [ -f "$named" ] && [ -f "$named.sha256" ] \
+   && [ ! -e "$old1" ] && [ ! -e "$old1.sha256" ] && [ ! -e "$old2" ] && [ ! -e "$old2.sha256" ] \
+   && [ -f "$D/notes.txt" ] && [ -f "$D/innsegl-images-444444444444-linux-amd64.tar.gz.partial" ] \
+   && printf '%s' "$out" | grep -q '111111111111' && [ "$(calls "$TMP/p28" '.')" = 0 ]; then
+  ok "bundles for other commits are removed with their checksums; this commit's, a named one and other files stay"
+else bad "bundles for other commits are removed, and only those" "rc=$rc out=$out left=$(ls "$D" | tr '\n' ' ')"; fi
+
+# 29
+rm -rf "$D"; mkdir -p "$D"
+make_bundle "$old1" "$(good_records)"
+out="$(C_DEPLOY="$HEADC-dirty" run "$TMP/p29" prune 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$old1" ] && [ -f "$old1.sha256" ]; then
+  ok "a dirty checkout removes no bundle: it cannot say which one is its own"
+else bad "a dirty checkout removes no bundle" "rc=$rc out=$out"; fi
+rm -rf "$D"
 
 echo
 echo "image-bundle-selftest: $pass passed, $fail failed"

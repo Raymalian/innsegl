@@ -11,6 +11,9 @@
 #   find         print the bundle to use for this checkout, or nothing: the
 #                one INNSEGL_IMAGE_BUNDLE names, else the one in the bundle
 #                directory for this commit and the daemon's platform.
+#   current      exit 0 when the three images compose runs are already
+#                this checkout's, for this host: nothing to load or build
+#   prune        remove the bundles in dist/ that are for another commit
 #   load <file>  check the bundle and load it. Refuses, with nothing retagged
 #                and nothing started, unless the checksum matches, the bundle
 #                holds exactly the three images, each is for the daemon's
@@ -56,7 +59,7 @@ refuse() {
 }
 
 usage() {
-  echo "usage: image-bundle.sh create | find | load <bundle>" >&2
+  echo "usage: image-bundle.sh create | find | load <bundle> | current | prune" >&2
   exit 2
 }
 
@@ -257,9 +260,74 @@ cmd_load() {
   done <<< "$IMAGES"
 }
 
+# current: exit 0 when the three images compose runs are already this
+# checkout's, for this host; exit 1 when one is not, with the reason.
+#
+# The labels name the commit of each image's inputs (ADR-0070 decision 2), so
+# an image whose labels equal what this checkout computes was built from the
+# inputs this checkout has. Then there is nothing to load or build: a change
+# that touches no image input leaves all three as they are. A dirty checkout
+# is never current, for the reason a bundle is never made from one.
+cmd_current() {
+  local name value
+  for name in INNSEGL_GO_IMAGE_COMMIT INNSEGL_UI_IMAGE_COMMIT INNSEGL_BACKUP_IMAGE_COMMIT; do
+    value="${!name:-}"
+    case "$value" in
+      ''|*-dirty) echo "image-bundle: $name is ${value:-not set}; the images are built again"; return 1 ;;
+    esac
+  done
+  GO_COMMIT="$INNSEGL_GO_IMAGE_COMMIT"
+  UI_COMMIT="$INNSEGL_UI_IMAGE_COMMIT"
+  BACKUP_COMMIT="$INNSEGL_BACKUP_IMAGE_COMMIT"
+  local platform staging final target label actual image_platform
+  platform="$(server_platform)" || { echo "image-bundle: cannot ask the container runtime for its platform"; return 1; }
+  while IFS='|' read -r staging final target; do
+    image_platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$final" 2>/dev/null)" ||
+      { echo "image-bundle: $final is not here yet"; return 1; }
+    if [ "$image_platform" != "$platform" ]; then
+      echo "image-bundle: $final is for $image_platform; this host runs $platform"
+      return 1
+    fi
+    while read -r label value; do
+      actual="$(docker image inspect -f "{{index .Config.Labels \"$label\"}}" "$final" 2>/dev/null)" ||
+        { echo "image-bundle: cannot inspect $final"; return 1; }
+      if [ "$actual" != "$value" ]; then
+        echo "image-bundle: $final has $label=${actual:-<none>}; this checkout needs $value"
+        return 1
+      fi
+    done < <(expected "$staging")
+  done <<< "$IMAGES"
+  echo "image-bundle: the three images are already this checkout's (Go $GO_COMMIT, UI $UI_COMMIT, backup $BACKUP_COMMIT); nothing to load or build"
+}
+
+# prune: remove the bundles in dist/ that are for another commit, with their
+# checksums. Run after an update has succeeded: five of them were once read
+# and ignored on every update. The bundle for this commit stays, and so does
+# one named by INNSEGL_IMAGE_BUNDLE. A dirty checkout removes nothing: it
+# cannot say which bundle is its own.
+cmd_prune() {
+  case "${INNSEGL_DEPLOY_COMMIT:-}" in
+    ''|*-dirty) echo "image-bundle: the checkout is ${INNSEGL_DEPLOY_COMMIT:-unknown}; no bundle is removed"; return 0 ;;
+  esac
+  [ -d "$DIR" ] || return 0
+  local f base
+  for f in "$DIR"/innsegl-images-*.tar.gz; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"
+    case "$base" in
+      "innsegl-images-$INNSEGL_DEPLOY_COMMIT-"*) continue ;;
+    esac
+    [ "$f" = "${INNSEGL_IMAGE_BUNDLE:-}" ] && continue
+    rm -f -- "$f" "$f.sha256"
+    echo "image-bundle: removed $base: it is not for $INNSEGL_DEPLOY_COMMIT"
+  done
+}
+
 case "${1:-}" in
   create) cmd_create ;;
   find) cmd_find ;;
   load) shift; cmd_load "$@" ;;
+  current) cmd_current ;;
+  prune) cmd_prune ;;
   *) usage ;;
 esac
