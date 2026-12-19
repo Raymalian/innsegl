@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,12 +99,7 @@ type ServerConfig struct {
 	CACustodianURL string
 }
 
-// Health is what an operator reads to see that "read-only" is a measured fact
-// rather than a claim. It is the report Open gathered from the server itself.
-//
-// It names no repository. A health probe says whether the service is up; a
-// list of the repositories it serves would tell anyone who can reach the probe
-// which projects exist (#309).
+// Health is the authenticated operator's report of the server's diagnostics.
 type Health struct {
 	Database ReadOnlyReport `json:"database"`
 	// Auth is RM-260/RM-261's own measured fact, served the same way: the
@@ -125,8 +121,7 @@ type Health struct {
 	TrustProblems []trustwatch.Problem `json:"trust_problems"`
 }
 
-// AuthHealth is the sign-in surface's own share of GET /api/v1/health, which
-// is allow-listed and answers with no session.
+// AuthHealth is the sign-in surface's share of the operator report.
 type AuthHealth struct {
 	CannotWriteLedger ReadOnlyReport `json:"cannot_write_ledger"`
 	Enrolled          bool           `json:"enrolled"`
@@ -451,17 +446,39 @@ func (s *Server) handleProof(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	enrolled, err := s.authStore.EnrolmentOpen(r.Context())
+	type enrollment struct {
+		Enrolled bool `json:"enrolled"`
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Auth enrollment `json:"auth"`
+	}{Auth: enrollment{Enrolled: s.hasEnrollment(r.Context())}})
+}
+
+func (s *Server) hasEnrollment(ctx context.Context) bool {
+	open, err := s.authStore.EnrolmentOpen(ctx)
 	// EnrolmentOpen reports the door being OPEN; health reports the
 	// opposite sense ("has anyone enrolled") because that is the fact a
 	// reader of this endpoint actually wants. A query failure here answers
 	// "not enrolled" rather than failing the whole health response — this
 	// endpoint is on ADR-0062's own allow-list and must keep answering.
+	return err == nil && !open
+}
+
+func (s *Server) handleHealthDiagnostics(w http.ResponseWriter, r *http.Request) {
+	const refusal = "Only an owner or admin of the operator organisation can read health diagnostics."
+	ctx := r.Context()
+	if s.orgs == nil {
+		writeError(w, http.StatusForbidden, codeForbidden, refusal)
+		return
+	}
+	if _, ok := s.operatorRole(ctx, w, accountSessionFrom(r).userID, refusal, roleOwner, roleAdmin); !ok {
+		return
+	}
 	health := Health{
 		Database: s.store.ReadOnly(),
 		Auth: AuthHealth{
 			CannotWriteLedger: s.authStore.CannotWriteLedger(),
-			Enrolled:          err == nil && !enrolled,
+			Enrolled:          s.hasEnrollment(ctx),
 		},
 	}
 	if s.resolver != nil {

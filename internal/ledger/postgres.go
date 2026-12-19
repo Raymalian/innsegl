@@ -97,8 +97,10 @@ var appendLockKey = int64(binary.BigEndian.Uint64(
 
 // maxAttempts bounds how often an operation is retried after a failure that
 // pgx reports as safe to retry — that is, one where the query was never sent.
-// Nothing else is ever retried: replaying a statement that may have committed
-// is how a ledger acquires a duplicate record.
+// Nothing else is retried, with one exception: an append that carries an
+// idempotency key (appendSafeToRetry), whose retry cannot add a second
+// record. Replaying any other statement that may have committed is how a
+// ledger acquires a duplicate record.
 const maxAttempts = 3
 
 // StoreError is a ledger failure with the error class an MCP tool reports
@@ -379,11 +381,34 @@ func (s *Store) Append(ctx context.Context, body event.Fields) (event.Fields, er
 // it, because it is the one this package can prove from its own contract
 // rather than trust a driver to report — RM-093 (#145, #148) measured that
 // the driver's report alone is not enough.
+//
+// A keyed append is also retried after a transport failure the driver does
+// NOT call safe: one where the statement, the commit included, may have
+// reached the server. The retry's readByKey finds the row if the first
+// attempt committed and inserts it if not, so the key decides the outcome
+// and the driver's report is not needed (LED-013). A driver that reports a
+// lost commit acknowledgment honestly, as not safe, must not turn that one
+// recoverable case into a failed append.
 func appendSafeToRetry(ctx context.Context, p pending, err error) bool {
 	if p.idempotencyKey == "" {
 		return false
 	}
-	return safeToRetry(ctx, err)
+	return safeToRetry(ctx, err) || outcomeUnknown(ctx, err)
+}
+
+// outcomeUnknown reports a transport failure: the ledger could not be
+// reached or stopped answering, and the server reported no error of its own.
+// A refusal the server did report is a known outcome and is never replayed.
+func outcomeUnknown(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return false
+	}
+	var storeErr *StoreError
+	return errors.As(err, &storeErr) && storeErr.Class == ClassLedgerUnavailable && storeErr.Retryable
 }
 
 // pending is one append after the caller's half has been checked: the body the

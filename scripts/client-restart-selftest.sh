@@ -23,7 +23,7 @@
 #             ($INNSEGL_CLIENT_RESTART_TIMEOUT seconds), saying so.
 #   OPS-170h  a service that runs the installed copy (#599) of this build,
 #             the same bytes, is restarted; one that runs the installed copy
-#             of another build is left alone, naming make install-release.
+#             of another build is left alone, naming make update-client.
 #
 # curl is a fake too: nothing here reaches a real client service.
 set -uo pipefail
@@ -64,6 +64,7 @@ case "$1" in
     [ -n "${FAKE_PROGRAM}" ] || { echo "Could not find service" >&2; exit 113; }
     printf 'gui/501/dev.innsegl.client = {\n\tactive count = 1\n\tstate = running\n\n\tprogram = %s\n\targuments = {\n\t\t%s\n\t\tclient\n\t\tserve\n%b\t}\n}\n' \
       "${FAKE_PROGRAM}" "${FAKE_PROGRAM}" "${FAKE_LISTEN:+\t\t--listen\n\t\t${FAKE_LISTEN}\n}" ;;
+  kickstart) if [ "${FAKE_RESTART_DENIED:-0}" = 1 ]; then echo 'launchctl: permission denied' >&2; exit 1; fi ;;
 esac
 EOF
 # curl answers 000 (nothing listening) for the first $FAKE_DOWN calls, then
@@ -86,11 +87,13 @@ case "$*" in
   *"show -p LoadState --value"*) if [ -n "${FAKE_PROGRAM}" ]; then echo loaded; else echo not-found; fi ;;
   *"show -p ExecStart --value"*)
     [ -n "${FAKE_PROGRAM}" ] && echo "{ path=${FAKE_PROGRAM} ; argv[]=${FAKE_PROGRAM} client serve${FAKE_LISTEN:+ --listen ${FAKE_LISTEN}} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }" ;;
+  "--user restart "*) if [ "${FAKE_RESTART_DENIED:-0}" = 1 ]; then echo 'systemctl: permission denied' >&2; exit 1; fi ;;
 esac
 EOF
 chmod +x "${FAKEBIN}"/*
 
-export FAKE_UNAME FAKE_PROGRAM FAKE_CALLS FAKE_LISTEN FAKE_DOWN INNSEGL_CLIENT_RESTART_TIMEOUT INNSEGL_RELEASE_DIR
+export FAKE_UNAME FAKE_PROGRAM FAKE_CALLS FAKE_LISTEN FAKE_DOWN FAKE_RESTART_DENIED
+export INNSEGL_CLIENT_RESTART_TIMEOUT INNSEGL_RELEASE_DIR
 INNSEGL_RELEASE_DIR="${RELEASE_DIR}"
 FAKE_LISTEN=""; FAKE_DOWN=0; INNSEGL_CLIENT_RESTART_TIMEOUT=10
 run() {
@@ -161,7 +164,7 @@ fi
 
 # OPS-170e — read from the Makefile itself, recipe lines only.
 recipe() { awk -v t="$1:" '$1 == t { on = 1; next } on && /^\t/ { print; next } on { exit }' "${ROOT}/Makefile"; }
-build="$(recipe build)"
+build="$(recipe build)$(recipe build-binary)"
 restart="$(recipe client-restart)"
 if grep -q 'scripts/codesign-cli.sh' <<<"${build}" && ! grep -qE 'launchctl|systemctl|client-restart' <<<"${build}" \
   && grep -q 'scripts/client-restart.sh' <<<"${restart}"; then
@@ -181,7 +184,7 @@ for os in Darwin Linux; do
   polls="$(grep -c '^curl ' <<<"${calls}")"
   if [ "${rc}" -eq 0 ] && [ -n "${restarted}" ] && [ -n "${first_poll}" ] && [ "${first_poll}" -gt "${restarted}" ] \
     && [ "${polls}" -eq 4 ] && grep -q 'http://127.0.0.1:28195/_client/status' <<<"${calls}" \
-    && grep -q 'answers' <<<"${out}"; then
+    && grep -q 'Client service is responding at' <<<"${out}"; then
     ok "OPS-170f ${os}: after the restart it polls the default port until the service answers"
   else
     bad "OPS-170f ${os}: did not wait for the service" "exit=${rc} out=${out}
@@ -218,10 +221,21 @@ ${calls}"
   fi
   printf 'older build\n' >"${RELEASE_DIR}/innsegl"
   FAKE_UNAME="${os}" FAKE_PROGRAM="${RELEASE_DIR}/innsegl" run "${BIN}"
-  if [ "${rc}" -eq 1 ] && ! grep -qE 'kickstart|--user restart' <<<"${calls}" && grep -q 'make install-release' <<<"${out}"; then
-    ok "OPS-170h ${os}: the installed copy of another build is left alone, naming make install-release"
+  if [ "${rc}" -eq 1 ] && ! grep -qE 'kickstart|--user restart' <<<"${calls}" && grep -q 'make update-client' <<<"${out}"; then
+    ok "OPS-170h ${os}: the installed copy of another build is left alone, naming make update-client"
   else
     bad "OPS-170h ${os}: the installed copy of another build" "exit=${rc} out=${out}
+${calls}"
+  fi
+done
+
+for os in Darwin Linux; do
+  FAKE_UNAME="${os}" FAKE_RESTART_DENIED=1 FAKE_PROGRAM="${BIN}" run "${BIN}"
+  if [ "${rc}" -eq 1 ] && grep -q 'permission denied' <<<"${out}" && grep -q 'failed' <<<"${out}" \
+    && ! grep -q '^curl ' <<<"${calls}" && ! grep -q 'Client service is responding' <<<"${out}"; then
+    ok "OPS-170 ${os}: restart refusal preserves the service manager error and skips polling"
+  else
+    bad "OPS-170 ${os}: restart refusal" "exit=${rc} out=${out}
 ${calls}"
   fi
 done

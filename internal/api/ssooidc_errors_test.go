@@ -202,3 +202,32 @@ func signRaw(payload string, key *rsa.PrivateKey, kid string) (string, error) {
 	}
 	return jws.CompactSerialize()
 }
+
+// AUTH-010: an ID token is a compact serialization. The same claims, validly
+// signed by the published key but carried in the JSON serialization, are
+// refused; the compact form of that very signature is accepted.
+func TestAUTH010AnIDTokenInTheJSONSerializationIsRefused(t *testing.T) {
+	r := newSSORun(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	payload := `{"iss":"` + r.idp.Issuer() + `","sub":"s","nonce":"n","aud":"c","exp":` + itoa(int(now+300)) + `,"iat":` + itoa(int(now)) + `}`
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: r.idp.PrivateKey()},
+		(&jose.SignerOptions{}).WithHeader("kid", r.idp.KeyID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jws, err := signer.Sign([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact, err := jws.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyIDToken(ctx, r.hc, r.meta, compact, "c", "n", time.Now()); err != nil {
+		t.Fatalf("the compact form was refused: %v", err)
+	}
+	if id, err := verifyIDToken(ctx, r.hc, r.meta, jws.FullSerialize(), "c", "n", time.Now()); !errors.Is(err, errIDTokenRefused) {
+		t.Fatalf("the JSON serialization: identity=%+v err=%v, want a refusal", id, err)
+	}
+}

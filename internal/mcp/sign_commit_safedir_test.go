@@ -19,6 +19,9 @@ func signCommitSafeDirectories(t *testing.T, env []string) []string {
 		k, v, _ := strings.Cut(kv, "=")
 		vars[k] = v
 	}
+	if _, ok := vars["GIT_CONFIG_COUNT"]; !ok {
+		return nil
+	}
 	count, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
 	if err != nil {
 		t.Fatalf("GIT_CONFIG_COUNT is %q: %v", vars["GIT_CONFIG_COUNT"], err)
@@ -34,22 +37,18 @@ func signCommitSafeDirectories(t *testing.T, env []string) []string {
 	return dirs
 }
 
-// RM-188 (#308): the container binds the host projects folder twice, at
-// /projects and at INNSEGL_HOST_PROJECTS, and a linked worktree's .git file
-// reaches its gitdir through the second. There Docker Desktop can report the
-// files as uid 0, and git refuses a repository it believes root owns. The
-// built environment trusts those two mount roots and nothing wider.
+// RM-188 (#308, #555): only an explicitly configured mount may be trusted.
 func TestRM188SignerTrustsOnlyTheProjectMounts(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		host string
 		want []string
 	}{
-		{"both mounts", "/srv/host-projects", []string{"/projects/*", "/srv/host-projects/*"}},
-		{"a trailing slash is not doubled", "/srv/host-projects/", []string{"/projects/*", "/srv/host-projects/*"}},
-		{"no host mount configured", "", []string{"/projects/*"}},
-		{"a relative host mount is not trusted", "Applications", []string{"/projects/*"}},
-		{"the filesystem root is not trusted", "/", []string{"/projects/*"}},
+		{"configured mount", "/srv/host-projects", []string{"/srv/host-projects/*"}},
+		{"a trailing slash is not doubled", "/srv/host-projects/", []string{"/srv/host-projects/*"}},
+		{"no host mount configured", "", nil},
+		{"a relative host mount is not trusted", "Applications", nil},
+		{"the filesystem root is not trusted", "/", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EnvHostProjects, tc.host)

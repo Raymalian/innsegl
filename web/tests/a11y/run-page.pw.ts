@@ -80,6 +80,28 @@ test("OAI-025: missing history warns without erasing the observed command", asyn
   expect(results.violations).toEqual([]);
 });
 
+test("OAI-025: a refused command appears in the Failed filter", async ({ page }, testInfo) => {
+  const current = structuredClone(record());
+  const step = current.steps[0];
+  if (step === undefined) throw new Error("fixture has no current step");
+  step.tool = "exec_command";
+  step.summary = "";
+  step.files = [];
+  step.tree_after = "";
+  step.witnesses = { gateway: "present", snapshot: "inactive", telemetry: "matched" };
+  step.outcome = { kind: "refused", exit_code: null };
+  step.output = "Approval request failed.";
+  await page.clock.install({ time: NOW });
+  await installMocks(page, RUN_ID, () => current);
+  await page.goto(`/runs/${RUN_ID}`);
+
+  await page.getByRole("button", { name: "Failed", exact: true }).click();
+  const rendered = page.locator(`[data-step="${step.n}"]`);
+  await expect(rendered).toContainText("The harness refused this step.");
+  await expect(rendered).toContainText(step.output);
+  await rendered.screenshot({ path: testInfo.outputPath("refused-step.png") });
+});
+
 test("RM-278: the subagent page has no WCAG 2.1 AA violations", async ({ page }) => {
   await page.clock.install({ time: AGENT_NOW });
   await installMocks(page, AGENT_RUN_ID, agentRecord);

@@ -23,10 +23,9 @@ system managed defaults, so normal `codex` and `codex resume` use the enrolled
 client. Existing machines gain this through `innsegl connect --update`; no new
 enrollment token is required. See [Codex capture](codex.md).
 
-`innsegl` by name is `~/.local/bin/innsegl`, the link `make build` makes to
-the checkout's `./innsegl`; with `~/.local/bin` not on PATH, run `./innsegl`
-in the checkout. That link is for the CLI only: the hooks, the client service
-and scheduled jobs run the installed copy (below).
+`make install-release` links `~/.local/bin/innsegl` to the installed copy.
+`make build` preserves that link across checkout builds. Run `./innsegl`
+in the checkout to try a local build.
 
 ### The installed copy
 
@@ -36,22 +35,18 @@ working there can rebuild. They run `/usr/local/libexec/innsegl/innsegl`, owned
 by root in a folder owned by root, on macOS and Linux (#599).
 
 ```sh
-make build && make install-release && make client-restart
+make update-client PULL=1
 ```
 
-`make install-release` prints one line and, in a terminal, runs it (sudo asks
-for the password):
+`make update-client` builds, installs and restarts the enrolled client.
+`PULL=1` first fast-forwards the current branch. Omit it to use the current
+checkout. Enrollment and managed settings stay in place.
 
-```sh
-sudo sh -c 'set -e; t=$(mktemp); …; cat <checkout>/innsegl > "$t"; echo "<sha256>  $t" | shasum -a 256 -c -; mkdir -p /usr/local/libexec/innsegl; chown 0:0 …; install -m 0755 "$t" …/.innsegl.new; …; mv -f …/.innsegl.new /usr/local/libexec/innsegl/innsegl'
-```
-
-It copies the build to a file of root's, checks the copy against the SHA-256
-printed, and renames it into place, so a running service is never overwritten
-under it. A build changed after the line was printed fails the check and
-nothing is installed. On Linux the check is `sha256sum -c -`. Without a
-terminal it prints the line, installs nothing and exits 3. The copy keeps the
-signature `make build` gave it.
+`make install-release` displays the source, destination and SHA-256 before
+asking for sudo. It verifies a private copy and renames the staged release
+into place. A checksum mismatch stops the install. Without a terminal the
+installer exits 3. `SHOW_COMMAND=1` also prints the privileged command.
+In a terminal that option still runs the installer.
 
 `innsegl connect` (enrolment and `--update`) names only a binary the user
 cannot change: this binary, when it is owned by root and so is every folder
@@ -362,7 +357,7 @@ terminal, changes nothing: the command says so and exits 24.
 | Command | Code | Meaning |
 |---|---|---|
 | `connect` | 24 | enrolment or a settings change failed, or this binary is one the user can change and no installed copy of it is there |
-| `make install-release` | 3 | not installed: no terminal to ask for sudo in; the line is printed |
+| `scripts/install-release.sh` | 3 | no terminal for sudo. Run `make install-release` in a terminal |
 | `client serve` | 25 | the service could not run |
 | `status` | 1 | something is down; the output names it. With the client service down, both it and the core are down: the core is asked through it |
 
@@ -431,9 +426,6 @@ terminal, changes nothing: the command says so and exits 24.
 
 ## Runbooks
 
-- [client-update.md](../runbooks/client-update.md): update the client on a
-  machine — `git pull && make build && make install-release && make client-restart`,
-  in the checkout (or `make -C <checkout> …`). `make build` links the binary as
-  `~/.local/bin/innsegl`, so `innsegl status` runs by name once
-  `~/.local/bin` is on PATH.
+- [client-update.md](../runbooks/client-update.md) covers `make update-client`,
+  verification and rollback.
 - [cutover.md](../runbooks/cutover.md)

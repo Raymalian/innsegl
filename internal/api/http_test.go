@@ -443,22 +443,6 @@ func TestTheReadRoutesAnswerInJSONAndAreNeverCached(t *testing.T) {
 		}
 	})
 
-	t.Run("health reports the read-only evidence", func(t *testing.T) {
-		a := get(t, srv.URL, "/api/v1/health")
-		if a.status != http.StatusOK {
-			t.Fatalf("GET /api/v1/health: %d", a.status)
-		}
-		var h Health
-		decodeBody(t, a, &h)
-		if len(h.Database.Probes) == 0 {
-			t.Fatal("health carries no write probes; \"read-only\" is a measured fact " +
-				"or it is a claim in a README")
-		}
-		if h.Database.Writable() {
-			t.Error("health reports a writable credential on a store that opened")
-		}
-	})
-
 	t.Run("proof", func(t *testing.T) {
 		a := get(t, srv.URL, "/api/v1/proof/"+scenario.commit+
 			"?repo="+url.QueryEscape(fixtureRepo))

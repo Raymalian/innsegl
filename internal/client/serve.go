@@ -418,6 +418,11 @@ func (s *Server) Handler() http.Handler {
 			s.serveCorePassGone(w)
 			return
 		}
+		if route := codexRouteForCredential(r.URL.Path, r.Header.Get("Authorization")); route != r.URL.Path {
+			// Decided once, before either forwarding path reads the route.
+			r = r.Clone(r.Context())
+			r.URL.Path, r.URL.RawPath = route, ""
+		}
 		capabilities := r.URL.Path == "/_client/capabilities"
 		offline := false
 		if err := s.checkRequestCertificate(r.Context()); err != nil {
