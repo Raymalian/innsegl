@@ -827,7 +827,10 @@ UPDATE_STEPS_DIR  := .innsegl/update-steps$(if $(DEV_OVERLAY),-dev)
 # repeat it.
 UPDATE_STEP = { state="$$($(UPDATE_SUBMAKE) -s --no-print-directory $(3))"; \
 	   if [ -z '$(FULL)' ] && [ -z "$$ran" ] && scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$state; then :; \
-	   else ran=1; scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
+	   else \
+	     if [ -n '$(FULL)' ]; then echo "update: $(1): FULL=1; it runs"; \
+	     elif [ -n "$$ran" ]; then echo "update: $(1): a step before it ran; it runs"; fi; \
+	     ran=1; scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
 	     $(UPDATE_SUBMAKE) --no-print-directory INNSEGL_UPDATE_SHARED_DONE=1 $(2) && \
 	     { scripts/update-step.sh record '$(UPDATE_STEPS_DIR)' $(1) $$($(UPDATE_SUBMAKE) -s --no-print-directory $(3)) || true; }; \
 	   fi; }
@@ -898,7 +901,11 @@ update:
 	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)' && \
 	 { $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh prune || true; } && \
 	 { docker image prune -f --filter label=dev.innsegl.commit >/dev/null 2>&1 || true; } && \
-	 printf '\n%s\n' "updated: a step ran only when what it reads had changed; within it, only the services whose image or settings changed were restarted"
+	 if [ -n "$$ran" ]; then \
+	   printf '\n%s\n' "updated: a step ran only when what it reads had changed; within it, only the services whose image or settings changed were restarted"; \
+	 else \
+	   printf '\n%s\n' "updated: nothing a step reads has changed; nothing was started"; \
+	 fi
 
 ## image-bundle: build the images once, here, for the deployment host
 ##   (INNSEGL_IMAGE_PLATFORM, default linux/amd64), into one file in dist/
