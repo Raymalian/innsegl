@@ -273,7 +273,11 @@ LABEL dev.innsegl.ui-commit=${UI_COMMIT}
 #   aws-cli              the reference implementation of the protocol, which is
 #                        the same argument innsegl-object-init's image makes:
 #                        the store's own tool cannot outlive the store.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS backup
+#
+# THIS STAGE HOLDS BACK AT ALPINE 3.24 (RM-387). 3.25 packages PostgreSQL 17
+# and later only, and the tools below have to be the ledger's major, 16. It
+# moves when the ledger's PostgreSQL major does, not when the other stages do.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS backup
 
 # bash, because scripts/backup-ledger.sh is a bash script and has been since it
 # was written for the host. Converting 380 lines of working shell to POSIX to
