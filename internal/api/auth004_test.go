@@ -5,9 +5,101 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"strconv"
 	"testing"
+	"time"
 )
+
+func TestAUTH004LoginBeginThrottlesBeforePersisting(t *testing.T) {
+	srv, _, store := testServerConfigured(t)
+	for range 5 {
+		a := do(t, http.MethodPost, srv.URL+"/api/v1/auth/login/begin", "{}")
+		if a.status != http.StatusOK {
+			t.Fatalf("login begin within limit: %d %s", a.status, a.body)
+		}
+	}
+	a := do(t, http.MethodPost, srv.URL+"/api/v1/auth/login/begin", "{}")
+	var count int
+	if err := store.pool.QueryRow(t.Context(), "SELECT count(*) FROM innsegl_auth.webauthn_ceremonies WHERE kind = 'login'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if a.status != http.StatusTooManyRequests || a.header.Get("Retry-After") == "" || count != 5 {
+		t.Errorf("throttled request: HTTP %d, Retry-After %q, stored login ceremonies %d", a.status, a.header.Get("Retry-After"), count)
+	}
+}
+
+func TestAUTH004LoginCeremonyCapAndExpiryCleanup(t *testing.T) {
+	srv, _, store := testServerConfigured(t)
+	ctx := t.Context()
+	_, err := store.pool.Exec(ctx, `
+		INSERT INTO innsegl_auth.webauthn_ceremonies (ceremony_id, kind, session_data, expires_at)
+		SELECT 'pending-' || n, 'login', '{}'::jsonb, clock_timestamp() + interval '10 minutes'
+		  FROM generate_series(1, 511) AS n
+		UNION ALL SELECT 'expired-login', 'login', '{}', clock_timestamp() - interval '1 minute'
+		UNION ALL SELECT 'expired-register', 'register', '{}', clock_timestamp() - interval '1 minute'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, saveErr := store.SaveCeremony(ctx, "login", []byte("{}"), "", "", time.Minute)
+			results <- saveErr
+		}()
+	}
+	accepted := 0
+	for range 2 {
+		switch saveErr := <-results; {
+		case saveErr == nil:
+			accepted++
+		case !errors.Is(saveErr, errLoginCeremonyCapacity):
+			t.Fatal(saveErr)
+		}
+	}
+	a := do(t, http.MethodPost, srv.URL+"/api/v1/auth/login/begin", "{}")
+	if a.status != http.StatusTooManyRequests || a.header.Get("Retry-After") == "" {
+		t.Errorf("login begin at capacity: HTTP %d, Retry-After %q", a.status, a.header.Get("Retry-After"))
+	}
+	var pending, expiredLogin, unrelated int
+	err = store.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE kind = 'login' AND expires_at > clock_timestamp()),
+		count(*) FILTER (WHERE ceremony_id = 'expired-login'), count(*) FILTER (WHERE ceremony_id = 'expired-register')
+		FROM innsegl_auth.webauthn_ceremonies`).Scan(&pending, &expiredLogin, &unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted != 1 || pending != 512 || expiredLogin != 0 || unrelated != 1 {
+		t.Errorf("accepted %d, pending %d, expired login %d, unrelated %d", accepted, pending, expiredLogin, unrelated)
+	}
+}
+
+func TestAUTH004LoginRateLimitBoundsSourcesAndResets(t *testing.T) {
+	now := time.Now()
+	var limiter loginLimiter
+	for i := range loginProcessLimit {
+		peer := net.JoinHostPort("192.0.2."+strconv.Itoa(i+1), "1234")
+		if wait := limiter.allow(peer, now); wait != 0 {
+			t.Fatalf("request %d with a distinct peer was limited for %v", i+1, wait)
+		}
+	}
+	const extraPeer = "192.0.2.200:4321"
+	if wait := limiter.allow(extraPeer, now); wait != loginRateWindow || len(limiter.sources) != loginProcessLimit {
+		t.Fatalf("process limit: wait %v, %d tracked peers", wait, len(limiter.sources))
+	}
+	if wait := limiter.allow(extraPeer, now.Add(loginRateWindow)); wait != 0 || len(limiter.sources) != 1 {
+		t.Fatalf("new window: wait %v, %d tracked peers", wait, len(limiter.sources))
+	}
+	for range loginSourceLimit {
+		if wait := limiter.allow("[2001:db8::1]:1", now.Add(loginRateWindow)); wait != 0 {
+			t.Fatalf("IPv6 peer within source limit was limited for %v", wait)
+		}
+	}
+	if wait := limiter.allow("[2001:db8::2]:2", now.Add(loginRateWindow)); wait != loginRateWindow {
+		t.Fatalf("same IPv6 prefix should be limited for %v, got %v", loginRateWindow, wait)
+	}
+}
 
 // AUTH-004 (C): forged/replayed assertion, reused code, cross-origin request
 // → refused. The reused-code case is auth002_test.go's

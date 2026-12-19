@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -364,6 +366,10 @@ const defaultFirstPasskeyName = "Primary passkey"
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleLoginBegin(w http.ResponseWriter, r *http.Request) {
+	if wait := s.loginLimit.allow(r.RemoteAddr, time.Now()); wait > 0 {
+		writeLoginThrottled(w, wait)
+		return
+	}
 	ctx := r.Context()
 	assertion, sessionData, err := s.webAuthn.BeginDiscoverableLogin(
 		webauthn.WithUserVerification(protocol.VerificationRequired),
@@ -379,11 +385,21 @@ func (s *Server) handleLoginBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ceremonyID, err := s.authStore.SaveCeremony(ctx, "login", body, "", "", authCeremonyTTL)
+	if errors.Is(err, errLoginCeremonyCapacity) {
+		writeLoginThrottled(w, loginRateWindow)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, codeInternal, "could not save the ceremony")
 		return
 	}
 	writeJSON(w, http.StatusOK, loginCeremonyResponse{CeremonyID: ceremonyID, CredentialAssertion: assertion})
+}
+
+func writeLoginThrottled(w http.ResponseWriter, wait time.Duration) {
+	seconds := (wait + time.Second - 1) / time.Second
+	w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+	writeError(w, http.StatusTooManyRequests, codeTooManyRequests, "too many sign-in attempts; wait and retry")
 }
 
 // ---------------------------------------------------------------------------
