@@ -49,9 +49,18 @@ jobs:
       - name: go vet
         run: go vet -tags destructive ./...
 
-  test:
-    name: test (race)
+  test-shards:
+    # The suite took 23 minutes on one runner. Each shard is a share of its
+    # packages, balanced by measured runtime (scripts/test-suite-weights.txt).
+    name: test (race) ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every shard reports, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        # scripts/test-suite.sh decides which packages a shard holds, and its
+        # gate refuses a list here that leaves a shard out (RM-386, #739).
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,6 +116,7 @@ jobs:
         # destructivetag_test.go); a CI runner is the one place they belong.
         env:
           INNSEGL_TEST_FLAGS: -tags=destructive
+          INNSEGL_SUITE_SHARD: ${{ matrix.shard }}
         run: ./scripts/test-no-skips.sh
       # A Go skip exits zero, and `go test` without -v prints no SKIP line for a
       # subtest — so a skipped VER-001 is invisible in this log. Docker is
@@ -114,6 +124,21 @@ jobs:
       # dependency rather than a pass. scripts/test-no-skips.sh reads the JSON
       # stream and refuses one, with a short justified allowlist for the skips
       # that are correct by construction.
+
+  test:
+    # The required check. It passes only when every shard passed: a shard
+    # that failed, was cancelled or never started fails it.
+    name: test (race)
+    runs-on: ubuntu-latest
+    needs: [test-shards]
+    if: always()
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.test-shards.result }}
+        run: |
+          echo "shards: ${SHARDS}"
+          [ "${SHARDS}" = "success" ]
 
   lint:
     name: lint
@@ -666,9 +691,18 @@ jobs:
       - name: Token gate self-test
         run: ./web/src/tokens/check-tokens-selftest.sh
 
-  coverage:
-    name: coverage floors
+  coverage-shards:
+    # One profile per shard; the floors are enforced on all of them together
+    # by the "coverage floors" job below.
+    name: coverage profile ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every shard reports, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        # scripts/test-suite.sh decides which packages a shard holds, and its
+        # gate refuses a list here that leaves a shard out (RM-386, #739).
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -730,6 +764,8 @@ jobs:
         # and this job runs exactly the tree it always ran. What changed is that
         # the same line copied onto a developer's machine no longer does.
         # -coverpkg=./... selects what is INSTRUMENTED, not what runs.
+        env:
+          INNSEGL_SUITE_SHARD: ${{ matrix.shard }}
         run: |
           INNSEGL_SUITE_STACK="$(./scripts/test-suite.sh state)"
           export INNSEGL_SUITE_STACK
@@ -738,6 +774,46 @@ jobs:
             -covermode=atomic \
             -coverpkg=./... \
             -coverprofile=cover.out
+      - name: Upload this shard's profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-shard-${{ strategy.job-index }}
+          path: cover.out
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    name: coverage floors
+    runs-on: ubuntu-latest
+    needs: [coverage-shards]
+    # A shard that failed is reported here as a failure, not as a skip: a
+    # skipped required check would read as passed.
+    if: always()
+    steps:
+      - name: Every shard produced its profile
+        env:
+          SHARDS: ${{ needs.coverage-shards.result }}
+        run: |
+          echo "shards: ${SHARDS}"
+          [ "${SHARDS}" = "success" ]
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Fetch the shards' profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-shard-*
+          path: shards
+      - name: One profile from all of them
+        # The count is stated, so a profile that did not arrive is a refusal
+        # and not a floor checked against part of the suite.
+        run: ./scripts/coverage-merge.sh cover.out 4 shards/coverage-shard-*/cover.out
       - name: Enforce coverage floors
         # Hard gate. IP §2: 90% line coverage on the MCP server and ledger
         # packages. The script exits non-zero when a floor is breached; it does
@@ -791,6 +867,10 @@ jobs:
         # Issue #10 acceptance criterion: "A deliberately uncovered branch in a
         # floored package fails CI." This asserts red-then-green on the gate.
         run: ./scripts/coverage-floors-selftest.sh
+      - name: The shards' profiles merge whole, or not at all
+        # RM-386 (#739): the floors are enforced on the shards' profiles
+        # together, so a profile that went missing has to be a refusal.
+        run: ./scripts/coverage-merge-selftest.sh
 
   test-suite-gate:
     name: what the whole suite is

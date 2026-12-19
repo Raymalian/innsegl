@@ -1,0 +1,33 @@
+# Measured package runtimes in seconds, for scripts/test-suite.sh's shards
+# (RM-386, #739). Only the balance depends on this file: a package that is
+# not listed counts as one second and still runs.
+#
+# From the "package runtimes" report of the `test (race)` job on main,
+# 2026-12-19. Refresh from that report when a shard runs much longer than
+# the others.
+innsegl.dev/innsegl/test/failure 357
+innsegl.dev/innsegl/cmd/innsegl 350
+innsegl.dev/innsegl/internal/mcp 319
+innsegl.dev/innsegl/test/chaos 288
+innsegl.dev/innsegl/internal/cacustody 275
+innsegl.dev/innsegl/internal/reconciler 236
+innsegl.dev/innsegl/internal/spire 212
+innsegl.dev/innsegl/internal/api 211
+innsegl.dev/innsegl/test/deploy/ledgerdb 208
+innsegl.dev/innsegl/test/deploy 184
+innsegl.dev/innsegl/test/smoke 165
+innsegl.dev/innsegl/internal/verify 157
+innsegl.dev/innsegl/internal/signing 150
+innsegl.dev/innsegl/test/deploy/lifecycle 145
+innsegl.dev/innsegl/test/deploy/objectstore 110
+innsegl.dev/innsegl/test/deploy/custody 84
+innsegl.dev/innsegl/internal/acme 80
+innsegl.dev/innsegl/internal/segment 73
+innsegl.dev/innsegl/internal/accounts 58
+innsegl.dev/innsegl/internal/gateway 32
+innsegl.dev/innsegl/internal/signprobe 29
+innsegl.dev/innsegl/internal/client 27
+innsegl.dev/innsegl/internal/ledger 25
+innsegl.dev/innsegl/test/load 23
+innsegl.dev/innsegl/internal/trustbackup 14
+innsegl.dev/innsegl/test/contract 12
