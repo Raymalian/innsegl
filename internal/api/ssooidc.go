@@ -292,7 +292,8 @@ func refuse(reason string) error { return fmt.Errorf("%w: %s", errIDTokenRefused
 // verifyIDToken checks raw's signature under the provider's published keys
 // and its claims against this sign-in, and answers the issuer and subject.
 func verifyIDToken(ctx context.Context, hc *http.Client, m oidcProviderMeta, raw, clientID, nonce string, now time.Time) (oidcIdentity, error) {
-	jws, err := jose.ParseSigned(raw, idTokenAlgorithms)
+	// An ID token is a compact serialization; no other form is read.
+	jws, err := jose.ParseSignedCompact(raw, idTokenAlgorithms)
 	if err != nil {
 		return oidcIdentity{}, refuse("it is not a signed token with an allowed algorithm")
 	}
