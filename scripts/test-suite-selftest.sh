@@ -225,5 +225,138 @@ out="$("${GATE}" gate "${REPO}" 2>&1)"; rc=$?
   || bad "this repository has no wrapper that decides for itself" \
          "$(printf '%s' "${out}" | head -6)"
 
+# ---------------------------------------------------------------------------
+# SHARDS (RM-386, #739). CI splits the suite across runners. A package that
+# lands in no shard is a test that silently stopped running, so the split is
+# held to: every package in exactly one shard, and a value that is not a shard
+# is refused rather than read as "everything" or "nothing".
+# ---------------------------------------------------------------------------
+printf '\nshards\n'
+
+# A module of its own, so the rows do not depend on this repository's packages.
+shard_fixture() {
+  d="${TMP}/shard-$1"; mkdir -p "${d}"
+  printf 'module example.test/m\n\ngo 1.22\n' >"${d}/go.mod"
+  for p in a b c d e; do
+    mkdir -p "${d}/${p}"
+    printf 'package %s\n' "${p}" >"${d}/${p}/${p}.go"
+  done
+  mkdir -p "${d}/test/smoke" "${d}/test/failure"
+  printf '//go:build destructive\n\npackage smoke\n' >"${d}/test/smoke/s.go"
+  printf '//go:build destructive\n\npackage failure\n' >"${d}/test/failure/f.go"
+  # a and b are the heavy ones; e has no recorded weight at all.
+  printf '# comment\nexample.test/m/a 100\nexample.test/m/b 100\nexample.test/m/c 1\nexample.test/m/d 1\n' \
+    >"${d}/weights.txt"
+  printf '%s' "${d}"
+}
+shard() { # shard <state> <i/n> <fixture>
+  INNSEGL_SUITE_STACK="$1" INNSEGL_SUITE_SHARD="$2" INNSEGL_SUITE_WEIGHTS="$3/weights.txt" \
+    "${GATE}" packages "$3" 2>/dev/null
+}
+union() { # union <state> <n> <fixture>: every shard's packages, one per line
+  i=1
+  while [ "${i}" -le "$2" ]; do shard "$1" "${i}/$2" "$3"; i=$((i + 1)); done
+}
+
+fx="$(shard_fixture main)"
+whole="$(cd "${fx}" && go list -tags destructive ./... | sort)"
+quiet="$(printf '%s\n' "${whole}" | grep -v '/test/')"
+
+for n in 1 2 3 4; do
+  got="$(union absent "${n}" "${fx}")"
+  [ "$(printf '%s\n' "${got}" | sort)" = "${whole}" ] \
+    && ok "${n} shard(s) together are the whole suite" \
+    || bad "${n} shard(s) together are the whole suite" \
+           "got: $(printf '%s' "${got}" | tr '\n' ' ')"
+  [ -z "$(printf '%s\n' "${got}" | sort | uniq -d)" ] \
+    && ok "no package is in two of ${n} shard(s)" \
+    || bad "no package is in two of ${n} shard(s)" \
+           "twice: $(printf '%s\n' "${got}" | sort | uniq -d | tr '\n' ' ')"
+done
+
+printf '%s\n' "$(union absent 3 "${fx}")" | grep -qx 'example.test/m/e' \
+  && ok "a package with no recorded weight still runs" \
+  || bad "a package with no recorded weight still runs"
+
+one="$(shard absent 1/2 "${fx}")"; two="$(shard absent 2/2 "${fx}")"
+if { printf '%s\n' "${one}" | grep -qx 'example.test/m/a' && printf '%s\n' "${two}" | grep -qx 'example.test/m/b'; } ||
+   { printf '%s\n' "${one}" | grep -qx 'example.test/m/b' && printf '%s\n' "${two}" | grep -qx 'example.test/m/a'; }; then
+  ok "the two heaviest packages are in different shards"
+else
+  bad "the two heaviest packages are in different shards" \
+      "1/2: $(printf '%s' "${one}" | tr '\n' ' ') 2/2: $(printf '%s' "${two}" | tr '\n' ' ')"
+fi
+
+[ "$(shard absent 1/3 "${fx}")" = "$(shard absent 1/3 "${fx}")" ] && [ -n "$(shard absent 1/3 "${fx}")" ] \
+  && ok "a shard is the same list every time it is asked for" \
+  || bad "a shard is the same list every time it is asked for"
+
+got="$(union up 3 "${fx}" | sort)"
+[ "${got}" = "${quiet}" ] \
+  && ok "with the deployment up, no shard holds a destructive package" \
+  || bad "with the deployment up, no shard holds a destructive package" \
+         "got: $(printf '%s' "${got}" | tr '\n' ' ')"
+
+for v in 0/4 5/4 4 a/b 1/0 1/4/2 -1/4 '1 /4' /4 1/; do
+  out="$(INNSEGL_SUITE_STACK=absent INNSEGL_SUITE_SHARD="${v}" INNSEGL_SUITE_WEIGHTS="${fx}/weights.txt" \
+    "${GATE}" packages "${fx}" 2>/dev/null)"; rc=$?
+  [ "${rc}" -eq 2 ] && [ -z "${out}" ] \
+    && ok "\`${v}\` is refused, and names no package" \
+    || bad "\`${v}\` is refused, and names no package" "exit ${rc}, printed: ${out}"
+done
+
+# More shards than packages: an empty operand list would make `go test` run
+# the current directory alone and report success.
+out="$(shard absent 9/9 "${fx}")"; rc=$?
+[ "${rc}" -eq 2 ] && [ -z "${out}" ] \
+  && ok "a shard that would be empty is refused" \
+  || bad "a shard that would be empty is refused" "exit ${rc}, printed: ${out}"
+
+out="$(INNSEGL_SUITE_STACK=absent INNSEGL_SUITE_SHARD= "${GATE}" packages "${fx}" 2>/dev/null)"
+[ "${out}" = "./..." ] \
+  && ok "with no shard asked for, the suite is \`./...\`, unchanged" \
+  || bad "with no shard asked for, the suite is \`./...\`, unchanged" "got: ${out}"
+
+out="$(INNSEGL_SUITE_STACK=absent INNSEGL_SUITE_SHARD=1/2 INNSEGL_SUITE_WEIGHTS="${fx}/absent.txt" \
+  "${GATE}" packages "${fx}" 2>/dev/null)"; rc=$?
+[ "${rc}" -eq 2 ] && [ -z "${out}" ] \
+  && ok "a weights file that is not there is refused" \
+  || bad "a weights file that is not there is refused" "exit ${rc}, printed: ${out}"
+
+# THE WORKFLOW HAS TO ASK FOR EVERY SHARD. `3/4` left out of a matrix is a
+# quarter of the suite that no runner was ever given.
+d="$(wrapper_fixture shards-short)"
+printf 'jobs:\n  t:\n    strategy:\n      matrix:\n        shard: ["1/4", "2/4", "4/4"]\n' \
+  >"${d}/.github/workflows/ci.yml"
+out="$("${GATE}" gate "${d}" 2>&1)"; rc=$?
+[ "${rc}" -eq 10 ] && printf '%s' "${out}" | grep -q '3/4' \
+  && ok "a workflow that leaves a shard out is caught, and the shard named" \
+  || bad "a workflow that leaves a shard out is caught, and the shard named" \
+         "exit ${rc}: $(printf '%s' "${out}" | head -3)"
+
+d="$(wrapper_fixture shards-mixed)"
+printf 'jobs:\n  t:\n    strategy:\n      matrix:\n        shard: ["1/2", "2/3"]\n' \
+  >"${d}/.github/workflows/ci.yml"
+"${GATE}" gate "${d}" >/dev/null 2>&1
+[ $? -eq 10 ] && ok "a matrix that mixes shard counts is caught" \
+  || bad "a matrix that mixes shard counts is caught"
+
+d="$(wrapper_fixture shards-whole)"
+printf 'jobs:\n  t:\n    strategy:\n      matrix:\n        shard: ["1/3", "2/3", "3/3"]\n' \
+  >"${d}/.github/workflows/ci.yml"
+"${GATE}" gate "${d}" >/dev/null 2>&1
+[ $? -eq 0 ] && ok "a workflow that asks for every shard passes" \
+  || bad "a workflow that asks for every shard passes"
+
+# This repository's own weights name only packages that exist: a renamed
+# package would otherwise keep a weight nothing reads.
+stale=""
+while read -r pkg _; do
+  case "${pkg}" in ''|'#'*) continue ;; esac
+  [ -d "${REPO}/${pkg#innsegl.dev/innsegl/}" ] || stale="${stale} ${pkg}"
+done <"${REPO}/scripts/test-suite-weights.txt"
+[ -z "${stale}" ] && ok "every recorded weight names a package that exists" \
+  || bad "every recorded weight names a package that exists" "gone:${stale}"
+
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 [ "${fail}" -eq 0 ]
