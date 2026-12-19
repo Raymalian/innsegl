@@ -69,7 +69,11 @@ export async function installApiMocks(page: Page): Promise<void> {
     // #445 / RM-333 (#511): the account page's own reads.
     if (await answerAccountRoute(route, "Test Operator")) return;
     if (p === "/api/v1/health") {
-      await json(route, { database: {}, auth: { enrolled: true, cannot_write_ledger: {} } });
+      await json(route, { auth: { enrolled: true } });
+      return;
+    }
+    if (p === "/api/v1/account/health") {
+      await json(route, { trust_expiries: [], trust_problems: [] });
       return;
     }
 

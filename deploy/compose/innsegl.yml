@@ -1965,12 +1965,8 @@ services:
       # origin anywhere but localhost.
       - "${INNSEGL_BIND:-127.0.0.1}:${INNSEGL_DASHBOARD_TLS_PORT:-8443}:8443"
     healthcheck:
-      # /api/v1/health and not a TCP dial: ADR-0024's rule, that a readiness
-      # probe must fetch something it can parse. The body it returns is the
-      # read-only report api.Open measured on the server — role, superuser,
-      # default_transaction_read_only and every write probe with its SQLSTATE —
-      # so "no write credentials mounted" is a fact an operator reads back
-      # rather than a claim in a compose comment.
+      # Probe the HTTP health route. The database probes run before the API
+      # binds and their report is restricted to signed-in operators.
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8082/api/v1/health >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
