@@ -198,6 +198,7 @@ type Server struct {
 	// when custody is off. unlockLimit bounds each person's unlock-key POSTs.
 	custody     *custodyClient
 	unlockLimit *unlockLimiter
+	loginLimit  loginLimiter
 }
 
 // NewServer wires the routes. It refuses to construct at all without a way
