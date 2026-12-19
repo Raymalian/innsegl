@@ -31,6 +31,7 @@ const accountRoutePrefix = "/api/v1/account"
 func (s *Server) newAccountMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/account", s.handleGetAccount)
+	mux.HandleFunc("GET /api/v1/account/health", s.handleHealthDiagnostics)
 	mux.HandleFunc("PATCH /api/v1/account", s.handlePatchAccount)
 	mux.HandleFunc("POST /api/v1/account/passkeys/begin", s.handlePasskeyBegin)
 	mux.HandleFunc("POST /api/v1/account/passkeys/finish", s.handlePasskeyFinish)

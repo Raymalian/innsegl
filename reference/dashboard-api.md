@@ -30,6 +30,7 @@ GET /api/v1/overview
 GET /api/v1/repos
 GET /api/v1/proof/{commit_sha}
 GET /api/v1/health
+GET /api/v1/account/health
 POST /api/v1/auth/enrol/begin
 POST /api/v1/auth/enrol/finish
 POST /api/v1/auth/login/begin

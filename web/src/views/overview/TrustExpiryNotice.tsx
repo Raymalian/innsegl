@@ -4,7 +4,7 @@
  * ADR-0073: a warning a year and 90 days before any CA in use expires — the
  * Fulcio root, the SPIRE upstream CA, the gateway CA.
  *
- * The dates are GET /api/v1/health's `trust_expiries`, which the query API
+ * The dates are GET /api/v1/account/health's `trust_expiries`, which the query API
  * reads from the deployment's trust history; the thresholds are applied on
  * the server, so the dashboard and `innsegl status` cannot disagree about
  * which CA is near expiry. Nothing renders when none is. A GET only (P6).
@@ -35,11 +35,11 @@ export interface TrustState {
   readonly problems: readonly TrustProblem[];
 }
 
-/** `GET /api/v1/health`'s `trust_expiries` and `trust_problems`. Entries that
+/** `GET /api/v1/account/health`'s `trust_expiries` and `trust_problems`. Entries that
  * are not shaped like one are dropped rather than rendered half-read. */
 export async function fetchTrustState(base: string, signal: AbortSignal): Promise<TrustState> {
-  const response = await fetch(`${base}/health`, { signal, headers: { Accept: "application/json" } });
-  if (!response.ok) throw new Error(`${base}/health answered ${response.status}`);
+  const response = await fetch(`${base}/account/health`, { signal, headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`${base}/account/health answered ${response.status}`);
   const body = (await response.json()) as { trust_expiries?: unknown; trust_problems?: unknown };
   const problems: TrustProblem[] = [];
   for (const item of Array.isArray(body.trust_problems) ? (body.trust_problems as unknown[]) : []) {

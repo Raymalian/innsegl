@@ -133,18 +133,14 @@ curl -s http://127.0.0.1:5555/api/v1/rootCert       # a PEM CA certificate
 curl -s http://127.0.0.1:23000/api/v1/log/publicKey # a PKIX public key ($INNSEGL_REKOR_PORT if set)
 curl -s http://127.0.0.1:28081/readyz               # the core's own readiness
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8082/  # the dashboard
-curl -s http://127.0.0.1:8082/api/v1/health         # its backend, and what its
-                                                    # credential may do
+curl -s http://127.0.0.1:8082/api/v1/health         # dashboard API health
 ```
 
 Both of the last two lines reach `innsegl-api`, which serves the dashboard's
-UI and its query API on one origin (#475). The health
-body is the report `api.Open` measured **on the server** — `"role":
-"innsegl_reader"`, `"superuser": false`, and eight write probes each refused
-with SQLSTATE `42501`. doc 05 §1's "no write credentials mounted" is a fact you
-read back rather than a claim in a README; `innsegl api` refuses to start at
-all on a credential any of those probes gets past, and there is no flag to turn
-that off.
+UI and its query API on one origin (#475). The public health response includes
+the enrolment status. Signed-in owners and admins of the operator organisation
+can read the database probe results at `GET /api/v1/account/health`.
+`innsegl api` refuses to start on a credential that gets past a write probe.
 
 Bytes that parse, not a status code
 ([ADR-0024](../../docs/adr/0024-readiness-probes-sigstore-by-fetching-its-trust-material.md)):
@@ -505,13 +501,9 @@ the server itself certifies, not the absence of write code.
 The dashboard's BFF used to be on this list. It is here now: `innsegl-api`
 runs `innsegl api` against `innsegl_reader`, the read-only role
 `innsegl-db-init` provisions from `internal/api/readonly.sql`, and serves the
-dashboard's UI next to `/api/v1/`. Ask it what its own
-credential can do:
-
-```bash
-docker compose -f deploy/compose/innsegl.yml exec innsegl-api \
-  wget -q -O- http://127.0.0.1:8082/api/v1/health
-```
+dashboard's UI next to `/api/v1/`. The API logs the measured credential
+at startup and serves the full report to signed-in operators at
+`GET /api/v1/account/health`.
 
 **`make smoke` still prints the over-privileged warning.** OPS-004 does not run
 `innsegl.yml`: it starts its own Postgres and its own `innsegl serve` with

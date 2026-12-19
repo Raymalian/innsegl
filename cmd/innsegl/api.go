@@ -210,6 +210,7 @@ var apiRoutes = []string{
 	"POST /api/v1/auth/login/finish",
 	"POST /api/v1/auth/logout",
 	"GET /api/v1/auth/session",
+	"GET /api/v1/account/health",
 	// #481: an invited person with no account yet, holding the link. Public,
 	// as enrolment is; the code is in the body, never the URL.
 	"POST /api/v1/auth/invitation",
@@ -421,14 +422,14 @@ func reportAPIStartFailure(err error, log *serveLog, stderr io.Writer) int {
 // It is logged rather than assumed because doc 05 §1's "no write credentials
 // mounted" is a claim about a deployment, and the probes are the only thing
 // that turns it into a measurement an operator can read back. The same report
-// is served on GET /api/v1/health, so the two agree by construction.
+// is served on GET /api/v1/account/health, so the two agree by construction.
 func reportReadOnly(log *serveLog, r api.ReadOnlyReport) {
 	log.info("database credential is read-only, as measured on the server",
 		"role", r.Role,
 		"superuser", r.Superuser,
 		"default_transaction_read_only", r.DefaultTransactionReadOnly,
 		"writes_refused", len(r.Probes),
-		"reported_at", "GET /api/v1/health",
+		"reported_at", "GET /api/v1/account/health",
 	)
 }
 

@@ -54,7 +54,8 @@ On the trust volume `<prefix>-history` (mounted in `innsegl-core` at
 | `trust-sentinels-auto.json` | reconciler | one sentinel per root era, append-only |
 | `trust-status.json` | reconciler | current problems, each with first-seen time |
 
-Problems are served by `GET /_core/status` and `GET /api/v1/health`, shown
+Problems are served by `GET /_core/status` and the operator-only
+`GET /api/v1/account/health`, shown
 by `innsegl status` as `trust WARN` lines and on the dashboard overview.
 
 ## Exit codes and error classes
