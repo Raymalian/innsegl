@@ -825,8 +825,8 @@ UPDATE_STEPS_DIR  := .innsegl/update-steps$(if $(DEV_OVERLAY),-dev)
 # makes every step after it run: the order is the dependency. FULL=1 runs
 # them all. The shared work is already done, so the step is told not to
 # repeat it.
-UPDATE_STEP = { state="$$($(UPDATE_SUBMAKE) -s --no-print-directory $(3))"; \
-	   if [ -z '$(FULL)' ] && [ -z "$$ran" ] && scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$state; then :; \
+UPDATE_STEP = { if [ -z '$(FULL)' ] && [ -z "$$ran" ] && \
+	      scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$($(UPDATE_SUBMAKE) -s --no-print-directory $(3)); then :; \
 	   else \
 	     if [ -n '$(FULL)' ]; then echo "update: $(1): FULL=1; it runs"; \
 	     elif [ -n "$$ran" ]; then echo "update: $(1): a step before it ran; it runs"; fi; \

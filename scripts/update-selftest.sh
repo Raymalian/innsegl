@@ -11,6 +11,13 @@ export PATH="${top}/bin:${PATH}"
 marker="${top}/state/deployed"
 mkdir -p "${top}/bin" "${top}/scripts" "${top}/deploy/compose" "$(dirname "${marker}")"
 cp "${root}/Makefile" "${top}/"
+# The step record is the real script (ADR-0088); the image script is a stub.
+cp "${root}/scripts/update-step.sh" "${top}/scripts/"
+cat > "${top}/scripts/image-bundle.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+steps="${top}/.innsegl/update-steps"
 
 cat > "${top}/scripts/stack-mode.sh" <<'SH'
 #!/usr/bin/env bash
@@ -37,6 +44,7 @@ case "$1" in
   inspect)
     echo 'inspect core' >> "$CALLS"
     if [ "${CORE_DOWN:-0}" = 1 ]; then echo 'exited restarting=false'; else echo 'running restarting=false'; fi ;;
+  image) [ "$2" = prune ] || { printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1; } ;;
   *) printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1 ;;
 esac
 SH
@@ -47,10 +55,21 @@ case "$1" in
   after) echo "signing after ${INNSEGL_SIGNING_BEFORE}" >> "$CALLS"; exit "${AFTER_RC:-0}" ;;
 esac
 SH
+# The sub-make: it records the targets it was asked for, without the flags
+# and settings, and answers a step's state target with STATE.
 cat > "${top}/bin/submake" <<'SH'
-#!/usr/bin/env bash
-echo "$2" >> "$CALLS"
-if [ "${FAIL_TARGET:-}" = "$2" ]; then exit 1; fi
+targets=""
+for a in "$@"; do
+  case "$a" in
+    -*|*=*) ;;
+    *) targets="${targets}${targets:+ }$a" ;;
+  esac
+done
+echo "$targets" >> "$CALLS"
+case "$targets" in
+  *-state) echo "${STATE:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef settled}" ;;
+esac
+if [ "${FAIL_TARGET:-}" = "$targets" ]; then exit 1; fi
 SH
 chmod +x "${top}/bin/"* "${top}/scripts/"* "${top}/deploy/compose/trust-volumes.sh"
 
@@ -60,6 +79,7 @@ check_update() {
   shift 6
   printf '%s\n' "${original}" > "${marker}"
   : > "${CALLS}"
+  [ "${KEEP_STEPS:-0}" = 1 ] || rm -rf "${steps}"
   make -C "${top}" "MAKE=${top}/bin/submake" "DEPLOYED_FILE=${marker}" DEPLOY_STATE=current "$@" update \
     > "${top}/output" 2>&1 || rc=$?
   if [ "${rc}" -ne "${status}" ] || [ "$(cat "${marker}")" != "${final}" ] ||
@@ -75,7 +95,10 @@ check_update() {
 
 list=$'check stack\nlist containers'
 inspect="${list}"$'\ninspect core'
-sequence="${inspect}"$'\nsigning before\nspire-services-up\nrekor-log-up\nfulcio-file-ca-up\ninnsegl-here-services'
+# With nothing recorded: the shared work once, then each step asked for its
+# state only while no step has run, run, and its state taken to record it.
+shared="${inspect}"$'\nsigning before\ninnsegl-trust-volumes innsegl-images'
+sequence="${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state'
 DOCKER_DOWN=1 check_update 'show a compact missing-socket error' prior prior 2 "${list}" 'Cause    Docker socket is missing.'
 if grep -Ei 'make start|failed to connect to the Docker API' "${top}/output" ||
   ! grep -q 'Details  make update VERBOSE=1' "${top}/output"; then
@@ -91,10 +114,35 @@ if ! grep -q 'Run make start' "${top}/output"; then
 fi
 AFTER_RC=1 check_update 'keep the marker after signing fails' prior prior 2 "${sequence}"$'\nsigning after 0' 'checkout is current'
 FAIL_TARGET=rekor-log-up check_update 'stop after a service update fails' prior prior 2 \
-  "${inspect}"$'\nsigning before\nspire-services-up\nrekor-log-up' 'checkout is current'
+  "${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up' 'checkout is current'
+if [ -e "${steps}/log" ] || [ ! -e "${steps}/spire" ]; then
+  echo 'FAIL a step that failed left a record, or the one before it left none' >&2
+  failures=$((failures + 1))
+fi
+FAIL_TARGET='innsegl-trust-volumes innsegl-images' check_update 'stop when the images cannot be had' prior prior 2 \
+  "${shared}" 'checkout is current'
 BEFORE_RC=1 check_update 'record success only after the final signing check' prior current 0 \
   "${sequence}"$'\nsigning after 1' 'updated:'
 CORE_DOWN=1 check_update 'recover a stopped core' current current 0 "${sequence}"$'\nsigning after 0' 'starting again'
+# ADR-0088. Every step recorded and settled: each is asked for its state and
+# none runs. Then one whose state moved: it runs, and so does each after it.
+skipped="${shared}"$'\nspire-services-state\nrekor-log-state\nfulcio-ca-state\ninnsegl-here-state\nsigning after 0'
+check_update 'record every step on a first run' prior current 0 "${sequence}"$'\nsigning after 0' 'updated:'
+KEEP_STEPS=1 check_update 'skip every step whose state is the recorded one' prior current 0 "${skipped}" \
+  'nothing a step reads has changed'
+printf 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n' > "${steps}/ca"
+KEEP_STEPS=1 check_update 'run a changed step and each one after it' prior current 0 \
+  "${shared}"$'\nspire-services-state\nrekor-log-state\nfulcio-ca-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state\nsigning after 0' \
+  'innsegl: a step before it ran'
+KEEP_STEPS=1 STATE='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef unsettled' \
+  check_update 'run a step with a service down' prior current 0 "${sequence}"$'\nsigning after 0' 'spire: a service of it is not up'
+if [ -e "${steps}/spire" ]; then
+  echo 'FAIL a step that did not settle was recorded' >&2
+  failures=$((failures + 1))
+fi
+KEEP_STEPS=1 check_update 'run every step when asked to' prior current 0 \
+  "${shared}"$'\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state\nsigning after 0' \
+  'spire: FULL=1' FULL=1
 check_update 'skip an up-to-date stack' current current 0 "${inspect}" 'already up to date'
 if grep -q '^updated:' "${top}/output"; then
   echo 'FAIL make update reported a deployment after skipping it' >&2
