@@ -34,11 +34,12 @@ type AuthStore struct {
 // Errors AuthStore's callers switch on, named rather than left as
 // pgx.ErrNoRows so a caller does not have to import pgx to check one.
 var (
-	ErrUserNotFound      = errors.New("api: no such user")
-	ErrPasskeyNotFound   = errors.New("api: no such passkey")
-	ErrSessionNotFound   = errors.New("api: no such session")
-	ErrCeremonyNotFound  = errors.New("api: no such ceremony, or it already expired")
-	ErrEnrolmentCodeUsed = errors.New("api: that enrolment code has already been used, has expired, or was never issued")
+	ErrUserNotFound          = errors.New("api: no such user")
+	ErrPasskeyNotFound       = errors.New("api: no such passkey")
+	ErrSessionNotFound       = errors.New("api: no such session")
+	ErrCeremonyNotFound      = errors.New("api: no such ceremony, or it already expired")
+	ErrEnrolmentCodeUsed     = errors.New("api: that enrolment code has already been used, has expired, or was never issued")
+	errLoginCeremonyCapacity = errors.New("api: pending login ceremony limit reached")
 	// ErrLastPasskey is DeletePasskey's refusal (#445): removing a user's
 	// only passkey would lock the account out, with no sign-in method left
 	// to reach the account page that could add another.
@@ -666,15 +667,68 @@ func (a *AuthStore) SaveCeremony(ctx context.Context, kind string, sessionData [
 	if pendingUserID != "" {
 		userArg, nameArg = pendingUserID, pendingDisplayName
 	}
-	_, err = a.pool.Exec(ctx,
-		`INSERT INTO innsegl_auth.webauthn_ceremonies
+	save := func(q Querier) error {
+		_, execErr := q.Exec(ctx, `INSERT INTO innsegl_auth.webauthn_ceremonies
 		   (ceremony_id, kind, session_data, pending_user_id, pending_display_name, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)`,
-		id, kind, sessionData, userArg, nameArg, time.Now().UTC().Add(ttl))
+			id, kind, sessionData, userArg, nameArg, time.Now().UTC().Add(ttl))
+		return execErr
+	}
+	if kind == "login" {
+		err = a.admitLoginCeremony(ctx, save)
+	} else {
+		err = save(a.pool)
+	}
 	if err != nil {
 		return "", fmt.Errorf("api: saving a %s ceremony: %w", kind, err)
 	}
 	return id, nil
+}
+
+const (
+	maxPendingLoginCeremonies = 512
+	expiredLoginReapBatch     = 128
+	// Two-key advisory locks have a distinct namespace from the ledger's
+	// one-key lock. The first key is the API's domain and the second is
+	// reserved for login admission.
+	apiLoginLockDomain = 0x494e4150
+	apiLoginLockSlot   = 1
+)
+
+func (a *AuthStore) admitLoginCeremony(ctx context.Context, save func(Querier) error) error {
+	atCapacity := false
+	err := pgx.BeginTxFunc(ctx, a.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, apiLoginLockDomain, apiLoginLockSlot); err != nil {
+			return err
+		}
+		// Reclaim abandoned login rows in bounded batches. An older
+		// deployment may have accumulated a backlog before admission was
+		// bounded. Commit reclamation even when this attempt is refused.
+		if _, err := tx.Exec(ctx, `DELETE FROM innsegl_auth.webauthn_ceremonies WHERE ceremony_id IN (
+			SELECT ceremony_id FROM innsegl_auth.webauthn_ceremonies
+			WHERE kind = 'login' AND expires_at <= statement_timestamp()
+			ORDER BY expires_at LIMIT $1
+		)`, expiredLoginReapBatch); err != nil {
+			return err
+		}
+		var pending int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM (
+			SELECT 1 FROM innsegl_auth.webauthn_ceremonies
+			WHERE kind = 'login' AND expires_at > statement_timestamp()
+			LIMIT $1
+		) AS pending`, maxPendingLoginCeremonies).Scan(&pending); err != nil {
+			return err
+		}
+		if pending >= maxPendingLoginCeremonies {
+			atCapacity = true
+			return nil
+		}
+		return save(tx)
+	})
+	if err == nil && atCapacity {
+		return errLoginCeremonyCapacity
+	}
+	return err
 }
 
 // Ceremony is what SaveCeremony stored.
