@@ -176,14 +176,18 @@ func TestBringUpBackfillsOnlyWhenTheIndexIsBehind(t *testing.T) {
 	logUp := deploytest.MakeRecipe(t, mk, "rekor-log-up")
 	// $(SIGSTORE_FILES) is sigstore.yml alone on a live host, and with the dev
 	// names overlay on a dev stack (ADR-0072) — never the key-custody overlay.
-	if !strings.Contains(logUp, "$(SIGSTORE_FILES) up -d trillian-db trillian-log-server trillian-log-signer rekor") {
+	// The command and the services are Makefile variables since ADR-0088, so
+	// that the step's state is asked of exactly what the step brings up.
+	if !strings.Contains(logUp, "$(REKOR_LOG_COMPOSE) up -d $(REKOR_LOG_SERVICES)") ||
+		!regexp.MustCompile(`(?m)^REKOR_LOG_SERVICES := trillian-db trillian-log-server trillian-log-signer rekor$`).MatchString(mk) ||
+		!regexp.MustCompile(`(?m)^\s+\$\(INNSEGL_TRUST_ENV\) \$\(COMPOSE_UP\) \$\(SIGSTORE_FILES\)$`).MatchString(mk) {
 		t.Error("rekor-log-up does not bring up exactly the log's services")
 	}
 	if strings.Contains(logUp, "fulcio") {
 		t.Error("rekor-log-up touches fulcio")
 	}
 	upd := deploytest.MakeRecipe(t, mk, "update")
-	l, c := strings.Index(upd, "--no-print-directory rekor-log-up"), strings.Index(upd, "--no-print-directory innsegl-here-services")
+	l, c := strings.Index(upd, ",rekor-log-up,"), strings.Index(upd, ",innsegl-here-services,")
 	if l < 0 || c < 0 || l > c {
 		t.Error("make update does not run rekor-log-up before it starts the core; " +
 			"an upgraded host would serve verification from an index that is behind")

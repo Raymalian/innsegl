@@ -205,9 +205,11 @@ func TestTheUpdateRemovesTheContainersOfRemovedServices(t *testing.T) {
 	if m == nil {
 		t.Fatal("the Makefile has no innsegl-here-services target")
 	}
-	up := regexp.MustCompile(`\$\(INNSEGL_COMPOSE_UP\) up -d[^\n]*`).FindString(m[1])
-	if up == "" {
-		t.Fatal("innsegl-here-services runs no `$(INNSEGL_COMPOSE_UP) up -d`")
+	// The start's command is INNSEGL_HERE_COMPOSE, which ends in
+	// $(INNSEGL_COMPOSE_UP), since ADR-0088.
+	up := regexp.MustCompile(`\$\(INNSEGL_HERE_COMPOSE\) up -d[^\n]*`).FindString(m[1])
+	if up == "" || !regexp.MustCompile(`(?ms)^INNSEGL_HERE_COMPOSE = .*?\$\(INNSEGL_COMPOSE_UP\)$`).MatchString(mk) {
+		t.Fatal("innsegl-here-services runs no `$(INNSEGL_HERE_COMPOSE) up -d` ending in $(INNSEGL_COMPOSE_UP)")
 	}
 	if !strings.Contains(up, "--remove-orphans") {
 		t.Errorf("innsegl-here-services runs %q without --remove-orphans; an old innsegl-dashboard "+
@@ -215,7 +217,7 @@ func TestTheUpdateRemovesTheContainersOfRemovedServices(t *testing.T) {
 	}
 	update := deploytest.MakeRecipe(t, mk, "update")
 	if !strings.Contains(mk, "\nUPDATE_SUBMAKE = $(MAKE)\n") ||
-		!strings.Contains(update, "$(UPDATE_SUBMAKE) --no-print-directory innsegl-here-services") {
+		!strings.Contains(update, "$(call UPDATE_STEP,innsegl,innsegl-here-services,innsegl-here-state)") {
 		t.Error("make update no longer goes through innsegl-here-services")
 	}
 }

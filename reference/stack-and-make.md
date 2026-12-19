@@ -27,7 +27,7 @@ Every target with a `##` help line:
 | `make innsegl-trust-volumes` | create the trust volumes (`deploy/compose/trust-volumes.sh ensure`) |
 | `make start` | bring everything up, ready to sign; picks a free Rekor port; prints the setup link |
 | `make innsegl-up-here` | the stack, built from this working tree |
-| `make update` | rebuild and restart only innsegl's services whose image or settings changed |
+| `make update` | update a running stack: a step runs only when what it reads has changed, and within it only the services whose image or settings changed restart. `FULL=1` runs every step |
 | `make image-bundle` | build the images once into `dist/` with a `.sha256`, for another host |
 | `make link` | install the commit hook in a project (see [commit-path.md](commit-path.md)) |
 | `make spire-up` | boot SPIRE and create its bootstrap entries |
@@ -69,11 +69,40 @@ Every target with a `##` help line:
 | `make ca-custody-back` | Fulcio onto the file CA |
 
 `make update` in detail: refuses unless SPIRE and Rekor run; does nothing
-when `.innsegl/deployed-commit` matches the checkout and the core runs;
-otherwise brings SPIRE's and the log's services up again, then Fulcio, then
-builds (or loads a matching bundle from `dist/`) and runs
-`up -d --remove-orphans --no-build`. The deployed state is the commit plus a
-checksum of the compose `.env`.
+when `.innsegl/deployed-commit` matches the checkout and the core runs.
+Otherwise it checks the trust volumes and gets the images, once, then goes
+through four steps in order: SPIRE's services, the log's, Fulcio, and
+innsegl's own (`up -d --remove-orphans --no-build`). The deployed state is
+the commit plus a checksum of the compose `.env`.
+
+The images (`make innsegl-images`): nothing is loaded or built when the three
+images already carry the commits of this checkout's inputs
+(`scripts/image-bundle.sh current`); otherwise a matching bundle from `dist/`
+is loaded, or the images are built.
+
+A step runs only when what it reads has changed (ADR-0088, OPS-216 to
+OPS-219). `scripts/compose-up.py <compose args> state [--reads PATH]...
+[services]` prints one line, `<fingerprint> settled|unsettled`:
+
+| The fingerprint covers | |
+|---|---|
+| the step's rendered compose definition | with the settings the step runs with |
+| every path of the checkout a service of the step mounts | one-shot services included, so a new migration runs the step |
+| the ID of every image the step runs | |
+| every volume a service of the step reads at start | |
+| `Makefile`, `scripts/`, `deploy/compose/` | `UPDATE_STEP_READS`; the settings file is in the last one |
+
+`settled` means every long-running service of the step is running, not
+restarting, and healthy where it has a health check. A step is skipped when
+its fingerprint is the one recorded after it last succeeded
+(`.innsegl/update-steps/<step>`, written by `scripts/update-step.sh`) and it
+is settled. Otherwise it runs whole, as before, and so does every step after
+it. The update prints one line per step saying which. The first update with
+this mechanism runs every step, because nothing is recorded yet.
+
+After a good update, bundles in `dist/` for other commits are removed
+(`scripts/image-bundle.sh prune`), and so are untagged images of innsegl's
+own.
 
 Signing is proved on both sides of the update (OPS-190, OPS-191, #587):
 `scripts/update-signing.sh before` runs the core's `innsegl signing-probe`
@@ -256,7 +285,8 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 | `stack-mode.sh` | 4 | REFUSED: dev stack with a non-loopback bind, or a legacy trust prefix |
 | `stack-mode.sh` | 5 | REFUSED: a live-named stack is running here |
 | `teardown-guard.sh` | 9 | REFUSED: would have destroyed a trust volume |
-| `image-bundle.sh` | 1 | refused (dirty tree, or a bundle that fails its checks) |
+| `image-bundle.sh` | 1 | refused (dirty tree, or a bundle that fails its checks); `current`: the images are not this checkout's |
+| `update-step.sh unchanged` | 0, 1 | skip the step; run it |
 | `make update` | 2 | SPIRE or Rekor is not running |
 | `update-signing.sh` (`make update`) | 1 | after the update, signing fails or the probe could not be set up; reason and repair line printed |
 | `update-signing.sh before` | 35, 36 | the probe's own code; never stops the update |
@@ -273,7 +303,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - `test/deploy/custody/devstack_test.go` (OPS-033, OPS-127, OPS-129),
   `trustroot_test.go` (OPS-031 to OPS-047)
 - `test/deploy/lifecycle/updateenv_test.go` (OPS-135),
-  `startinputs_test.go` (OPS-165 to OPS-167, PROPOSED), `upwait_test.go` (OPS-179, PROPOSED), `updatesigning_test.go` (OPS-190, OPS-191, PROPOSED), `corename_test.go` (OPS-197, PROPOSED: the core container is `innsegl-core`)
+  `startinputs_test.go` (OPS-165 to OPS-167, PROPOSED), `upwait_test.go` (OPS-179, PROPOSED), `updatesigning_test.go` (OPS-190, OPS-191, PROPOSED), `updatesteps_test.go` (OPS-216 to OPS-219, PROPOSED: an update step runs only when what it reads changed), `corename_test.go` (OPS-197, PROPOSED: the core container is `innsegl-core`)
 - `test/deploy/deploytest`: the container harnesses and compose helpers the
   `test/deploy` packages share. The container-heavy tests are split across
   `ledgerdb`, `objectstore`, `lifecycle` and `custody` so each package runs
@@ -296,6 +326,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - [ADR-0067](../docs/adr/0067-the-developer-machine-runs-a-development-stack-never-the-live-one.md) developer machine stack
 - [ADR-0070](../docs/adr/0070-build-once-deploy-a-verified-image-bundle.md) image bundle
 - [ADR-0072](../docs/adr/0072-a-development-stack-is-never-the-live-one.md) dev stack
+- [ADR-0088](../docs/adr/0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) an update step runs only when its inputs changed
 
 ## Runbooks
 

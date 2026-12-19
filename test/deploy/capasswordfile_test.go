@@ -126,8 +126,9 @@ func TestOPS130TheUpdateRecreatesAFileCAFulcio(t *testing.T) {
 		t.Error("fulcio-file-ca-up does not ensure the trust volumes first")
 	}
 	upd := deploytest.MakeRecipe(t, mk, "update")
-	f, c := strings.Index(upd, "--no-print-directory fulcio-file-ca-up"), strings.Index(upd, "--no-print-directory innsegl-here-services")
-	l := strings.Index(upd, "--no-print-directory rekor-log-up")
+	// The update names its steps as UPDATE_STEP,<name>,<target>,<state> (ADR-0088).
+	f, c := strings.Index(upd, ",fulcio-file-ca-up,"), strings.Index(upd, ",innsegl-here-services,")
+	l := strings.Index(upd, ",rekor-log-up,")
 	if f < 0 || c < 0 || f > c || l > f {
 		t.Error("make update does not run fulcio-file-ca-up after rekor-log-up and before it starts the core")
 	}

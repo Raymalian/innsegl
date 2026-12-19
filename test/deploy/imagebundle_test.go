@@ -79,8 +79,13 @@ func TestEveryBuiltImageIsLabelledWithTheCommitOfItsInputs(t *testing.T) {
 	}
 
 	// The build is innsegl-images (OPS-160); the start is innsegl-here-services.
+	// The start's compose command is INNSEGL_HERE_COMPOSE since ADR-0088, so
+	// that the step's state is asked with the settings its `up` has.
 	images := deploytest.MakeRecipe(t, mk, "innsegl-images")
-	here := deploytest.MakeRecipe(t, mk, "innsegl-here-services")
+	here := hereCompose(t, mk)
+	if !strings.Contains(deploytest.MakeRecipe(t, mk, "innsegl-here-services"), "$(INNSEGL_HERE_COMPOSE) up -d") {
+		t.Fatal("innsegl-here-services does not start through $(INNSEGL_HERE_COMPOSE)")
+	}
 	for _, want := range []string{
 		"INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)'",
 		"INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)'",
@@ -90,6 +95,17 @@ func TestEveryBuiltImageIsLabelledWithTheCommitOfItsInputs(t *testing.T) {
 			t.Errorf("%s does not reach both the build (innsegl-images) and the start (innsegl-here-services)", want)
 		}
 	}
+}
+
+// hereCompose is the definition of INNSEGL_HERE_COMPOSE: the settings and the
+// compose command innsegl-here-services starts with.
+func hereCompose(t *testing.T, mk string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?ms)^INNSEGL_HERE_COMPOSE = (.*?\$\(INNSEGL_COMPOSE_UP\))$`).FindStringSubmatch(mk)
+	if m == nil {
+		t.Fatal("the Makefile does not define INNSEGL_HERE_COMPOSE ending in $(INNSEGL_COMPOSE_UP)")
+	}
+	return m[1]
 }
 
 // The host takes its images from a verified bundle when one is there, and
@@ -117,7 +133,7 @@ func TestTheHostTakesABundleOrBuildsAndTheStartNeverBuilds(t *testing.T) {
 	if !strings.Contains(images, "$(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh") {
 		t.Error("innsegl-images does not hand the bundle script the expected commits")
 	}
-	up := regexp.MustCompile(`(?m)\$\(INNSEGL_COMPOSE_UP\) up -d[^\n]*$`).FindString(here)
+	up := regexp.MustCompile(`(?m)\$\(INNSEGL_HERE_COMPOSE\) up -d[^\n]*$`).FindString(here)
 	if up == "" || !strings.Contains(up, "--no-build") {
 		t.Errorf("the start may build an image the bundle did not supply: %q", up)
 	}
