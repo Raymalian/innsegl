@@ -113,6 +113,7 @@ maintainer ask "why is it like this?"
 | [0088](0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) | An update runs a step only when what that step reads has changed | accepted | 2026-12-19 |
 | [0089](0089-a-host-deploys-only-a-commit-an-approver-signed-for.md) | A host deploys only a commit an approver signed for | accepted | 2026-12-20 |
 | [0090](0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) | One gate in front of every start, and one command to deploy | accepted | 2026-12-20 |
+| [0091](0091-one-command-updates-a-client-or-the-host-and-a-client-runs-only-an-approved-commit.md) | One command updates a client or the host, and a client runs only an approved commit | accepted | 2026-12-20 |
 
 ## Open items
 

@@ -657,7 +657,7 @@ It ends with `make update`, which restarts only what changed.
 
 **Approval** (ADR-0089, ADR-0090). A host that has `~/.innsegl/approvers`
 deploys only a commit an approver signed for. Deploy from your own machine
-with one command, `make deploy`: it signs the approval and then runs
+with one command, `innsegl update server`: it signs the approval and then runs
 `innsegl-update` on the host, which goes to the newest approved commit and
 no further. Every Makefile target that starts a container, `make start` and
 `make update` included, refuses an unapproved checkout. See

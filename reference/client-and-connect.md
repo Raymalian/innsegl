@@ -35,12 +35,15 @@ working there can rebuild. They run `/usr/local/libexec/innsegl/innsegl`, owned
 by root in a folder owned by root, on macOS and Linux (#599).
 
 ```sh
-make update-client PULL=1
+innsegl update client
 ```
 
 `make update-client` builds, installs and restarts the enrolled client.
-`PULL=1` first fast-forwards the current branch. Omit it to use the current
-checkout. Enrollment and managed settings stay in place.
+`innsegl update client` first moves the checkout forward: on a workstation
+with `~/.innsegl/client/approvers`, to the newest approved commit of
+`origin/main` and no further (see [deploy-approval.md](deploy-approval.md));
+otherwise to its head. Then it runs `make update-client`. Run
+`make update-client` on its own to use the current checkout as it is. Enrollment and managed settings stay in place.
 
 `make install-release` displays the source, destination and SHA-256 before
 asking for sudo. It verifies a private copy and renames the staged release

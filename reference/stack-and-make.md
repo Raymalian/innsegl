@@ -14,7 +14,7 @@ Every target with a `##` help line:
 | Target | Does |
 |---|---|
 | `make build` | compile the single innsegl binary; on macOS, sign it with the newest-issued Developer ID the keychain holds, so it keeps its Local Network permission across rebuilds (`scripts/codesign-cli.sh`, OPS-169); then link it as `~/.local/bin/innsegl`, leaving a file there that is not a link alone, and say so if `~/.local/bin` is not on PATH (`scripts/link-bin.sh`, OPS-171). Restarts nothing |
-| `make update-client` | Build, verify and install the release, link the CLI and restart the enrolled client. Add `PULL=1` to fast-forward first. Later builds preserve the installed link. |
+| `make update-client` | Build, verify and install the release, link the CLI and restart the enrolled client. It never moves the checkout; `innsegl update client` does that first (ADR-0091). Later builds preserve the installed link. |
 | `make client-restart` | restart this machine's client service, only if it runs the binary `make build` wrote, and return once it answers on its port (`scripts/client-restart.sh`, OPS-170; `INNSEGL_CLIENT_RESTART_TIMEOUT` seconds, default 30). Run it in the checkout, or `make -C <checkout> client-restart`; see [client-and-connect.md](client-and-connect.md) |
 | `make test` | the full suite with the race detector, through `scripts/test-suite.sh` |
 | `make lint` | `go vet` and `golangci-lint` |
@@ -28,8 +28,6 @@ Every target with a `##` help line:
 | `make start` | bring everything up, ready to sign; picks a free Rekor port; prints the setup link |
 | `make innsegl-up-here` | the stack, built from this working tree |
 | `make update` | update a running stack: a step runs only when what it reads has changed, and within it only the services whose image or settings changed restart. `FULL=1` runs every step |
-| `make deploy` | **the one command to deploy**: approve the head of `origin/main`, then update the host (see [deploy-approval.md](deploy-approval.md)) |
-| `make approve` | approve only, without updating the host. `APPROVE=<commit>` names a commit |
 | `make deploy-gate` | refuse when the checked-out commit is not approved. Every target that starts a container runs it first (OPS-223) |
 | `make image-bundle` | build the images once into `dist/` with a `.sha256`, for another host |
 | `make image-publish OUT=<file>` | for the image workflow: build and push this commit's images that are not yet published and signed, and list what was pushed in `<file>` |

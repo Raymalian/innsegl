@@ -190,6 +190,9 @@ var commands = map[string]command{
 	// RM-344 (#588): the signing chain checked in order from the operator's
 	// machine, with only the repairs that cannot lose data.
 	"doctor": {summary: "check the signing chain to the core's CA and run the safe repairs (Touch ID)", exec: doctorCommand},
+	// ADR-0091: the one command that updates a workstation client or the
+	// deployment host.
+	"update": {summary: "update this workstation's client, or approve and update the deployment host", exec: updateCommand},
 	// ENF-010: which repositories author agent commits as the operator.
 	"author": {summary: "set which repositories author agent commits as the operator (I6)", exec: authorCommand},
 }

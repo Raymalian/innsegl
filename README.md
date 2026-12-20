@@ -51,10 +51,10 @@ can also be minted on the core with `innsegl accounts enrol-token …`.
 From the Innsegl checkout, run:
 
 ```sh
-make update-client PULL=1
+innsegl update client
 ```
 
-This fast-forwards the current branch, builds and installs the client release,
+This moves the checkout to the newest approved commit of `origin/main`, builds and installs the client release,
 then restarts the existing client service and waits for it to answer. The
 installer shows the source, destination, and expected SHA-256 before sudo can
 prompt for your administrator password. On failure it names the failed step

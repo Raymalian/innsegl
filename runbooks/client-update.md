@@ -15,10 +15,14 @@ Run these commands in the checkout on the enrolled machine, or use
 **Machine (macOS or Linux):**
 
 ```sh
-make update-client PULL=1
+innsegl update client
 ```
 
-Omit `PULL=1` to use the current checkout without a fast-forward.
+It moves the checkout to the newest approved commit of `origin/main` when the
+workstation has `~/.innsegl/client/approvers`, and refuses when nothing new
+is approved; approve with `innsegl update server`. Then it runs
+`make update-client`, which builds, installs and restarts from what is
+checked out and can be run on its own for a checkout that should not move.
 
 - `make build-binary` compiles `./innsegl`. On macOS it then signs it with the
   newest-issued `Developer ID Application` identity in your keychain, as
