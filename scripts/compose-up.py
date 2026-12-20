@@ -257,7 +257,11 @@ def recipe_value(target):
         with open(path, "rb") as f:
             body = f.read()
         if b"\0" not in body[:4096]:
-            todo.extend(named(body.decode(errors="replace"), os.path.dirname(path)))
+            # A script names many others in its comments and runs none of
+            # them from there: comment lines are not followed.
+            code = "\n".join(line for line in body.decode(errors="replace").splitlines()
+                             if not line.lstrip().startswith("#"))
+            todo.extend(named(code, os.path.dirname(path)))
     for path in sorted(seen):
         parts["script " + os.path.relpath(path, REPO)] = hash_path(path)
     return parts

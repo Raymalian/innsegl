@@ -31,8 +31,9 @@ made the skip rare in practice.
    under `scripts/` or the compose directory that the rendered recipe names
    is an input, by content. A script is followed: the paths it names under
    those two directories, and the scripts it names that sit beside it. A
-   self-test and a Markdown page are never followed; no step runs one, and
-   scripts name both in comments.
+   self-test and a Markdown page are never followed, and neither is a name
+   in a comment line: scripts name many files in their comments and run
+   none of them from there.
 
 3. **The deployment gate is left out.** It decides whether a step may run,
    not what the step does.
