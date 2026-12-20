@@ -180,7 +180,7 @@ func TestUpdateSkipsOnlyWhenTheCoreIsRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?ms)^update:\n(.*?)\n\n`).FindSubmatch(mk)
+	m := regexp.MustCompile(`(?ms)^update:[^\n]*\n(.*?)\n\n`).FindSubmatch(mk)
 	if m == nil {
 		t.Fatal("the Makefile has no update target")
 	}

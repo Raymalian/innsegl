@@ -28,7 +28,7 @@ help lines. When the code changes, the code wins; fix the page.
 | Doctor: the signing chain checked from the operator's machine, safe repairs | [doctor.md](doctor.md) |
 | Service credentials, generated per host (ADR-0078) | [service-credentials.md](service-credentials.md) |
 | Stack modes, trust volumes, every make target | [stack-and-make.md](stack-and-make.md) |
-| Deployment approval (ADR-0089) | [deploy-approval.md](deploy-approval.md) |
+| Deploying, and deployment approval (ADR-0089, ADR-0090) | [deploy-approval.md](deploy-approval.md) |
 | Transparency log (Rekor and Trillian) operations | [transparency-log.md](transparency-log.md) |
 
 ## Keeping it complete

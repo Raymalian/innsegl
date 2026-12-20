@@ -27,7 +27,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
-        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish approve \
+        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish approve deploy deploy-gate \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
         ca-custody-stage ca-custody-switch ca-custody-back ca-custody-restore \
         innsegl-stack-clean innsegl-up-here verify-branch \
@@ -212,14 +212,14 @@ innsegl-trust-volumes:
 endif
 
 ## spire-up: boot the reference SPIRE stack and create its bootstrap entries
-spire-up:
+spire-up: deploy-gate
 	$(COMPOSE_UP) $(SPIRE_FILES) up -d
 	deploy/compose/spire/register.sh
 
 # spire-services-up: SPIRE's services brought up again, for `make update`.
 # Through COMPOSE_UP, so a changed server.conf, agent.conf or SPIRE key reaches
 # the running server and agent (OPS-165); on most updates it changes nothing.
-spire-services-up:
+spire-services-up: deploy-gate
 	$(COMPOSE_UP) $(SPIRE_FILES) up -d
 
 # The state of each `make update` step (ADR-0088): what its `up` would work
@@ -244,7 +244,7 @@ spire-down:
 # ---------------------------------------------------------------------------
 
 ## spire-admin-relay-up: publish the SPIRE admin API to 127.0.0.1 (off by default)
-spire-admin-relay-up:
+spire-admin-relay-up: deploy-gate
 	$(COMPOSE_UP) $(SPIRE_FILES) --profile adminrelay up -d spire-admin-relay
 
 ## spire-admin-relay-down: remove the admin relay — always run this when done
@@ -301,7 +301,7 @@ rekor-tlog-id:
 # not create an external volume, so a machine that has never run this needs
 # them made before anything is brought up. `ensure` is a no-op on the second
 # run and refuses rather than adopt a set stamped for another deployment.
-sigstore-up: innsegl-trust-volumes
+sigstore-up: deploy-gate innsegl-trust-volumes
 	@# RULE 1 above puts the pin back where a worktree can find it. This is rule
 	@# 2, and it is the one that covers the CLASS: any way of losing the pin — a
 	@# `git clean -x`, a clone beside an existing deployment — puts 0 back in
@@ -332,7 +332,7 @@ REKOR_LOG_COMPOSE = INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
 	  INNSEGL_REKOR_PORT='$(INNSEGL_REKOR_PORT)' \
 	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES)
-rekor-log-up: innsegl-trust-volumes
+rekor-log-up: deploy-gate innsegl-trust-volumes
 	@test -n '$(INNSEGL_REKOR_ALLOW_NEW_TREE)' || scripts/rekor-tlog-pin.sh guard
 	$(REKOR_LOG_COMPOSE) up -d $(REKOR_LOG_SERVICES)
 	@$(MAKE) --no-print-directory rekor-index-ready
@@ -356,7 +356,7 @@ rekor-log-state:
 fulcio-file-ca-up: innsegl-trust-volumes $(if $(CA_CUSTODY),ca-custody-up,fulcio-file-ca-run)
 
 ## fulcio-file-ca-run: Fulcio on the file CA, unless it already runs under custody
-fulcio-file-ca-run: innsegl-trust-volumes
+fulcio-file-ca-run: deploy-gate innsegl-trust-volumes
 	@cmd=$$(docker inspect -f '{{json .Config.Cmd}}' $(STACK_PREFIX)-sigstore-fulcio 2>/dev/null); \
 	 case "$$cmd" in \
 	   *--ca=kmsca*) echo "make update: Fulcio runs under key custody; left as it is" ;; \
@@ -581,10 +581,10 @@ BACKUP_IMAGE_COMMIT := $(shell git log -1 --format=%h --abbrev=12 -- $(BACKUP_IM
 INNSEGL_IMAGE_PLATFORM ?= linux/amd64
 INNSEGL_IMAGE_BUNDLE ?=
 IMAGE_BUNDLE_ENV := INNSEGL_DEPLOY_COMMIT='$(DEPLOY_COMMIT)' INNSEGL_GO_IMAGE_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_IMAGE_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_IMAGE_COMMIT='$(BACKUP_IMAGE_COMMIT)' INNSEGL_IMAGE_INPUTS='$(sort $(GO_IMAGE_INPUTS) $(UI_IMAGE_INPUTS) $(BACKUP_IMAGE_INPUTS))' INNSEGL_IMAGE_BUNDLE='$(INNSEGL_IMAGE_BUNDLE)' INNSEGL_IMAGE_PLATFORM='$(INNSEGL_IMAGE_PLATFORM)'
-# PUBLISHED IMAGES (ADR-0087). A host opts in by naming the registry in its
-# settings file. Then, with no bundle for the commit, the images are the
-# published ones, each verified before it is used, and the host never builds
-# unless the operator says INNSEGL_IMAGE_SOURCE=build. The signer and issuer
+# PUBLISHED IMAGES (ADR-0087, ADR-0090). A host opts in by naming the registry
+# in its settings file. Then the published images are its one source, each
+# verified before it is used: it does not look for a bundle, and it builds
+# only when the operator says INNSEGL_IMAGE_SOURCE=build. The signer and issuer
 # a host verifies against are fixed in scripts/image-registry.sh and are not
 # passed from here. cosign is installed from scripts/cosign.pin.
 INNSEGL_IMAGE_REGISTRY ?= $(shell sed -n 's/^INNSEGL_IMAGE_REGISTRY=//p' '$(COMPOSE_ENV_FILE)' 2>/dev/null | tail -n 1)
@@ -681,7 +681,7 @@ test-clean:
 	@docker network prune -f >/dev/null 2>&1 || true
 
 ## innsegl-up-here: bring the stack up, built from this working tree
-innsegl-up-here: stack-announce sigstore-up innsegl-here-services
+innsegl-up-here: deploy-gate stack-announce sigstore-up innsegl-here-services
 
 # stack-announce: the one line that says which stack this is, and the refusals
 # a dev stack makes before anything starts (ADR-0072). `start` says it first
@@ -698,20 +698,20 @@ stack-announce:
 ifdef INNSEGL_UPDATE_SHARED_DONE
 innsegl-images: ; @:
 else
-innsegl-images:
+innsegl-images: deploy-gate
 	@if $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh current; then exit 0; fi; \
-	 bundle="$$($(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh find)" || exit $$?; \
-	 if [ -n "$$bundle" ]; then \
-	   $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh load "$$bundle"; \
-	   exit $$?; \
-	 fi; \
 	 source="$$($(IMAGE_REGISTRY_ENV) scripts/image-registry.sh source)" || exit $$?; \
 	 case "$$source" in \
 	 registry) \
-	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); taking the published images from $(INNSEGL_IMAGE_REGISTRY)"; \
+	   echo "innsegl: taking the published images from $(INNSEGL_IMAGE_REGISTRY)"; \
 	   scripts/cosign-install.sh '$(COSIGN_BIN)' && \
 	   $(IMAGE_REGISTRY_ENV) COSIGN='$(COSIGN_BIN)' scripts/image-registry.sh fetch ;; \
 	 *) \
+	   bundle="$$($(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh find)" || exit $$?; \
+	   if [ -n "$$bundle" ]; then \
+	     $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh load "$$bundle"; \
+	     exit $$?; \
+	   fi; \
 	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); building here"; \
 	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES) ;; \
 	 esac
@@ -742,7 +742,7 @@ INNSEGL_HERE_COMPOSE = INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_WRITES_REPOS='$(INNSEGL_WRITES_REPOS)' \
 	  INNSEGL_LOG_DIR='$(INNSEGL_LOG_DIR)' \
 	  $(INNSEGL_COMPOSE_UP)
-innsegl-here-services: innsegl-trust-volumes innsegl-images
+innsegl-here-services: deploy-gate innsegl-trust-volumes innsegl-images
 	@scripts/stack-mode.sh check
 	@test -n "$(REPO)" || { echo 'innsegl-up-here: no origin remote; pass REPO=host/org/name'; exit 2; }
 	@# The stack's host folders are made here, as the user running make, for
@@ -793,7 +793,7 @@ innsegl-here-state:
 # ===========================================================================
 
 ## start: bring the whole thing up, ready to sign, with no setup
-start:
+start: deploy-gate
 	@scripts/stack-mode.sh announce
 	@port=$$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); \
 	 echo "innsegl: rekor on 127.0.0.1:$$port"; \
@@ -867,9 +867,8 @@ UPDATE_SIGNING = $(SIGNING_ENV) scripts/update-signing.sh
 ##   Once they are up it runs the signing probe in the core and exits non-zero
 ##   with the reason and the repair when the CA cannot sign; a probe that
 ##   already failed before the update is said so first (#587).
-update:
+update: deploy-gate
 	@scripts/stack-mode.sh check
-	@scripts/deploy-approval.sh check HEAD
 	@if ! containers=$$(docker ps --format '{{.Names}}' 2>&1); then \
 	   cause="Docker could not list containers."; \
 	   fix="Check that Docker is running and that you selected the core host's Docker context."; \
@@ -926,6 +925,20 @@ update:
 	 else \
 	   printf '\n%s\n' "updated: nothing a step reads has changed; nothing was started"; \
 	 fi
+
+## deploy-gate: refuse to start anything from a commit that is not approved
+##   (ADR-0089, ADR-0090). Every target that starts a container passes
+##   through it, so there is one answer however the stack is started. On a
+##   host with no approvers file it says so and passes.
+# Quiet in a sub-make: the first one said it. It still decides every time.
+deploy-gate:
+	@scripts/deploy-approval.sh check HEAD $(if $(filter 0,$(MAKELEVEL)),,>/dev/null)
+
+## deploy: approve the head of origin/main and update the deployment host, in
+##   one command from the approver's machine (ADR-0090). Needs the host:
+##   INNSEGL_DEPLOY_HOST, or git config innsegl.deployHost.
+deploy:
+	@scripts/deploy.sh $(APPROVE)
 
 ## image-bundle: build the images once, here, for the deployment host
 ##   (INNSEGL_IMAGE_PLATFORM, default linux/amd64), into one file in dist/
@@ -996,7 +1009,7 @@ SIGSTORE_UP_EXCEPT_FULCIO = sigstore-bootstrap trillian-db trillian-log-server t
 
 ## ca-custody-up: ADR-0076 — the CA key store and its custodian; Fulcio on the
 ##   store once `make innsegl-ca-rotate TO=custody` has moved it there
-ca-custody-up: innsegl-trust-volumes ca-custody-volumes innsegl-images
+ca-custody-up: deploy-gate innsegl-trust-volumes ca-custody-volumes innsegl-images
 	$(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) up -d innsegl-ca-store innsegl-ca-custodian
 	@cmd=$$(docker inspect -f '{{json .Config.Cmd}}' $(STACK_PREFIX)-sigstore-fulcio 2>/dev/null); \
 	 case "$$cmd" in \
@@ -1009,7 +1022,7 @@ ca-custody-up: innsegl-trust-volumes ca-custody-volumes innsegl-images
 
 ## ca-custody-volumes: ADR-0076 — the store's data and the sealed unlock
 ##   material, trust-root volumes the teardown guard refuses to remove
-ca-custody-volumes:
+ca-custody-volumes: deploy-gate
 	@for v in $(CA_CUSTODY_STORE_VOLUME) $(CA_CUSTODY_DATA_VOLUME); do \
 	   docker volume inspect "$$v" >/dev/null 2>&1 || \
 	   docker volume create --label dev.innsegl.trust-root="the CA key store and its sealed unlock material (ADR-0076)" "$$v" >/dev/null || exit 1; \
@@ -1033,7 +1046,7 @@ ca-custody-ready:
 	@docker exec $(CA_CUSTODY_CUSTODIAN) innsegl ca-custodian ready
 
 ## ca-custody-stage: mint the store's root, if there is none, and print it
-ca-custody-stage: innsegl-trust-volumes
+ca-custody-stage: deploy-gate innsegl-trust-volumes
 	@$(INNSEGL_TRUST_ENV) docker compose $(CA_CUSTODY_COMPOSE) create --no-recreate innsegl-ca-bootstrap >&2
 	@docker run --rm -v $(CA_CUSTODY_KMS_VOLUME):/k $(CA_CUSTODY_CHOWN_IMAGE) chown 65532:65532 /k
 	@$(INNSEGL_TRUST_ENV) docker compose $(CA_CUSTODY_COMPOSE) run --rm --no-deps innsegl-ca-bootstrap >&2
@@ -1043,7 +1056,7 @@ ca-custody-stage: innsegl-trust-volumes
 ##   backup extracted with `innsegl trust-backup drill --extract DIR`.
 ##   FROM=DIR CONFIRM=restore. The store comes back sealed under its original
 ##   keys; the operator's machine unlocks it (runbooks/ca-custody.md).
-ca-custody-restore: innsegl-trust-volumes
+ca-custody-restore: deploy-gate innsegl-trust-volumes
 	@test '$(CONFIRM)' = restore || { echo 'ca-custody-restore: set CONFIRM=restore; it replaces the CA key store with the backup'"'"'s'; exit 2; }
 	@test -s '$(FROM)/ca-store/store.snap' && test -s '$(FROM)/ca-custody/unlock.age' || \
 	  { echo 'ca-custody-restore: FROM must be an extracted backup holding ca-store/store.snap and ca-custody/unlock.age'; exit 2; }
@@ -1066,7 +1079,7 @@ ca-custody-restore: innsegl-trust-volumes
 # (ADR-0078's per-host credential). A changed token recreates a running core
 # at once (scripts/compose-up.py hashes the volume; see the recipe).
 ACME_CREDENTIAL_VOLUME = $(STACK_PREFIX)-core_innsegl-credential-acme-dns
-innsegl-acme-credential:
+innsegl-acme-credential: deploy-gate
 	@test -s '$(FILE)' || { echo 'innsegl-acme-credential: FILE=<a file holding only the DNS provider token>'; exit 2; }
 	@docker volume create $(ACME_CREDENTIAL_VOLUME) >/dev/null
 	@docker run --rm -i --network none -v $(ACME_CREDENTIAL_VOLUME):/c $(CA_CUSTODY_CHOWN_IMAGE) \
@@ -1080,17 +1093,17 @@ innsegl-acme-credential:
 	@echo 'innsegl-acme-credential: stored; with INNSEGL_ACME=on and the INNSEGL_ACME_* settings in the compose .env, the core uses it'
 
 ## ca-custody-switch: Fulcio onto the store
-ca-custody-switch: innsegl-trust-volumes
+ca-custody-switch: deploy-gate innsegl-trust-volumes
 	@INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) up -d --no-deps fulcio >&2
 
 ## ca-custody-back: Fulcio onto the file CA again, which custody left untouched
-ca-custody-back: innsegl-trust-volumes
+ca-custody-back: deploy-gate innsegl-trust-volumes
 	@INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) up -d --no-deps fulcio >&2
 
 ## innsegl-ca-custody-init: once — start the store and mint its keys
-innsegl-ca-custody-init: innsegl-trust-volumes
+innsegl-ca-custody-init: deploy-gate innsegl-trust-volumes
 	$(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) up -d innsegl-ca-store
 	@INNSEGL_CA_STORE_CONTAINER='$(CA_CUSTODY_STORE)' scripts/ca-custody.sh init
 

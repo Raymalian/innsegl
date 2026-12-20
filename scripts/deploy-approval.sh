@@ -33,10 +33,13 @@
 # signature by a key that is not in the file; and a signed tag for another
 # commit that was pushed under this commit's name.
 #
-#   INNSEGL_APPROVER_KEY  approve only: the approver's key, a file path. A
-#                         public key file is enough when the private key is
-#                         held by an agent. Default: git config
-#                         innsegl.approverKey
+#   INNSEGL_APPROVER_KEY    approve only: the approver's key, a file path. A
+#                           public key file is enough when the private key
+#                           is held by an agent. Default: git config
+#                           innsegl.approverKey
+#   INNSEGL_APPROVER_AGENT  approve only: the socket of the SSH agent that
+#                           holds the key, when it is not the session's own.
+#                           Default: git config innsegl.approverAgent
 #
 # Exit status: 0 done or approved, 1 refused or not approved, 2 usage.
 
@@ -123,7 +126,7 @@ cmd_newest() {
 }
 
 cmd_approve() {
-  local yes=0 commit="" key tag answer
+  local yes=0 commit="" key tag answer agent
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes) yes=1 ;;
@@ -136,6 +139,11 @@ cmd_approve() {
   [ -n "$key" ] ||
     refuse "no approver key: set INNSEGL_APPROVER_KEY, or git config innsegl.approverKey, to your SSH key file"
   [ -f "$key" ] || refuse "the approver key $key is not a file"
+  agent="${INNSEGL_APPROVER_AGENT-$(git config --get innsegl.approverAgent 2>/dev/null || true)}"
+  if [ -n "$agent" ]; then
+    [ -S "$agent" ] || refuse "the approver agent $agent is not a socket"
+    export SSH_AUTH_SOCK="$agent"
+  fi
 
   git fetch -q origin main || refuse "git fetch origin main failed"
   commit="$(full_commit "${commit:-origin/main}")"
