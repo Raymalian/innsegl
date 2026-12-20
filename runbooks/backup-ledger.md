@@ -154,6 +154,13 @@ changing either script.
 - Does not schedule itself. `make innsegl-backup` is a manual or
   cron-invoked command; nothing here adds a scheduled job.
 - Does not upload anywhere. See "where the dump goes" above.
+
+## What is kept
+
+A run that verifies keeps the newest 14 verified backups (`--keep N`,
+`INNSEGL_BACKUP_KEEP`) and removes older ones, under `--out` and under
+`--copy-to`. A backup that mismatched stays until a person removes it: it
+is the evidence of an integrity incident. `--keep 0` removes nothing.
 - Does not touch the sealed segments. Fetching them is read-only, the same
   `aws s3 cp` `index-rebuild.md` §6.1 documents by hand.
 - Does not replace `index-rebuild.md`. That runbook is still what an operator

@@ -131,7 +131,14 @@ Compose defaults: bucket `innsegl-segments`, prefix `segments/`. Backup
 service: `INNSEGL_BACKUP_INTERVAL` [`86400` s], `INNSEGL_BACKUP_WINDOW`
 [`172800` s], `INNSEGL_BACKUP_RETRY` [`60`], `INNSEGL_BACKUP_RETRY_MAX`
 [`900`], `INNSEGL_BACKUP_HOST_DIR` [`~/innsegl-backups`], `INNSEGL_BACKUP_DIR`
-for `make innsegl-backup` [`backups`].
+for `make innsegl-backup` [`backups`], `INNSEGL_BACKUP_KEEP` [`14`].
+
+After a backup that verifies, the newest `INNSEGL_BACKUP_KEEP` verified
+backups stay, in the volume and in the host folder, and older ones are
+removed with their reports. An unverified backup older than every one kept
+is removed too. A backup that mismatched is never removed, and neither is
+one whose report records no verdict (taken before the verdict was recorded).
+`0` removes nothing. A run that does not verify removes nothing.
 
 ## Files, volumes, containers
 

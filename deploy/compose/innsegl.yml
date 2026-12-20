@@ -1546,6 +1546,11 @@ services:
       # verified dump is also copied here, the bind mount below; a failed copy
       # is logged and turned into a fault by the readiness report.
       INNSEGL_BACKUP_COPY_DIR: /host-backups
+      # WHAT IS KEPT. After a run that verifies, the newest this-many verified
+      # backups stay in the volume and in the host folder, and older ones are
+      # removed. Nothing used to be, and a daily dump filled a host's disk.
+      # A backup that mismatched is never removed. 0 removes nothing.
+      INNSEGL_BACKUP_KEEP: ${INNSEGL_BACKUP_KEEP:-14}
       # Daily, and a window of twice that: one slow or skipped run is not an
       # alert, two in a row are. An alert that fires on ordinary jitter is one
       # an operator learns to ignore.

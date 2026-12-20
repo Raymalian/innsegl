@@ -634,6 +634,62 @@ else
   fail=$((fail + 1))
 fi
 
+printf '\n-- BAK-009: a verified run keeps the newest verified backups, and no others go --\n'
+# Nothing was ever deleted, and a deployment's disk filled with daily dumps.
+# After a run that VERIFIES, the newest --keep verified backups stay. An older
+# verified one goes; so does an unverified one older than every backup kept,
+# which a kept one supersedes. A backup that MISMATCHED is the evidence of an
+# integrity incident and is never removed, and neither is one whose report
+# carries no verdict: it was taken before the verdict was recorded.
+keep_dir="${workdir}/keep"; keep_copy="${workdir}/keep-copy"
+mkdir -p "${keep_dir}" "${keep_copy}"
+seed() {   # seed DIR STAMP VERDICT-OR-EMPTY
+  printf 'dump\n' > "$1/innsegl-$2.dump"
+  { printf 'innsegl backup verification report\n'
+    [ -z "$3" ] || printf 'verdict    %s\n' "$3"; } > "$1/innsegl-$2.dump.verify.txt"
+}
+seed "${keep_dir}" 20200101T000000Z unverified
+seed "${keep_dir}" 20200102T000000Z verified
+seed "${keep_dir}" 20200103T000000Z mismatch
+seed "${keep_dir}" 20200104T000000Z ''
+seed "${keep_dir}" 20200105T000000Z verified
+seed "${keep_dir}" 20200106T000000Z unverified
+seed "${keep_dir}" 20200107T000000Z verified
+for stamp in 20200102T000000Z 20200105T000000Z 20200107T000000Z; do seed "${keep_copy}" "${stamp}" verified; done
+out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${keep_dir}" --segments "${good_segments}" --copy-to "${keep_copy}" --keep 2 2>&1)" && rc=0 || rc=$?
+left="$(cd "${keep_dir}" && ls innsegl-2020*.dump 2>/dev/null | tr '\n' ' ')"
+want='innsegl-20200103T000000Z.dump innsegl-20200104T000000Z.dump innsegl-20200107T000000Z.dump '
+[ "${rc}" -eq 0 ] && [ "${left}" = "${want}" ]
+check "BAK-009 the newest two verified stay; the mismatch and the one with no verdict stay" $? "rc=${rc} left: ${left}
+${out}"
+[ ! -e "${keep_dir}/innsegl-20200102T000000Z.dump.verify.txt" ] && [ ! -e "${keep_dir}/innsegl-20200106T000000Z.dump.verify.txt" ]
+check "BAK-009 a removed backup's report goes with it" $? "$(ls "${keep_dir}")"
+new_dump="$(cd "${keep_dir}" && ls innsegl-*.dump | grep -v 'innsegl-2020' | tr '\n' ' ')"
+[ "$(printf '%s' "${new_dump}" | wc -w | tr -d ' ')" = 1 ] && grep -q '^verdict  *verified$' "${keep_dir}/${new_dump% }.verify.txt"
+check "BAK-009 the run's own report records its verdict" $? "${new_dump}"
+left_copy="$(cd "${keep_copy}" && ls innsegl-2020*.dump 2>/dev/null | tr '\n' ' ')"
+[ "${left_copy}" = 'innsegl-20200107T000000Z.dump ' ]
+check "BAK-009 the folder outside the runtime keeps the same two" $? "left: ${left_copy}"
+printf '%s' "${out}" | grep -q 'removed 6 backup'
+check "BAK-009 the run says how many it removed" $? "${out}"
+
+seed "${keep_dir}" 20200108T000000Z verified
+out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${keep_dir}" --segments "${empty_segments}" --keep 1 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 4 ] && [ -e "${keep_dir}/innsegl-20200107T000000Z.dump" ] && [ -e "${keep_dir}/innsegl-20200108T000000Z.dump" ]
+check "BAK-009 a run that does not verify removes nothing" $? "rc=${rc} $(ls "${keep_dir}")"
+
+out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${keep_dir}" --segments "${good_segments}" --keep 0 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && [ -e "${keep_dir}/innsegl-20200107T000000Z.dump" ] && [ -e "${keep_dir}/innsegl-20200108T000000Z.dump" ]
+check "BAK-009 --keep 0 removes nothing" $? "rc=${rc} $(ls "${keep_dir}")"
+
+out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${keep_dir}" --segments "${good_segments}" --keep many 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 2 ]
+check "BAK-009 --keep that is not a number is a usage error" $? "rc=${rc} ${out}"
+
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 if [ "${fail}" -gt 0 ]; then
   printf '\nbackup-ledger gate self-test: FAIL\n'
