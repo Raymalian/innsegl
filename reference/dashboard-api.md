@@ -342,8 +342,9 @@ Rows written before this release may still hold names.
 | `-hide-unowned-runs` | `INNSEGL_API_HIDE_UNOWNED_RUNS` | hide runs no machine is mapped to from the operator's organisation too; default `false` |
 | `-upstream-timeout`, `-shutdown-timeout` | `INNSEGL_API_UPSTREAM_TIMEOUT`, `INNSEGL_API_SHUTDOWN_TIMEOUT` | [`15s`, `15s`] |
 
-Compose: `INNSEGL_BIND` [`127.0.0.1`], `INNSEGL_DASHBOARD_PORT` [`8082`],
-`INNSEGL_DASHBOARD_TLS_PORT` [`8443`].
+Compose uses `INNSEGL_BIND` [`127.0.0.1`] for dashboard HTTPS on
+`INNSEGL_DASHBOARD_TLS_PORT` [`8443`]. Dashboard HTTP stays on loopback at
+`INNSEGL_DASHBOARD_PORT` [`8082`].
 
 ## Files, volumes, containers
 

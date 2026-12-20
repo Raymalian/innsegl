@@ -13,13 +13,11 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// OPS-127 — the published host address is one setting, and loopback by default.
+// OPS-127 — hosted TLS ports share a configurable bind, and plaintext stays local.
 //
-// The gateway (8095) and the dashboard (served by innsegl-api since #475, on
-// 8082 inside its container) are the two surfaces a hosted shape has to
-// expose. Their host address is
-// ${INNSEGL_BIND:-127.0.0.1}. Everything else stays on loopback exactly as it
-// is today, and no new port is published. Read the way GW-005 reads it:
+// The gateway and the HTTPS dashboard follow ${INNSEGL_BIND:-127.0.0.1}.
+// The dashboard's plaintext port and all other published ports stay on
+// loopback. Read the way GW-005 reads it:
 // `docker compose config`, never a container.
 // ---------------------------------------------------------------------------
 
@@ -49,8 +47,11 @@ func TestOPS127BindAddressIsConfigurableAndLoopbackByDefault(t *testing.T) {
 
 	exposed := map[string]bool{
 		"innsegl-core:" + strconv.Itoa(gatewayContainerPort):                true,
-		"innsegl-api:" + strconv.Itoa(deploytest.DashboardContainerPort):    true,
 		"innsegl-api:" + strconv.Itoa(deploytest.DashboardTLSContainerPort): true,
+	}
+	dashboardHTTP := "innsegl-api:" + strconv.Itoa(deploytest.DashboardContainerPort)
+	if _, ok := def[dashboardHTTP]; !ok {
+		t.Fatalf("%s must remain available on loopback", dashboardHTTP)
 	}
 	for k := range exposed {
 		if _, ok := def[k]; !ok {
