@@ -438,6 +438,44 @@ else
   else
     bad "RM-190-c with the volume unreadable, the age is read from the host copy" "exit ${rc}: ${out}"
   fi
+
+  # The encrypted copy outside the host (ADR-0094). It is optional, so none
+  # configured is said and is not a fault; one that failed or is behind is.
+  plant 60 ok
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && ! printf '%s' "${out}" | grep -q "remote copy"; then
+    ok "ADR-0094-a no record of a remote copy: nothing is said of one"
+  else
+    bad "ADR-0094-a no record of a remote copy: nothing is said of one" "exit ${rc}: ${out}"
+  fi
+  printf '%s off no bucket is configured\n' "$((NOW - 60))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "remote copy.*not configured"; then
+    ok "ADR-0094-b no bucket configured is said and is not a fault"
+  else
+    bad "ADR-0094-b no bucket configured is said and is not a fault" "exit ${rc}: ${out}"
+  fi
+  printf '%s ok innsegl-20330518T000000Z.dump\n' "$((NOW - 60))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "remote copy.*innsegl-20330518T000000Z.dump.*ok"; then
+    ok "ADR-0094-c the newest verified backup in the bucket is ok"
+  else
+    bad "ADR-0094-c the newest verified backup in the bucket is ok" "exit ${rc}: ${out}"
+  fi
+  printf '%s ok innsegl-20330517T000000Z.dump\n' "$((NOW - 60))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*BEHIND"; then
+    ok "ADR-0094-d a bucket that holds an older backup is a fault"
+  else
+    bad "ADR-0094-d a bucket that holds an older backup is a fault" "exit ${rc}: ${out}"
+  fi
+  printf '%s failed could not encrypt and put it\n' "$((NOW - 60))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*COPY FAILED.*could not encrypt"; then
+    ok "ADR-0094-e a failed remote copy is reported with its reason and fails"
+  else
+    bad "ADR-0094-e a failed remote copy is reported with its reason and fails" "exit ${rc}: ${out}"
+  fi
 fi
 
 if printf '%s' "${block}" | grep -qE 'INNSEGL_BACKUP_HOST_DIR' \

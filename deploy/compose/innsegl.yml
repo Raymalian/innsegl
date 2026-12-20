@@ -1551,6 +1551,16 @@ services:
       # removed. Nothing used to be, and a daily dump filled a host's disk.
       # A backup that mismatched is never removed. 0 removes nothing.
       INNSEGL_BACKUP_KEEP: ${INNSEGL_BACKUP_KEEP:-14}
+      # A THIRD COPY, OUTSIDE THE HOST (ADR-0094). The volume and the host
+      # folder are one machine. With these three set in .env, each verified
+      # dump is encrypted to the recipient's public key and put in an
+      # S3-compatible bucket; with none set there is no upload. The private
+      # key is not on this host. The bucket's credentials are a file in the
+      # host folder, mode 0600, never a setting here.
+      INNSEGL_BACKUP_REMOTE_ENDPOINT: ${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}
+      INNSEGL_BACKUP_REMOTE_BUCKET: ${INNSEGL_BACKUP_REMOTE_BUCKET:-}
+      INNSEGL_BACKUP_REMOTE_RECIPIENT: ${INNSEGL_BACKUP_REMOTE_RECIPIENT:-}
+      INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE: /host-backups/.remote-credentials
       # Daily, and a window of twice that: one slow or skipped run is not an
       # alert, two in a row are. An alert that fires on ordinary jitter is one
       # an operator learns to ignore.

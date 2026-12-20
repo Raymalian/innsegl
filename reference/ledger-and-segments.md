@@ -140,6 +140,21 @@ is removed too. A backup that mismatched is never removed, and neither is
 one whose report records no verdict (taken before the verdict was recorded).
 `0` removes nothing. A run that does not verify removes nothing.
 
+An encrypted copy outside the host (ADR-0094), off unless set in
+`deploy/compose/.env`:
+
+| Setting | What |
+|---|---|
+| `INNSEGL_BACKUP_REMOTE_ENDPOINT` | the S3 endpoint URL of the bucket |
+| `INNSEGL_BACKUP_REMOTE_BUCKET` | the bucket |
+| `INNSEGL_BACKUP_REMOTE_RECIPIENT` | the age public key each copy is encrypted to. Its private key is kept off the host |
+| `<INNSEGL_BACKUP_HOST_DIR>/.remote-credentials` | an AWS shared-credentials file for the bucket, mode 0600 |
+
+Each verified dump and its report are put as `<name>.age`. Nothing is
+uploaded unencrypted, and the host removes nothing from the bucket: how long
+a copy stays is the bucket's own rule. `innsegl status` reports a copy that
+failed or is behind.
+
 ## Files, volumes, containers
 
 | Item | Holds |

@@ -90,6 +90,11 @@ PG_IMAGE="$(sed -n '/^x-postgres-image:/{
 n
 s/^ *//p
 }' "${REPO_ROOT}/deploy/compose/innsegl.yml")"
+# The object store the deployment pins, for BAK-012: a real S3 endpoint.
+S3_IMAGE="$(sed -n '/^x-object-store-image:/{
+n
+s/^ *//p
+}' "${REPO_ROOT}/deploy/compose/innsegl.yml")"
 if [ -z "${PG_IMAGE}" ]; then
   printf 'FAIL: could not read the postgres image pin from deploy/compose/innsegl.yml\n' >&2
   exit 1
@@ -102,7 +107,7 @@ mkdir -p "${outdir}"
 
 cleanup() {
   status=$?
-  docker rm -f "${PG}" >/dev/null 2>&1 || true
+  docker rm -f "${PG}" "${S3:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
   docker rmi -f "${BACKUP_IMAGE:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
   rm -rf "${workdir}"
   exit "${status}"
@@ -689,6 +694,170 @@ out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database inns
   --out "${keep_dir}" --segments "${good_segments}" --keep many 2>&1)" && rc=0 || rc=$?
 [ "${rc}" -eq 2 ]
 check "BAK-009 --keep that is not a number is a usage error" $? "rc=${rc} ${out}"
+
+printf '\n-- BAK-010: a verified backup is encrypted, then copied to a bucket outside the host --\n'
+# The volume and the host folder are one machine. A verified dump is also
+# encrypted to a public key and put in an S3-compatible bucket somewhere
+# else; the private key is not on this host, so neither the bucket's keeper
+# nor a thief of this host's bucket credentials can read a dump.
+#
+# The two tools are stand-ins here, on PATH before the image's own: `age`
+# writes a marked copy and records its recipient, `aws` keeps what it is given
+# in a folder and answers head-object from it. The real pair is driven against
+# a real S3 endpoint in the deployment rehearsal.
+remote_dir="${workdir}/remote"; remote_bin="${workdir}/remote-bin"; remote_bucket_dir="${workdir}/remote-bucket"
+mkdir -p "${remote_dir}" "${remote_bin}" "${remote_bucket_dir}"
+cat > "${remote_bin}/age" <<SH
+#!/bin/sh
+# age -r RECIPIENT -o OUT IN
+[ "\$1" = -r ] && [ "\$3" = -o ] || { echo "unexpected age \$*" >&2; exit 1; }
+echo "\$2" >> "${workdir}/remote-recipients"
+{ printf 'ENCRYPTED-TO %s\n' "\$2"; cat "\$5"; } > "\$4"
+SH
+cat > "${remote_bin}/aws" <<SH
+#!/bin/sh
+echo "\$*" >> "${workdir}/remote-calls"
+echo "creds=\${AWS_SHARED_CREDENTIALS_FILE:-}" >> "${workdir}/remote-calls"
+[ ! -e "${workdir}/remote-fails" ] || { echo "upload refused" >&2; exit 1; }
+case "\$*" in
+  *"s3 cp "*) for a in "\$@"; do last="\$a"; done
+     for a in "\$@"; do case "\$a" in /*) src="\$a" ;; esac; done
+     cp "\$src" "${remote_bucket_dir}/\${last##*/}" ;;
+  *"s3api head-object"*) for a in "\$@"; do last="\$a"; done
+     [ -f "${remote_bucket_dir}/\${last}" ] || exit 1
+     printf '%s\n' "\$(wc -c < "${remote_bucket_dir}/\${last}" | tr -d ' ')" ;;
+  *) echo "unexpected aws \$*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "${remote_bin}/age" "${remote_bin}/aws"
+printf '[default]\naws_access_key_id = id\naws_secret_access_key = secret\n' > "${workdir}/remote-credentials"
+run_backup_remote() {
+  docker run --rm --network "container:${PG}" \
+    --user "$(id -u):$(id -g)" \
+    -v "${selftest_passwd}:/etc/passwd:ro" \
+    -e INNSEGL_BACKUP_PASSWORD="${INNSEGL_BACKUP_PASSWORD}" \
+    -e PATH="${remote_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    -v "${REPO_ROOT}:${REPO_ROOT}:ro" \
+    -v "${workdir}:${workdir}" \
+    --entrypoint "${REPO_ROOT}/scripts/backup-ledger.sh" \
+    "${BACKUP_IMAGE}" --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl "$@"
+}
+remote_args() {
+  printf '%s\n' --remote-endpoint https://bucket.example.test --remote-bucket backups \
+    --remote-recipient age1examplerecipient --remote-credentials "${workdir}/remote-credentials"
+}
+
+# shellcheck disable=SC2046 # the arguments are words
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
+name="$(cd "${remote_dir}" && ls innsegl-*.dump | tail -n 1)"
+[ "${rc}" -eq 0 ] && [ -f "${remote_bucket_dir}/${name}.age" ] && [ -f "${remote_bucket_dir}/${name}.verify.txt.age" ] &&
+  head -n 1 "${remote_bucket_dir}/${name}.age" | grep -q '^ENCRYPTED-TO age1examplerecipient$'
+check "BAK-010 the dump and its report reach the bucket, encrypted to the recipient" $? "rc=${rc} $(ls "${remote_bucket_dir}")
+${out}"
+! ls "${remote_bucket_dir}" | grep -v '\.age$' | grep -q .
+check "BAK-010 nothing reaches the bucket that is not encrypted" $? "$(ls "${remote_bucket_dir}")"
+grep -q -- '--endpoint-url https://bucket.example.test' "${workdir}/remote-calls" &&
+  grep -q "^creds=${workdir}/remote-credentials$" "${workdir}/remote-calls" &&
+  ! grep -q 'secret' "${workdir}/remote-calls"
+check "BAK-010 the bucket is asked at the endpoint named, with the credentials file, and no secret on a command line" $? "$(cat "${workdir}/remote-calls")"
+grep -q " ok ${name}$" "${remote_dir}/.remote-copy"
+check "BAK-010 the copy is recorded for the readiness report" $? "$(cat "${remote_dir}/.remote-copy" 2>&1)"
+
+: > "${workdir}/remote-fails"
+# shellcheck disable=SC2046
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
+rm -f "${workdir}/remote-fails"
+[ "${rc}" -eq 0 ] && grep -q ' failed ' "${remote_dir}/.remote-copy" && printf '%s' "${out}" | grep -q 'REMOTE COPY FAILED'
+check "BAK-010 an upload that fails is said and recorded, and the backup is still verified" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1)
+${out}"
+
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && grep -q ' off ' "${remote_dir}/.remote-copy"
+check "BAK-010 with no bucket named there is no upload, and that is recorded" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1)"
+
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" \
+  --remote-endpoint https://bucket.example.test --remote-bucket backups \
+  --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
+before="$(ls "${remote_bucket_dir}" | wc -l | tr -d ' ')"
+[ "${rc}" -eq 0 ] && grep -q ' failed .*recipient' "${remote_dir}/.remote-copy"
+check "BAK-010 a bucket with no recipient uploads nothing: a dump never leaves unencrypted" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1) files=${before}"
+
+: > "${workdir}/remote-calls"
+out="$(run_backup_remote --out "${remote_dir}" --segments "${empty_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 4 ] && [ ! -s "${workdir}/remote-calls" ]
+check "BAK-010 a backup that did not verify is not uploaded" $? "rc=${rc} $(cat "${workdir}/remote-calls")"
+
+printf '\n-- BAK-011: the image encrypts with a real key, and only its private key reads the copy --\n'
+# BAK-010 stood in for both tools. Here the image's own age makes the key
+# pair and does the encryption; only the bucket is a stand-in.
+real_dir="${workdir}/real"; real_bin="${workdir}/real-bin"
+mkdir -p "${real_dir}" "${real_bin}"
+cp "${remote_bin}/aws" "${real_bin}/aws"
+rm -rf "${remote_bucket_dir}"; mkdir -p "${remote_bucket_dir}"
+in_image() {
+  docker run --rm --user "$(id -u):$(id -g)" -v "${workdir}:${workdir}" --entrypoint sh "${BACKUP_IMAGE}" -c "$1"
+}
+in_image "age-keygen -o '${workdir}/real.key' 2>/dev/null"
+recipient="$(in_image "age-keygen -y '${workdir}/real.key'")"
+out="$(docker run --rm --network "container:${PG}" --user "$(id -u):$(id -g)" \
+    -v "${selftest_passwd}:/etc/passwd:ro" -e INNSEGL_BACKUP_PASSWORD="${INNSEGL_BACKUP_PASSWORD}" \
+    -e PATH="${real_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    -v "${REPO_ROOT}:${REPO_ROOT}:ro" -v "${workdir}:${workdir}" \
+    --entrypoint "${REPO_ROOT}/scripts/backup-ledger.sh" "${BACKUP_IMAGE}" \
+    --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+    --out "${real_dir}" --segments "${good_segments}" \
+    --remote-endpoint https://bucket.example.test --remote-bucket backups \
+    --remote-recipient "${recipient}" --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
+name="$(cd "${real_dir}" && ls innsegl-*.dump | tail -n 1)"
+[ "${rc}" -eq 0 ] && [ -s "${remote_bucket_dir}/${name}.age" ] &&
+  head -c 21 "${remote_bucket_dir}/${name}.age" | grep -q '^age-encryption.org/v1' &&
+  ! cmp -s "${remote_bucket_dir}/${name}.age" "${real_dir}/${name}"
+check "BAK-011 what reaches the bucket is an age file, and is not the dump" $? "rc=${rc} ${recipient}
+${out}"
+in_image "age -d -i '${workdir}/real.key' -o '${workdir}/real.back' '${remote_bucket_dir}/${name}.age'" && cmp -s "${workdir}/real.back" "${real_dir}/${name}"
+check "BAK-011 the private key gives back the dump, byte for byte" $? "$(ls -l "${workdir}/real.back" "${real_dir}/${name}" 2>&1)"
+in_image "age-keygen -o '${workdir}/other.key' 2>/dev/null"
+! in_image "age -d -i '${workdir}/other.key' -o '${workdir}/other.back' '${remote_bucket_dir}/${name}.age'" 2>/dev/null
+check "BAK-011 another key reads nothing" $? "another key decrypted the copy"
+
+printf '\n-- BAK-012: the image puts the encrypted copy in a real S3 bucket and it comes back whole --\n'
+# No stand-in: the image's age and aws, and the object store the deployment
+# pins, started in the ledger container's network namespace so the backup
+# reaches it on loopback as it reaches the ledger.
+S3="innsegl-backup-selftest-s3-$$"
+s3_up=0
+if [ -n "${S3_IMAGE}" ] && docker run -d --name "${S3}" --network "container:${PG}" "${S3_IMAGE}" \
+     server -dir=/data -master.telemetry=false -s3 -s3.port=8333 >/dev/null 2>&1; then
+  s3_aws() {
+    docker run --rm --network "container:${PG}" --user "$(id -u):$(id -g)" -v "${workdir}:${workdir}" \
+      -e AWS_SHARED_CREDENTIALS_FILE="${workdir}/remote-credentials" -e AWS_DEFAULT_REGION=auto \
+      -e HOME="${workdir}" --entrypoint aws "${BACKUP_IMAGE}" --endpoint-url http://127.0.0.1:8333 "$@"
+  }
+  for _ in $(seq 1 60); do
+    if s3_aws s3 mb s3://backups >/dev/null 2>&1; then s3_up=1; break; fi
+    sleep 1
+  done
+fi
+if [ "${s3_up}" -ne 1 ]; then
+  check "BAK-012 the object store came up and took a bucket" 1 "$(docker logs "${S3}" 2>&1 | tail -n 5)"
+else
+  s3_dir="${workdir}/s3-run"; mkdir -p "${s3_dir}"
+  out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+    --out "${s3_dir}" --segments "${good_segments}" \
+    --remote-endpoint http://127.0.0.1:8333 --remote-bucket backups \
+    --remote-recipient "${recipient}" --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
+  name="$(cd "${s3_dir}" && ls innsegl-*.dump | tail -n 1)"
+  [ "${rc}" -eq 0 ] && grep -q " ok ${name}$" "${s3_dir}/.remote-copy"
+  check "BAK-012 the run verifies and records the copy as put" $? "rc=${rc} $(cat "${s3_dir}/.remote-copy" 2>&1)
+${out}"
+  listed="$(s3_aws s3 ls s3://backups/ 2>&1 | awk '{print $NF}' | tr '\n' ' ')"
+  [ "${listed}" = "${name}.age ${name}.verify.txt.age " ]
+  check "BAK-012 the bucket holds the two encrypted files and nothing else" $? "listed: ${listed}"
+  s3_aws s3 cp --only-show-errors "s3://backups/${name}.age" "${workdir}/s3.back.age" >/dev/null 2>&1 &&
+    in_image "age -d -i '${workdir}/real.key' -o '${workdir}/s3.back' '${workdir}/s3.back.age'" &&
+    cmp -s "${workdir}/s3.back" "${s3_dir}/${name}"
+  check "BAK-012 fetched back and decrypted, it is the dump byte for byte" $? "$(ls -l "${workdir}"/s3.back* 2>&1)"
+fi
 
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 if [ "${fail}" -gt 0 ]; then
