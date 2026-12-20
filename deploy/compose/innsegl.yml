@@ -57,8 +57,8 @@
 #   * A SECOND DOOR in front of the dashboard. `innsegl api` requires a passkey
 #     session on every route but health and proof (ADR-0062); doc 05 §3's
 #     Cloudflare Access (RM-062, #70) stays a second, independent door that this
-#     file does not provide. The dashboard publishes on loopback unless
-#     INNSEGL_BIND says otherwise. What is enforced whoever reaches it: the
+#     file does not provide. Only dashboard HTTPS follows INNSEGL_BIND.
+#     Dashboard HTTP stays on loopback. What is enforced whoever reaches it: the
 #     credential the query API holds cannot write.
 #
 # The dashboard's BFF used to be on that list. #121 landed `innsegl api` and
@@ -1957,10 +1957,8 @@ services:
       # READ-ONLY: the trust history (ADR-0073). innsegl-core writes it.
       - innsegl-trust-history:/run/innsegl/trust:ro
     ports:
-      # The dashboard (#475), on the host ports the nginx container used, so
-      # the browser address, the passkey origin and bookmarks are unchanged.
-      # Loopback unless INNSEGL_BIND says otherwise (OPS-127).
-      - "${INNSEGL_BIND:-127.0.0.1}:${INNSEGL_DASHBOARD_PORT:-8082}:8082"
+      # Plaintext dashboard access is local only, including on hosted binds.
+      - "127.0.0.1:${INNSEGL_DASHBOARD_PORT:-8082}:8082"
       # HTTPS at the core's name (RM-311, ADR-0066): passkeys need a secure
       # origin anywhere but localhost.
       - "${INNSEGL_BIND:-127.0.0.1}:${INNSEGL_DASHBOARD_TLS_PORT:-8443}:8443"
