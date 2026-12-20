@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package lifecycle_test
+package lifecycle
 
 import (
 	"os"
@@ -87,6 +87,9 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 	dir, value, valueErr := recipeFixture(t)
 	write := func(rel, content string) {
 		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		deploytest.WriteFile(t, filepath.Join(dir, rel), content)
 		if strings.HasSuffix(rel, ".sh") {
 			if err := os.Chmod(filepath.Join(dir, rel), 0o755); err != nil {
@@ -95,7 +98,8 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 		}
 	}
 	write("Makefile", recipeMakefile)
-	write("scripts/run.sh", "#!/bin/sh\n. scripts/lib.sh\n\"$(dirname \"$0\")/sibling.sh\"\n# tested by scripts/run-selftest.sh\n")
+	write("scripts/run.sh", "#!/bin/sh\n. scripts/lib.sh\n\"$(dirname \"$0\")/sibling.sh\"\n# tested by scripts/run-selftest.sh; see deploy/compose/README.md\n")
+	write("deploy/compose/README.md", "a page\n")
 	write("scripts/lib.sh", "lib=1\n")
 	write("scripts/sibling.sh", "#!/bin/sh\necho sibling\n")
 	write("scripts/run-selftest.sh", "#!/bin/sh\necho test 1\n")
@@ -134,6 +138,7 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 	same("another target's recipe", "Makefile", strings.Replace(recipeMakefile, "OTHERWORD", "CHANGED", 1))
 	same("a script only another target runs", "scripts/other.sh", "#!/bin/sh\necho other 2\n")
 	same("a self-test a script names in a comment", "scripts/run-selftest.sh", "#!/bin/sh\necho test 2\n")
+	same("a page a script names in a comment", "deploy/compose/README.md", "another page\n")
 	same("the deployment gate's recipe", "Makefile", strings.Replace(recipeMakefile, "GATEWORD", "CHANGED", 1))
 	same("the deployment gate's script", "scripts/gate.sh", "#!/bin/sh\necho gate 2\n")
 	same("the shared work the update does once, before the steps", "scripts/shared.sh", "#!/bin/sh\necho shared 2\n")
@@ -145,7 +150,7 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 	// What it runs.
 	differs("the step's own recipe", "Makefile", strings.Replace(recipeMakefile, "STEPWORD", "CHANGED", 1))
 	differs("the recipe of a target the step runs through make", "Makefile", strings.Replace(recipeMakefile, "HELPERWORD", "CHANGED", 1))
-	differs("a script the recipe names", "scripts/run.sh", "#!/bin/sh\n. scripts/lib.sh\n\"$(dirname \"$0\")/sibling.sh\"\necho more\n")
+	differs("a script the recipe names", "scripts/run.sh", "#!/bin/sh\n. scripts/lib.sh\n\"$(dirname \"$0\")/sibling.sh\"\necho more\n# deploy/compose/README.md\n")
 	differs("a script that script names by path", "scripts/lib.sh", "lib=2\n")
 	differs("a script that script names beside itself", "scripts/sibling.sh", "#!/bin/sh\necho sibling 2\n")
 
@@ -179,5 +184,104 @@ func TestOPS224EachStepsStateNamesItsOwnRecipe(t *testing.T) {
 		if !strings.Contains(recipe, "$(call UPDATE_STATE,"+up+")") {
 			t.Errorf("%s does not ask for the state with %s's recipe", state, up)
 		}
+	}
+}
+
+// OPS-225 (PROPOSED for doc 07's TC-OPS; ADR-0092 decisions 6 and 7).
+//
+// The state is kept one input a line, so an update says which input changed.
+// And a step that ran makes the steps after it run only when it replaced a
+// long-running container: a step whose containers are the ones that were
+// there before changed nothing a later step stands on.
+func TestOPS225AnUpdateNamesTheChangedInputAndFollowsOnlyAReplacedContainer(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const fp2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	put := func(name, content string) {
+		t.Helper()
+		deploytest.WriteFile(t, filepath.Join(dir, name), content)
+	}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+
+	// A finished run keeps its inputs, one a line.
+	put("log.now", "aaa file deploy/compose/a.conf\nbbb script scripts/one.sh\nccc image innsegl:local\n")
+	if out, rc := runStep(t, "record", dir, "log", fp, "settled"); rc != 0 {
+		t.Fatalf("record: exit %d\n%s", rc, out)
+	}
+	if !exists("log.inputs") || exists("log.now") {
+		t.Fatal("record did not keep the inputs of the run it recorded")
+	}
+
+	// The next update names what changed, and only that.
+	put("log.now", "aaa file deploy/compose/a.conf\nXXX script scripts/one.sh\nccc image innsegl:local\nddd script scripts/new.sh\n")
+	out, rc := runStep(t, "unchanged", dir, "log", fp2, "settled")
+	if rc == 0 {
+		t.Fatalf("a changed step was skipped:\n%s", out)
+	}
+	for _, want := range []string{"scripts/one.sh", "scripts/new.sh"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the update does not name the changed input %s:\n%s", want, out)
+		}
+	}
+	for _, never := range []string{"a.conf", "innsegl:local"} {
+		if strings.Contains(out, never) {
+			t.Errorf("the update names %s, which did not change:\n%s", never, out)
+		}
+	}
+	// With no kept inputs it still runs, and says the general thing.
+	if err := os.Remove(filepath.Join(dir, "log.inputs")); err != nil {
+		t.Fatal(err)
+	}
+	if out, rc := runStep(t, "unchanged", dir, "log", fp2, "settled"); rc == 0 || !strings.Contains(out, "changed") {
+		t.Errorf("exit %d without kept inputs:\n%s", rc, out)
+	}
+
+	// `forget` keeps the containers that were there before the step ran;
+	// `replaced` compares them with the ones there after.
+	put("log.running.now", "rekor 111\ntrillian 222\n")
+	if _, rc := runStep(t, "forget", dir, "log"); rc != 0 {
+		t.Fatal("forget failed")
+	}
+	if !exists("log.running.before") {
+		t.Fatal("forget did not keep the containers that were there before the step")
+	}
+	put("log.running.now", "rekor 111\ntrillian 222\n")
+	if out, rc := runStep(t, "replaced", dir, "log"); rc == 0 {
+		t.Errorf("the same containers were reported as replaced:\n%s", out)
+	}
+	put("log.running.now", "rekor 999\ntrillian 222\n")
+	if _, rc := runStep(t, "replaced", dir, "log"); rc != 0 {
+		t.Error("a replaced container was not reported")
+	}
+	// Not knowing is not the same as nothing replaced.
+	if err := os.Remove(filepath.Join(dir, "log.running.before")); err != nil {
+		t.Fatal(err)
+	}
+	if _, rc := runStep(t, "replaced", dir, "log"); rc != 0 {
+		t.Error("with no record of the containers before, the step was reported as having replaced nothing")
+	}
+	if _, rc := runStep(t, "replaced", dir, "spire"); rc != 0 {
+		t.Error("a step with no record at all was reported as having replaced nothing")
+	}
+
+	// The wrapper asks, and passes the two files on.
+	mk := deploytest.ReadFile(t, filepath.Join(deploytest.RepoRoot(t), "Makefile"))
+	for _, want := range []string{
+		"INNSEGL_STATE_DETAIL=",
+		"INNSEGL_STATE_RUNNING=",
+		"scripts/update-step.sh replaced '$(UPDATE_STEPS_DIR)' $(1)",
+	} {
+		if !strings.Contains(mk, want) {
+			t.Errorf("the Makefile's step wrapper has no %q", want)
+		}
+	}
+	if strings.Contains(mk, "ran=1; scripts/update-step.sh forget") {
+		t.Error("a step that runs still makes every later step run, whether or not it replaced anything")
 	}
 }

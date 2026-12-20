@@ -841,18 +841,22 @@ UPDATE_STATE      = state --recipe $(1) $(foreach p,$(UPDATE_STEP_READS),--reads
 UPDATE_STEPS_DIR  := .innsegl/update-steps$(if $(DEV_OVERLAY),-dev)
 # UPDATE_STEP,<name>,<target>,<state target>: skip the step when its state is
 # the one recorded after it last succeeded and its services are up; run it
-# otherwise, and record its state once it has succeeded. A step that runs
-# makes every step after it run: the order is the dependency. FULL=1 runs
-# them all. The shared work is already done, so the step is told not to
+# otherwise, and record its state once it has succeeded. A step that
+# replaced a long-running container makes every step after it run: the
+# order is the dependency. One that replaced nothing does not (ADR-0092):
+# the steps after it are judged by their own state. FULL=1 runs them all. The shared work is already done, so the step is told not to
 # repeat it.
+UPDATE_STEP_STATE = INNSEGL_STATE_DETAIL='$(CURDIR)/$(UPDATE_STEPS_DIR)/$(1).now' INNSEGL_STATE_RUNNING='$(CURDIR)/$(UPDATE_STEPS_DIR)/$(1).running.now' \
+	      $(UPDATE_SUBMAKE) -s --no-print-directory $(2)
 UPDATE_STEP = { if [ -z '$(FULL)' ] && [ -z "$$ran" ] && \
-	      scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$($(UPDATE_SUBMAKE) -s --no-print-directory $(3)); then :; \
+	      scripts/update-step.sh unchanged '$(UPDATE_STEPS_DIR)' $(1) $$($(call UPDATE_STEP_STATE,$(1),$(3))); then :; \
 	   else \
 	     if [ -n '$(FULL)' ]; then echo "update: $(1): FULL=1; it runs"; \
-	     elif [ -n "$$ran" ]; then echo "update: $(1): a step before it ran; it runs"; fi; \
-	     ran=1; scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
+	     elif [ -n "$$ran" ]; then echo "update: $(1): a step before it replaced a service; it runs"; fi; \
+	     scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
 	     $(UPDATE_SUBMAKE) --no-print-directory INNSEGL_UPDATE_SHARED_DONE=1 $(2) && \
-	     { scripts/update-step.sh record '$(UPDATE_STEPS_DIR)' $(1) $$($(UPDATE_SUBMAKE) -s --no-print-directory $(3)) || true; }; \
+	     { scripts/update-step.sh record '$(UPDATE_STEPS_DIR)' $(1) $$($(call UPDATE_STEP_STATE,$(1),$(3))) || true; \
+	       if scripts/update-step.sh replaced '$(UPDATE_STEPS_DIR)' $(1); then ran=1; fi; }; \
 	   fi; }
 UPDATE_SIGNING = $(SIGNING_ENV) scripts/update-signing.sh
 

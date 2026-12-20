@@ -97,7 +97,16 @@ OPS-216 to OPS-219, OPS-224). `scripts/compose-up.py <compose args> state
 | `deploy/compose/`, without its Markdown files | `UPDATE_STEP_READS`; the settings file is in it |
 
 An update whose commits touch only other targets, other scripts, tests or
-documentation skips every step.
+documentation skips every step. The state is kept one input a line under
+`.innsegl/update-steps/`, so a step that runs says which input changed:
+
+```
+update: log: what it reads has changed; it runs
+update: log:   changed: script scripts/rekor-reindex.sh
+```
+
+A step that ran makes the steps after it run only when it replaced a
+long-running container (ADR-0092); otherwise each is judged by its own state.
 
 `settled` means every long-running service of the step is running, not
 restarting, and healthy where it has a health check. A step is skipped when

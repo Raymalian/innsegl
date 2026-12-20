@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-20
 - Deciders: the operator
-- Amends: ADR-0088 (what a step's state is made of)
+- Amends: ADR-0088 (what a step's state is made of, and when a step makes
+  the steps after it run)
 
 ## Context
 
@@ -30,7 +31,8 @@ made the skip rare in practice.
    under `scripts/` or the compose directory that the rendered recipe names
    is an input, by content. A script is followed: the paths it names under
    those two directories, and the scripts it names that sit beside it. A
-   self-test is never followed; no step runs one.
+   self-test and a Markdown page are never followed; no step runs one, and
+   scripts name both in comments.
 
 3. **The deployment gate is left out.** It decides whether a step may run,
    not what the step does.
@@ -41,13 +43,28 @@ made the skip rare in practice.
 
 5. **A recipe that cannot be rendered has no state**, so the step runs.
 
-The rest of ADR-0088 stands: a step that runs makes every later step run,
-an unsettled step runs, and `FULL=1` runs them all.
+6. **One input a line.** The state is kept as one hash for each input: each
+   file, each image, each volume, each service's definition. The step is
+   skipped when every line is the one recorded. When one is not, the update
+   names it.
+
+7. **A step makes the steps after it run only when it replaced a
+   long-running container.** ADR-0088 made every later step run whenever an
+   earlier one ran. A step whose containers are the ones that were there
+   before has changed nothing a later step stands on, so the later step is
+   judged by its own state. When the containers before and after cannot be
+   compared, the later steps run.
+
+The rest of ADR-0088 stands: an unsettled step runs, and `FULL=1` runs them
+all.
 
 ## Alternatives considered
 
 - **A hand-kept list of files per step.** It is right on the day it is
   written. The rendered recipe is right by construction.
+- **Keep every later step running after any step that ran.** Measured: a
+  change to one script of the log step ran the CA and innsegl steps too,
+  with their one-shot containers, and replaced nothing.
 - **Leave out named files, such as self-tests and deploy scripts.** A list
   of exclusions fails the other way: a new script is an input until someone
   remembers to exclude it, and the Makefile, the file that changes most,
@@ -63,3 +80,6 @@ an unsettled step runs, and `FULL=1` runs them all.
 - A comment inside a step's own recipe is part of the rendered recipe, so
   editing it runs the step once.
 - Each state costs one `make -n` of the step's target.
+- What a later step needs from an earlier one, and that is not a replaced
+  container, has to be in the later step's own state: a volume it reads at
+  start, a file under the compose directory, its definition. Those are.
