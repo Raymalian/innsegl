@@ -122,7 +122,7 @@ func TestOPS130TheUpdateRecreatesAFileCAFulcio(t *testing.T) {
 		t.Error("fulcio-file-ca-up does not bring fulcio up from $(SIGSTORE_FILES)")
 	}
 	if !regexp.MustCompile(`(?m)^fulcio-file-ca-up: innsegl-trust-volumes `).MatchString(mk) ||
-		!regexp.MustCompile(`(?m)^fulcio-file-ca-run: innsegl-trust-volumes$`).MatchString(mk) {
+		!regexp.MustCompile(`(?m)^fulcio-file-ca-run: deploy-gate innsegl-trust-volumes$`).MatchString(mk) {
 		t.Error("fulcio-file-ca-up does not ensure the trust volumes first")
 	}
 	upd := deploytest.MakeRecipe(t, mk, "update")

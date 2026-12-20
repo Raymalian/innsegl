@@ -655,11 +655,12 @@ innsegl-update --rollback
 
 It ends with `make update`, which restarts only what changed.
 
-**Approval** (ADR-0089). A host that has `~/.innsegl/approvers` deploys only
-a commit an approver signed for. Approve on your own machine with
-`make approve`; the host then updates to the newest approved commit and no
-further, and refuses when nothing new is approved. `make update` on its own
-refuses an unapproved checkout too. See
+**Approval** (ADR-0089, ADR-0090). A host that has `~/.innsegl/approvers`
+deploys only a commit an approver signed for. Deploy from your own machine
+with one command, `make deploy`: it signs the approval and then runs
+`innsegl-update` on the host, which goes to the newest approved commit and
+no further. Every Makefile target that starts a container, `make start` and
+`make update` included, refuses an unapproved checkout. See
 [reference/deploy-approval.md](../../reference/deploy-approval.md).
 
 **Verification cannot be skipped.** No flag or environment variable turns it

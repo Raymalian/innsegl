@@ -498,6 +498,10 @@ jobs:
       # repositories; every refusal is driven.
       - name: a host deploys only a commit an approver signed for
         run: ./scripts/deploy-approval-selftest.sh
+      # ADR-0090. One command deploys: the approval first, the host after,
+      # and a host that is not named is refused. Hermetic: ssh is a fake.
+      - name: a deployment approves first and updates the host after
+        run: ./scripts/deploy-selftest.sh
       # ADR-0087 decision 7. The verifier is installed from one pin, and a
       # file that does not match it is never left in place. Hermetic.
       - name: the verifier is installed from its pin or not at all

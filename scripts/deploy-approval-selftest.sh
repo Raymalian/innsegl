@@ -27,6 +27,10 @@
 #           12. none approved               -> exit 1, prints nothing
 #           13. no approvers file           -> the newest commit, approved or not
 #   required 14. exit 0 with the file, 1 without
+#   agent   15. the private key is held by an agent named in
+#               INNSEGL_APPROVER_AGENT, and only the public half is a file
+#                                           -> signed through that agent
+#           16. an agent named that is not a socket -> refused, no tag
 #
 # USAGE
 #   scripts/deploy-approval-selftest.sh
@@ -196,6 +200,37 @@ if [ "$r1" = 1 ] && [ "$r2" = 0 ]; then
   ok "14. required: exit 0 with the file, 1 without"
 else
   bad "14. required: exit 0 with the file, 1 without" "$r1 $r2"
+fi
+
+# A real agent holding a third key; only its public half stays on disk.
+ssh-keygen -q -t ed25519 -N '' -C held -f "$TMP/keys/held"
+AGENT_SOCK="$TMP/agent.sock"
+eval "$(ssh-agent -a "$AGENT_SOCK" -s)" >/dev/null
+trap 'ssh-agent -k >/dev/null 2>&1; rm -rf "$TMP"' EXIT
+ssh-add -q "$TMP/keys/held"
+rm -f "$TMP/keys/held"
+unset SSH_AUTH_SOCK
+printf 'held %s\n' "$(cut -d' ' -f1,2 < "$TMP/keys/held.pub")" > "$APPROVERS"
+git -C "$TMP/mac" commit -q --allow-empty -m five
+git -C "$TMP/mac" push -q origin main
+C5="$(git -C "$TMP/mac" rev-parse HEAD)"
+out="$(cd "$TMP/mac" && HOME="$TMP/home-approver" INNSEGL_APPROVER_KEY="$TMP/keys/held.pub" INNSEGL_APPROVER_AGENT="$AGENT_SOCK" "$APPROVAL" approve --yes 2>&1)"; rc=$?
+git -C "$TMP/host" fetch -q origin main
+on_host check "$C5"
+if [ "$rc" = 0 ]; then
+  ok "15. a key held by the agent that is named signs the approval"
+else
+  bad "15. a key held by the agent that is named signs the approval" "rc=$rc $out"
+fi
+
+git -C "$TMP/mac" commit -q --allow-empty -m six
+git -C "$TMP/mac" push -q origin main
+C6="$(git -C "$TMP/mac" rev-parse HEAD)"
+out="$(cd "$TMP/mac" && HOME="$TMP/home-approver" INNSEGL_APPROVER_KEY="$TMP/keys/held.pub" INNSEGL_APPROVER_AGENT="$TMP/no-such.sock" "$APPROVAL" approve --yes 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && ! origin_has "$C6" && printf '%s' "$out" | grep -q 'not a socket'; then
+  ok "16. an agent that is not a socket is refused"
+else
+  bad "16. an agent that is not a socket is refused" "rc=$rc $out"
 fi
 
 echo "$pass passed, $fail failed"

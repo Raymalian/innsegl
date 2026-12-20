@@ -99,14 +99,14 @@ check_update() {
   fi
 }
 
-list=$'check stack\napproval check HEAD\nlist containers'
+list=$'approval check HEAD\ncheck stack\nlist containers'
 inspect="${list}"$'\ninspect core'
 # With nothing recorded: the shared work once, then each step asked for its
 # state only while no step has run, run, and its state taken to record it.
 shared="${inspect}"$'\nsigning before\ninnsegl-trust-volumes innsegl-images'
 sequence="${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state'
 APPROVAL_RC=1 check_update 'stop before anything when the commit is not approved' prior prior 2 \
-  $'check stack\napproval check HEAD' 'Error'
+  'approval check HEAD' 'Error'
 DOCKER_DOWN=1 check_update 'show a compact missing-socket error' prior prior 2 "${list}" 'Cause    Docker socket is missing.'
 if grep -Ei 'make start|failed to connect to the Docker API' "${top}/output" ||
   ! grep -q 'Details  make update VERBOSE=1' "${top}/output"; then

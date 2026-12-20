@@ -114,24 +114,24 @@ func TestOPS221EveryCopyOfTheVerifierPinEqualsThePinFile(t *testing.T) {
 	}
 }
 
-// OPS-222 (PROPOSED for doc 07's TC-OPS; ADR-0087 decisions 4 and 5).
+// OPS-222 (PROPOSED for doc 07's TC-OPS; ADR-0087 decision 4, ADR-0090
+// decision 2).
 //
-// Where a host's images come from, in order: they are already this
-// checkout's; a bundle; the registry when the host named one; a build only
-// when no registry is named or the operator asked for one by name. The
-// registry branch never builds, and the registry is read from the host's
-// settings file.
-func TestOPS222AHostThatNamedARegistryNeverBuildsUnlessAsked(t *testing.T) {
+// A host has one source of images. One that named a registry takes the
+// published images and nothing else: it does not look for a bundle, and it
+// builds only when the operator asks for a build by name. The registry is
+// read from the host's settings file.
+func TestOPS222AHostThatNamedARegistryHasNoOtherSourceOfImages(t *testing.T) {
 	mk := deploytest.ReadFile(t, filepath.Join(deploytest.RepoRoot(t), "Makefile"))
 	images := deploytest.MakeRecipe(t, mk, "innsegl-images")
 
 	order := []string{
 		"scripts/image-bundle.sh current",
-		"scripts/image-bundle.sh find",
-		"scripts/image-bundle.sh load",
 		"scripts/image-registry.sh source",
 		"scripts/cosign-install.sh",
 		"scripts/image-registry.sh fetch",
+		"scripts/image-bundle.sh find",
+		"scripts/image-bundle.sh load",
 		"$(INNSEGL_COMPOSE) build",
 	}
 	at := -1
@@ -149,8 +149,10 @@ func TestOPS222AHostThatNamedARegistryNeverBuildsUnlessAsked(t *testing.T) {
 	if registry == nil {
 		t.Fatal("innsegl-images has no registry branch")
 	}
-	if strings.Contains(registry[1], "build") || strings.Contains(registry[1], "|| true") {
-		t.Errorf("the registry branch builds, or goes on after a failure: %s", registry[1])
+	for _, never := range []string{"build", "|| true", "image-bundle.sh find", "image-bundle.sh load"} {
+		if strings.Contains(registry[1], never) {
+			t.Errorf("the registry branch has %q; a registry host has no other source: %s", never, registry[1])
+		}
 	}
 	if !strings.Contains(registry[1], "COSIGN='$(COSIGN_BIN)'") {
 		t.Error("the registry branch does not verify with the cosign installed from the pin")
@@ -160,5 +162,67 @@ func TestOPS222AHostThatNamedARegistryNeverBuildsUnlessAsked(t *testing.T) {
 	}
 	if strings.Contains(mk, "INNSEGL_IMAGE_SIGNER='") || strings.Contains(mk, "INNSEGL_IMAGE_ISSUER='") {
 		t.Error("the Makefile passes a signer or issuer; a host verifies against the fixed ones only")
+	}
+}
+
+// OPS-223 (PROPOSED for doc 07's TC-OPS; ADR-0090 decision 1).
+//
+// One gate. Every target whose recipe starts a container passes through
+// deploy-gate first, so no way of starting the stack is left that does not
+// ask whether the commit is approved. A target that only reads state is not
+// one of them.
+func TestOPS223EveryTargetThatStartsAContainerPassesTheDeployGate(t *testing.T) {
+	mk := deploytest.ReadFile(t, filepath.Join(deploytest.RepoRoot(t), "Makefile"))
+	gate := deploytest.MakeRecipe(t, mk, "deploy-gate")
+	if !strings.Contains(gate, "scripts/deploy-approval.sh check HEAD") {
+		t.Fatal("deploy-gate does not ask whether HEAD is approved")
+	}
+	if strings.Contains(gate, "|| true") || strings.Contains(gate, "ifdef") || strings.Contains(gate, "ifndef") {
+		t.Error("deploy-gate can be passed without an answer")
+	}
+
+	header := regexp.MustCompile(`^([a-z][a-z0-9-]*):([^=].*)?$`)
+	starts := regexp.MustCompile(`up -d|compose-up\.py|\$\(\w*COMPOSE_UP\)|\$\(\w*_COMPOSE\) +up|docker run`)
+	var name, prereqs string
+	var body []string
+	checked := 0
+	flush := func() {
+		if name == "" {
+			return
+		}
+		recipe := strings.Join(body, "\n")
+		if !starts.MatchString(recipe) || strings.HasSuffix(name, "-state") || strings.Contains(recipe, " state ") && !strings.Contains(recipe, "up -d") {
+			return
+		}
+		// Targets that start nothing on a deployment: test and build helpers,
+		// and innsegl-verify-commit, which only reads a commit with the
+		// image that is already running.
+		switch name {
+		case "innsegl-verify-commit", "smoke", "smoke-down", "test", "test-clean", "cover", "lint", "image-bundle", "image-publish", "build", "build-binary":
+			return
+		}
+		checked++
+		if !regexp.MustCompile(`(^|\s)deploy-gate(\s|$)`).MatchString(prereqs) {
+			t.Errorf("%s starts a container and does not pass deploy-gate first (prerequisites: %q)", name, prereqs)
+		}
+	}
+	for _, line := range strings.Split(mk, "\n") {
+		if m := header.FindStringSubmatch(line); m != nil && !strings.HasPrefix(line, "\t") {
+			flush()
+			name, prereqs, body = m[1], m[2], nil
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			body = append(body, line)
+		}
+	}
+	flush()
+	if checked < 10 {
+		t.Fatalf("only %d targets were found that start a container; the Makefile has more, so this test no longer reads it", checked)
+	}
+	for _, target := range []string{"start", "update", "innsegl-up-here"} {
+		if !regexp.MustCompile(`(?m)^` + target + `:.*\bdeploy-gate\b`).MatchString(mk) {
+			t.Errorf("%s does not pass deploy-gate", target)
+		}
 	}
 }

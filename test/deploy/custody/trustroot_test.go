@@ -627,7 +627,7 @@ func TestOPS034ReadinessNamesAnAbsentPinnedTree(t *testing.T) {
 	// A health check nothing runs is the same shape as a gate nobody has
 	// watched fail.
 	mk := deploytest.ReadFile(t, filepath.Join(root, "Makefile"))
-	at := strings.Index(mk, "\nstart:\n")
+	at := strings.Index(mk, "\nstart: deploy-gate\n")
 	if at < 0 {
 		t.Fatal("the Makefile has no start target")
 	}

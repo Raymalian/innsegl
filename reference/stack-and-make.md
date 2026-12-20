@@ -28,7 +28,9 @@ Every target with a `##` help line:
 | `make start` | bring everything up, ready to sign; picks a free Rekor port; prints the setup link |
 | `make innsegl-up-here` | the stack, built from this working tree |
 | `make update` | update a running stack: a step runs only when what it reads has changed, and within it only the services whose image or settings changed restart. `FULL=1` runs every step |
-| `make approve` | approve the head of `origin/main`, or `APPROVE=<commit>`, for deployment (see [deploy-approval.md](deploy-approval.md)) |
+| `make deploy` | **the one command to deploy**: approve the head of `origin/main`, then update the host (see [deploy-approval.md](deploy-approval.md)) |
+| `make approve` | approve only, without updating the host. `APPROVE=<commit>` names a commit |
+| `make deploy-gate` | refuse when the checked-out commit is not approved. Every target that starts a container runs it first (OPS-223) |
 | `make image-bundle` | build the images once into `dist/` with a `.sha256`, for another host |
 | `make image-publish OUT=<file>` | for the image workflow: build and push this commit's images that are not yet published and signed, and list what was pushed in `<file>` |
 | `make link` | install the commit hook in a project (see [commit-path.md](commit-path.md)) |
@@ -129,10 +131,12 @@ digest of one of the three images. cosign is installed from one pin,
 `scripts/cosign.pin`, by `scripts/cosign-install.sh <destination file>`,
 which refuses a file that does not match it.
 
-**A host that named a registry** takes its images in this order: they are
-already this checkout's; a bundle in `dist/`; the published images; and it
-stops when one is not published. It builds only with
-`make update INNSEGL_IMAGE_SOURCE=build`. To opt in, add one line to
+**A host that named a registry** has one source of images (ADR-0090): the
+published ones. They are used as they are when they are already this
+checkout's; otherwise they are fetched, and the update stops when one is not
+published. It does not look for a bundle, and it builds only with
+`make update INNSEGL_IMAGE_SOURCE=build`. A host that named no registry
+takes a bundle for its commit, or builds. To opt in, add one line to
 `deploy/compose/.env`:
 
 ```
@@ -360,7 +364,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
   `ledgerdb`, `objectstore`, `lifecycle` and `custody` so each package runs
   well inside `go test`'s ten-minute `-timeout` (`scripts/test-no-skips.sh`
   prints each package's runtime).
-- `test/deploy/imageworkflow_test.go` (OPS-220 to OPS-222, PROPOSED: the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`; a host that named a registry never builds unless asked)
+- `test/deploy/imageworkflow_test.go` (OPS-220 to OPS-223, PROPOSED: every target that starts a container passes `deploy-gate`; the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`; a host that named a registry never builds unless asked)
 - `test/deploy/referencedocs_test.go` (DOC-001, PROPOSED); `devpins_test.go` (OPS-196, PROPOSED: install hints name the CI pins)
 - `scripts/stack-mode-selftest.sh` (OPS-129), `innsegl-update-selftest.sh`,
   `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `image-secrets-check-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
@@ -380,6 +384,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - [ADR-0072](../docs/adr/0072-a-development-stack-is-never-the-live-one.md) dev stack
 - [ADR-0087](../docs/adr/0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) CI publishes signed images
 - [ADR-0088](../docs/adr/0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) an update step runs only when its inputs changed
+- [ADR-0089](../docs/adr/0089-a-host-deploys-only-a-commit-an-approver-signed-for.md), [ADR-0090](../docs/adr/0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) deployment approval, one gate, one command
 
 ## Runbooks
 

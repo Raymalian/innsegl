@@ -112,6 +112,7 @@ maintainer ask "why is it like this?"
 | [0087](0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) | CI publishes signed images; a host that names a registry deploys only an image it verified | accepted | 2026-12-19 |
 | [0088](0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) | An update runs a step only when what that step reads has changed | accepted | 2026-12-19 |
 | [0089](0089-a-host-deploys-only-a-commit-an-approver-signed-for.md) | A host deploys only a commit an approver signed for | accepted | 2026-12-20 |
+| [0090](0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) | One gate in front of every start, and one command to deploy | accepted | 2026-12-20 |
 
 ## Open items
 
