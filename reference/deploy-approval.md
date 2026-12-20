@@ -41,6 +41,11 @@ does not (OPS-223). There is no setting that passes the gate.
 | `make update`, `make start`, `make innsegl-up-here` and the per-part targets (host) | yes, for the commit that is checked out |
 | `innsegl-update --rollback` (host) | returns to a commit this host already ran |
 
+`innsegl-update` also verifies the signature of every new commit, with
+`scripts/verify-commit-here.sh`: the image of the running core, the checkout
+mounted read-only, and the core's own certificate authority, log and trust
+history. The host needs Docker and no Go toolchain.
+
 `innsegl-update` is the stronger check: it decides with the copy of the
 script that is already deployed, before the new code is there.
 
@@ -59,6 +64,7 @@ usage: deploy-approval.sh approve [--yes] [<commit>] | check <commit> | newest <
 | `scripts/deploy-approval.sh check <commit>` | host | the same answer for any commit |
 | `scripts/deploy-approval.sh newest <from> <to>` | host | the newest approved commit of the first-parent line |
 | `innsegl-update` | host | update to the newest approved commit and no further; refuse when nothing new is approved. Ends with `make update` |
+| `scripts/verify-commit-here.sh <commit>` | host | verify one commit of the checkout with the running core's image. Exit status is the verifier's; 4 when the core is not running |
 
 ## Setting it up
 
@@ -109,7 +115,8 @@ No setting turns the check off or names another approvers file.
 
 - `scripts/deploy-approval-selftest.sh`: real signatures, every refusal driven, a key held by an agent
 - `scripts/deploy-selftest.sh`: the approval first, the host after
-- `scripts/innsegl-update-selftest.sh` cases 10 to 13
+- `scripts/innsegl-update-selftest.sh` cases 10 to 15
+- `scripts/verify-commit-here-selftest.sh`: the image, the mounts and the settings the verifier is run with
 - `scripts/update-selftest.sh`: the update stops before anything when the commit is not approved
 - `test/deploy/imageworkflow_test.go` OPS-223: every target that starts a container passes the gate
 

@@ -153,7 +153,7 @@ cmd_approve() {
   tag="deploy/$commit"
 
   echo "deploy-approval: approving ${commit:0:12} for deployment"
-  git log -1 --format='  %h  %s  (%cd)' --date=short "$commit"
+  git --no-pager log -1 --format='  %h  %s  (%cd)' --date=short "$commit"
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || refuse "no --yes, and no terminal to confirm on"
     printf 'Sign and push %s? [y/N] ' "$tag"

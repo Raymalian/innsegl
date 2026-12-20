@@ -512,6 +512,24 @@ else
   bad "13. the deploy command is make update by default"
 fi
 
+# A host that takes published images holds no Go toolchain. Measured
+# 2026-12-20: with `go run` as the verifier, a host whose Go was older than
+# go.mod asks for refused every update.
+if grep -q '^VERIFY_CMD="${INNSEGL_UPDATE_VERIFY_CMD:-$(resolve_self)/scripts/verify-commit-here.sh}"$' "$UPDATE" &&
+  ! grep -v '^#' "$UPDATE" | grep -q 'go run'; then
+  ok "14. the verifier is the running core's image by default, and go is not needed"
+else
+  bad "14. the verifier is the running core's image by default, and go is not needed"
+fi
+
+# The list of commits is printed to a terminal when an operator, or `make
+# deploy` over ssh, runs this. A pager there waits for a key nobody sends.
+if ! grep -E '^ *git -C "\$REPO" (log|show) ' "$UPDATE" | grep -q .; then
+  ok "15. the list of commits is printed without git's pager"
+else
+  bad "15. the list of commits is printed without git's pager"
+fi
+
 # ---------------------------------------------------------------------------
 echo
 printf 'innsegl-update-selftest: %s passed, %s failed\n' "$pass" "$fail"
