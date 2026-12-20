@@ -27,7 +27,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
-        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish \
+        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish approve \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
         ca-custody-stage ca-custody-switch ca-custody-back ca-custody-restore \
         innsegl-stack-clean innsegl-up-here verify-branch \
@@ -869,6 +869,7 @@ UPDATE_SIGNING = $(SIGNING_ENV) scripts/update-signing.sh
 ##   already failed before the update is said so first (#587).
 update:
 	@scripts/stack-mode.sh check
+	@scripts/deploy-approval.sh check HEAD
 	@if ! containers=$$(docker ps --format '{{.Names}}' 2>&1); then \
 	   cause="Docker could not list containers."; \
 	   fix="Check that Docker is running and that you selected the core host's Docker context."; \
@@ -933,6 +934,13 @@ update:
 ##   instead of building.
 image-bundle:
 	@$(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh create
+
+## approve: approve a commit for deployment — sign the tag deploy/<commit> for
+##   the head of origin/main, or APPROVE=<commit>, and push it (ADR-0089). Run
+##   on the approver's machine. Needs INNSEGL_APPROVER_KEY, or git config
+##   innsegl.approverKey, naming your SSH key file.
+approve:
+	@scripts/deploy-approval.sh approve $(APPROVE)
 
 ## image-publish: for the image workflow — build and push the images of this
 ##   commit that are not yet published and signed, and write what was pushed

@@ -17,7 +17,12 @@
 #   * a first-parent commit on `main` that is not a merge commit — this
 #     project's `main` only ever moves by a PR's merge commit; a commit
 #     pushed straight to `main` is refused, sight unseen;
-#   * a commit whose signature `innsegl verify` cannot confirm.
+#   * a commit whose signature `innsegl verify` cannot confirm;
+#   * on a host with an approvers file (ADR-0089): anything past the newest
+#     commit an approver signed for. origin/main may be ahead of it; the
+#     update goes to the approved commit and no further. With nothing
+#     approved, it refuses. --rollback returns to a commit this host already
+#     ran and asks for no new approval.
 #
 # Every refusal changes nothing. The exit status says which kind of "no":
 #
@@ -53,9 +58,9 @@
 #                               single "exit status 1" on stderr (see
 #                               scripts/verify-branch.sh for the measurement).
 #   INNSEGL_UPDATE_DEPLOY_CMD   the redeploy command. Default:
-#                               `make innsegl-up-here`, which the Makefile
-#                               requires INNSEGL_SPIRE_JWT_ISSUER for; this
-#                               script sets it to http://spire-oidc:8080 when
+#                               `make update`, which restarts only what
+#                               changed (ADR-0088). INNSEGL_SPIRE_JWT_ISSUER
+#                               is set to http://spire-oidc:8080 for it when
 #                               it is not already set.
 #   INNSEGL_FULCIO_URL,
 #   INNSEGL_REKOR_URL           read by the verifier itself, exactly as
@@ -94,7 +99,10 @@ resolve_self() {
 
 REPO="${INNSEGL_UPDATE_REPO:-$(resolve_self)}"
 STATE_DIR="${INNSEGL_UPDATE_STATE_DIR:-$HOME/.innsegl-update}"
-DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make innsegl-up-here}"
+DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make update}"
+# The approval check is this checkout's own copy: the one already deployed,
+# not the one in the commits being judged.
+APPROVAL="$(resolve_self)/scripts/deploy-approval.sh"
 VERIFY_CMD="${INNSEGL_UPDATE_VERIFY_CMD:-go run ./cmd/innsegl verify}"
 SPIRE_ISSUER="${INNSEGL_SPIRE_JWT_ISSUER:-http://spire-oidc:8080}"
 
@@ -285,6 +293,14 @@ fi
 # Gate 2c: every first-parent commit on the way to origin/main must be a merge
 # commit. This project merges PRs with a merge commit; a first-parent commit
 # with only one parent is a direct push and is refused, sight unseen.
+# The approval gate, before any other: it decides how far this update goes.
+TARGET="$( (cd "$REPO" && "$APPROVAL" newest "$LOCAL" "$REMOTE") )" ||
+  refuse "no new commit is approved for deployment. Approve one with scripts/deploy-approval.sh approve, on the approver's machine"
+if [ "$TARGET" != "$REMOTE" ]; then
+  echo "innsegl-update: origin/main is at $(git -C "$REPO" rev-parse --short "$REMOTE"); the newest approved commit is $(git -C "$REPO" rev-parse --short "$TARGET"), and the update stops there."
+  REMOTE="$TARGET"
+fi
+
 FIRST_PARENT="$(git -C "$REPO" rev-list --first-parent "$LOCAL..$REMOTE")"
 for sha in $FIRST_PARENT; do
   if ! is_merge "$sha"; then
@@ -328,7 +344,7 @@ mkdir -p "$STATE_DIR"
 printf '%s\n' "$LOCAL" > "$STATE_DIR/previous"
 printf '%s  from=%s  to=%s\n' "$(date -u +%FT%TZ)" "$LOCAL" "$REMOTE" >> "$STATE_DIR/history"
 
-if ! git -C "$REPO" merge -q --ff-only origin/main; then
+if ! git -C "$REPO" merge -q --ff-only "$REMOTE"; then
   refuse "fast-forward merge failed unexpectedly"
 fi
 

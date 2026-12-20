@@ -35,6 +35,11 @@
 #   8. --rollback                                       -> deploys the
 #      recorded previous commit
 #   9. (bonus) no --yes with no terminal on stdin        -> refused, no change
+#  10. an approvers file, and the new merge is approved -> updates (ADR-0089)
+#  11. an approvers file, and nothing new is approved   -> refused, no change
+#  12. two new merges, only the older one approved      -> updates to the
+#      older one, not to the head of origin/main
+#  13. the deploy command is `make update` by default
 #
 # USAGE
 #   scripts/innsegl-update-selftest.sh
@@ -137,10 +142,16 @@ VERIFY_CALLS="$TMP/verify-calls.log"
 # run_update <repo> <state-dir> [args…] — runs the real script against the
 # fixtures above, with both externals faked. VERIFY_FAIL_SHA, when set in the
 # caller's shell, names the one sha the fake verifier should fail.
+# The host's HOME for every run: a temp directory, so the approvers file is
+# the one a case writes and never the machine's own.
+HOST_HOME="$TMP/host-home"
+mkdir -p "$HOST_HOME/.innsegl"
+
 run_update() {
   local repo="$1" state="$2"
   shift 2
   RUN_OUT="$(env \
+    HOME="$HOST_HOME" \
     INNSEGL_UPDATE_REPO="$repo" \
     INNSEGL_UPDATE_STATE_DIR="$state" \
     INNSEGL_UPDATE_VERIFY_CMD="$VERIFY_STUB" \
@@ -443,6 +454,62 @@ if [ "$RUN_STATUS" -eq 2 ]; then
 else
   bad "--check and --rollback together exit 2" "status=$RUN_STATUS
 $RUN_OUT"
+fi
+
+# ===========================================================================
+echo
+echo "cases 10 to 13 — a host with an approvers file deploys only an approved commit"
+# ===========================================================================
+ssh-keygen -q -t ed25519 -N '' -C approver -f "$TMP/approver-key"
+printf 'approver %s\n' "$(cut -d' ' -f1,2 < "$TMP/approver-key.pub")" > "$HOST_HOME/.innsegl/approvers"
+approve() {  # approve <remote-dir> <commit>
+  git -C "$1" -c gpg.format=ssh -c "user.signingkey=$TMP/approver-key" tag -s -m "approved for deployment: $2" "deploy/$2" "$2"
+}
+
+setup_pr_case case10
+approve "$PR_REMOTE" "$PR_MERGE"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state10" --yes
+if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 1 ] && [ "$(git -C "$PR_CLONE" rev-parse main)" = "$PR_MERGE" ]; then
+  ok "10. an approved merge is deployed"
+else
+  bad "10. an approved merge is deployed" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_pr_case case11
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state11" --yes
+if [ "$RUN_STATUS" -eq 1 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 0 ] && [ "$(git -C "$PR_CLONE" rev-parse main)" = "$PR_BASE" ] \
+   && printf '%s' "$RUN_OUT" | grep -q 'approved'; then
+  ok "11. with nothing approved the update is refused, and nothing changes"
+else
+  bad "11. with nothing approved the update is refused, and nothing changes" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_pr_case case12
+OLDER="$PR_MERGE"
+git -C "$PR_REMOTE" checkout -q -b feature2
+commit_file "$PR_REMOTE" feature2.txt content "add another feature"
+git -C "$PR_REMOTE" checkout -q main
+git -C "$PR_REMOTE" merge -q --no-ff --no-edit -m "Merge feature2 into main" feature2
+approve "$PR_REMOTE" "$OLDER"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state12" --yes
+if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 1 ] && [ "$(git -C "$PR_CLONE" rev-parse main)" = "$OLDER" ] \
+   && [ ! -e "$PR_CLONE/feature2.txt" ]; then
+  ok "12. the newest approved commit is deployed, not the unapproved head"
+else
+  bad "12. the newest approved commit is deployed, not the unapproved head" "status=$RUN_STATUS head=$(git -C "$PR_CLONE" rev-parse main) want=$OLDER
+$RUN_OUT"
+fi
+rm -f "$HOST_HOME/.innsegl/approvers"
+
+if grep -q '^DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make update}"$' "$UPDATE"; then
+  ok "13. the deploy command is make update by default"
+else
+  bad "13. the deploy command is make update by default"
 fi
 
 # ---------------------------------------------------------------------------

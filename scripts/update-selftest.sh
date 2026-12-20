@@ -13,6 +13,12 @@ mkdir -p "${top}/bin" "${top}/scripts" "${top}/deploy/compose" "$(dirname "${mar
 cp "${root}/Makefile" "${top}/"
 # The step record is the real script (ADR-0088); the image script is a stub.
 cp "${root}/scripts/update-step.sh" "${top}/scripts/"
+# ADR-0089: the update asks whether this commit is approved before anything.
+cat > "${top}/scripts/deploy-approval.sh" <<'SH'
+#!/usr/bin/env bash
+echo "approval $*" >> "$CALLS"
+exit "${APPROVAL_RC:-0}"
+SH
 cat > "${top}/scripts/image-bundle.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -93,12 +99,14 @@ check_update() {
   fi
 }
 
-list=$'check stack\nlist containers'
+list=$'check stack\napproval check HEAD\nlist containers'
 inspect="${list}"$'\ninspect core'
 # With nothing recorded: the shared work once, then each step asked for its
 # state only while no step has run, run, and its state taken to record it.
 shared="${inspect}"$'\nsigning before\ninnsegl-trust-volumes innsegl-images'
 sequence="${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state'
+APPROVAL_RC=1 check_update 'stop before anything when the commit is not approved' prior prior 2 \
+  $'check stack\napproval check HEAD' 'Error'
 DOCKER_DOWN=1 check_update 'show a compact missing-socket error' prior prior 2 "${list}" 'Cause    Docker socket is missing.'
 if grep -Ei 'make start|failed to connect to the Docker API' "${top}/output" ||
   ! grep -q 'Details  make update VERBOSE=1' "${top}/output"; then
