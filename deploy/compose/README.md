@@ -653,6 +653,15 @@ before it moved. This checks that commit out on its own branch,
 innsegl-update --rollback
 ```
 
+It ends with `make update`, which restarts only what changed.
+
+**Approval** (ADR-0089). A host that has `~/.innsegl/approvers` deploys only
+a commit an approver signed for. Approve on your own machine with
+`make approve`; the host then updates to the newest approved commit and no
+further, and refuses when nothing new is approved. `make update` on its own
+refuses an unapproved checkout too. See
+[reference/deploy-approval.md](../../reference/deploy-approval.md).
+
 **Verification cannot be skipped.** No flag or environment variable turns it
 off. A host can only verify commits signed under trust roots it holds, so a
 deployment verifies its own history; a host whose trust roots differ refuses

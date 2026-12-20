@@ -28,6 +28,7 @@ Every target with a `##` help line:
 | `make start` | bring everything up, ready to sign; picks a free Rekor port; prints the setup link |
 | `make innsegl-up-here` | the stack, built from this working tree |
 | `make update` | update a running stack: a step runs only when what it reads has changed, and within it only the services whose image or settings changed restart. `FULL=1` runs every step |
+| `make approve` | approve the head of `origin/main`, or `APPROVE=<commit>`, for deployment (see [deploy-approval.md](deploy-approval.md)) |
 | `make image-bundle` | build the images once into `dist/` with a `.sha256`, for another host |
 | `make image-publish OUT=<file>` | for the image workflow: build and push this commit's images that are not yet published and signed, and list what was pushed in `<file>` |
 | `make link` | install the commit hook in a project (see [commit-path.md](commit-path.md)) |

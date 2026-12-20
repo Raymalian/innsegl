@@ -111,6 +111,7 @@ maintainer ask "why is it like this?"
 | [0086](0086-the-credential-kind-selects-between-the-fixed-codex-routes.md) | The credential's kind selects between the two fixed Codex routes | accepted | 2026-12-19 |
 | [0087](0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) | CI publishes signed images; a host that names a registry deploys only an image it verified | accepted | 2026-12-19 |
 | [0088](0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) | An update runs a step only when what that step reads has changed | accepted | 2026-12-19 |
+| [0089](0089-a-host-deploys-only-a-commit-an-approver-signed-for.md) | A host deploys only a commit an approver signed for | accepted | 2026-12-20 |
 
 ## Open items
 
