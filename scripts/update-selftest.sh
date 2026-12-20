@@ -48,7 +48,9 @@ case "$1" in
     echo 'innsegl-spire-server'
     [ "${REKOR_DOWN:-0}" = 1 ] || echo 'innsegl-sigstore-rekor' ;;
   inspect)
-    echo 'inspect core' >> "$CALLS"
+    # The update also asks about each container a step recorded as running;
+    # only the question about the core is part of a case's expected calls.
+    case "$4" in *-core) echo 'inspect core' >> "$CALLS" ;; esac
     if [ "${CORE_DOWN:-0}" = 1 ]; then echo 'exited restarting=false'; else echo 'running restarting=false'; fi ;;
   image) [ "$2" = prune ] || { printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1; } ;;
   *) printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1 ;;

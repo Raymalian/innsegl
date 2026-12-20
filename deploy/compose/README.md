@@ -108,6 +108,11 @@ and every line of it matters:
   owns, and `innsegl.yml` attaches to networks *both* of them own plus the
   SPIRE agent's Workload API socket. Bringing a later stack up first fails
   naming the missing network. That is the correct failure and not a bug.
+- **`register.sh` keeps one entry an identity.** It compares each entry with
+  the workload that is running: one that matches is kept, and one that names
+  another binary or another image, or is a second copy, is removed. An entry
+  written on a host of another CPU architecture names a binary nothing on
+  this host runs, though the pinned image digest is the same on both.
 - **`register.sh` runs twice, and the second run is not a mistake.** Its first
   job is `spire-oidc`'s identity. Its second is `innsegl-core`'s — doc 05 §1's
   "only service holding SPIRE admin credential" — and that entry's selectors

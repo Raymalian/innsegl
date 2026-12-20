@@ -108,6 +108,13 @@ update: log:   changed: script scripts/rekor-reindex.sh
 A step that ran makes the steps after it run only when it replaced a
 long-running container (ADR-0092); otherwise each is judged by its own state.
 
+An update at the deployed commit and settings says `already up to date` only
+when the core, and every long-running container a step recorded when it last
+ran, is running. When one is not, it names the service and goes through the
+steps.
+
+A step's own commands are not printed. `make update VERBOSE=1` prints them.
+
 `settled` means every long-running service of the step is running, not
 restarting, and healthy where it has a health check. A step is skipped when
 its fingerprint is the one recorded after it last succeeded

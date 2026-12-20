@@ -324,11 +324,14 @@ sigstore-up: deploy-gate innsegl-trust-volumes
 # running host. Fulcio is NOT named: on a host that runs it under
 # sigstore.keycustody.yml, an `up` of fulcio from sigstore.yml alone would
 # put the file CA back. `make start` brings Fulcio up as it always has.
+# On such a host the step names the custody overlay too (#753): the custody
+# services belong to this compose project, and given sigstore.yml alone
+# compose reported them as orphan containers on every update.
 REKOR_LOG_SERVICES := trillian-db trillian-log-server trillian-log-signer rekor
 REKOR_LOG_COMPOSE = INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
 	  INNSEGL_REKOR_PORT='$(INNSEGL_REKOR_PORT)' \
-	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES)
+	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(if $(CA_CUSTODY),$(CA_CUSTODY_COMPOSE),$(SIGSTORE_FILES))
 rekor-log-up: deploy-gate innsegl-trust-volumes
 	@test -n '$(INNSEGL_REKOR_ALLOW_NEW_TREE)' || scripts/rekor-tlog-pin.sh guard
 	$(REKOR_LOG_COMPOSE) up -d $(REKOR_LOG_SERVICES)
@@ -854,7 +857,7 @@ UPDATE_STEP = { if [ -z '$(FULL)' ] && [ -z "$$ran" ] && \
 	     if [ -n '$(FULL)' ]; then echo "update: $(1): FULL=1; it runs"; \
 	     elif [ -n "$$ran" ]; then echo "update: $(1): a step before it replaced a service; it runs"; fi; \
 	     scripts/update-step.sh forget '$(UPDATE_STEPS_DIR)' $(1); \
-	     $(UPDATE_SUBMAKE) --no-print-directory INNSEGL_UPDATE_SHARED_DONE=1 $(2) && \
+	     $(UPDATE_SUBMAKE) $(if $(filter 1,$(VERBOSE)),,-s )--no-print-directory INNSEGL_UPDATE_SHARED_DONE=1 $(2) && \
 	     { scripts/update-step.sh record '$(UPDATE_STEPS_DIR)' $(1) $$($(call UPDATE_STEP_STATE,$(1),$(3))) || true; \
 	       if scripts/update-step.sh replaced '$(UPDATE_STEPS_DIR)' $(1); then ran=1; fi; }; \
 	   fi; }
@@ -909,6 +912,10 @@ update: deploy-gate
 	 down=""; for c in $(STACK_PREFIX)-core $(if $(CA_CUSTODY),$(STACK_PREFIX)-ca-store $(STACK_PREFIX)-ca-custodian); do \
 	   st=$$(docker inspect -f '{{.State.Status}} restarting={{.State.Restarting}}' $$c 2>/dev/null); \
 	   [ "$$st" = "running restarting=false" ] || down="$$down $$c"; \
+	 done; \
+	 for pair in $$(cat '$(UPDATE_STEPS_DIR)'/*.running.now 2>/dev/null | tr ' ' '='); do \
+	   st=$$(docker inspect -f '{{.State.Status}} restarting={{.State.Restarting}}' "$${pair#*=}" 2>/dev/null); \
+	   [ "$$st" = "running restarting=false" ] || down="$$down $${pair%%=*}"; \
 	 done; \
 	 if [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -z "$$down" ]; then \
 	   echo "make update: already up to date ($(DEPLOY_STATE)); nothing to do"; exit 0; fi; \

@@ -175,12 +175,15 @@ func TestBringUpBackfillsOnlyWhenTheIndexIsBehind(t *testing.T) {
 	// key-custody overlay on a host that uses it.
 	logUp := deploytest.MakeRecipe(t, mk, "rekor-log-up")
 	// $(SIGSTORE_FILES) is sigstore.yml alone on a live host, and with the dev
-	// names overlay on a dev stack (ADR-0072) — never the key-custody overlay.
+	// names overlay on a dev stack (ADR-0072). On a host with key custody the
+	// step names the custody overlay as well (OPS-227, #753): the custody
+	// services are part of the project, and without their file compose
+	// reports them as orphans. The services it brings up stay the log's.
 	// The command and the services are Makefile variables since ADR-0088, so
 	// that the step's state is asked of exactly what the step brings up.
 	if !strings.Contains(logUp, "$(REKOR_LOG_COMPOSE) up -d $(REKOR_LOG_SERVICES)") ||
 		!regexp.MustCompile(`(?m)^REKOR_LOG_SERVICES := trillian-db trillian-log-server trillian-log-signer rekor$`).MatchString(mk) ||
-		!regexp.MustCompile(`(?m)^\s+\$\(INNSEGL_TRUST_ENV\) \$\(COMPOSE_UP\) \$\(SIGSTORE_FILES\)$`).MatchString(mk) {
+		!regexp.MustCompile(`(?m)^\s+\$\(INNSEGL_TRUST_ENV\) \$\(COMPOSE_UP\) \$\(if \$\(CA_CUSTODY\),\$\(CA_CUSTODY_COMPOSE\),\$\(SIGSTORE_FILES\)\)$`).MatchString(mk) {
 		t.Error("rekor-log-up does not bring up exactly the log's services")
 	}
 	if strings.Contains(logUp, "fulcio") {
