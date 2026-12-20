@@ -489,6 +489,10 @@ jobs:
       # verifier are fakes on PATH.
       - name: an image is published once, under the commits of its inputs
         run: ./scripts/image-registry-selftest.sh
+      # The images are public. A settings file, a password file or a private
+      # key inside one refuses the publish. Hermetic: real tar files.
+      - name: an image that holds a secret is not published
+        run: ./scripts/image-secrets-check-selftest.sh
       # ADR-0087 decision 7. The verifier is installed from one pin, and a
       # file that does not match it is never left in place. Hermetic.
       - name: the verifier is installed from its pin or not at all

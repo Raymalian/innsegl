@@ -581,6 +581,16 @@ BACKUP_IMAGE_COMMIT := $(shell git log -1 --format=%h --abbrev=12 -- $(BACKUP_IM
 INNSEGL_IMAGE_PLATFORM ?= linux/amd64
 INNSEGL_IMAGE_BUNDLE ?=
 IMAGE_BUNDLE_ENV := INNSEGL_DEPLOY_COMMIT='$(DEPLOY_COMMIT)' INNSEGL_GO_IMAGE_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_IMAGE_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_IMAGE_COMMIT='$(BACKUP_IMAGE_COMMIT)' INNSEGL_IMAGE_INPUTS='$(sort $(GO_IMAGE_INPUTS) $(UI_IMAGE_INPUTS) $(BACKUP_IMAGE_INPUTS))' INNSEGL_IMAGE_BUNDLE='$(INNSEGL_IMAGE_BUNDLE)' INNSEGL_IMAGE_PLATFORM='$(INNSEGL_IMAGE_PLATFORM)'
+# PUBLISHED IMAGES (ADR-0087). A host opts in by naming the registry in its
+# settings file. Then, with no bundle for the commit, the images are the
+# published ones, each verified before it is used, and the host never builds
+# unless the operator says INNSEGL_IMAGE_SOURCE=build. The signer and issuer
+# a host verifies against are fixed in scripts/image-registry.sh and are not
+# passed from here. cosign is installed from scripts/cosign.pin.
+INNSEGL_IMAGE_REGISTRY ?= $(shell sed -n 's/^INNSEGL_IMAGE_REGISTRY=//p' '$(COMPOSE_ENV_FILE)' 2>/dev/null | tail -n 1)
+INNSEGL_IMAGE_SOURCE ?=
+COSIGN_BIN := $(CURDIR)/.innsegl/tools/cosign
+IMAGE_REGISTRY_ENV = $(IMAGE_BUNDLE_ENV) INNSEGL_IMAGE_REGISTRY='$(INNSEGL_IMAGE_REGISTRY)' INNSEGL_IMAGE_SOURCE='$(INNSEGL_IMAGE_SOURCE)'
 REPO      ?= $(shell git remote get-url origin 2>/dev/null | sed -e 's|^git@||' -e 's|^https://||' -e 's|^http://||' -e 's|:|/|' -e 's|\.git$$||')
 
 # THE IDENTITY LISTENER IS OFF (ADR-0083, #604). Nothing shipped calls it: the
@@ -693,10 +703,18 @@ innsegl-images:
 	 bundle="$$($(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh find)" || exit $$?; \
 	 if [ -n "$$bundle" ]; then \
 	   $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh load "$$bundle"; \
-	 else \
+	   exit $$?; \
+	 fi; \
+	 source="$$($(IMAGE_REGISTRY_ENV) scripts/image-registry.sh source)" || exit $$?; \
+	 case "$$source" in \
+	 registry) \
+	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); taking the published images from $(INNSEGL_IMAGE_REGISTRY)"; \
+	   scripts/cosign-install.sh '$(COSIGN_BIN)' && \
+	   $(IMAGE_REGISTRY_ENV) COSIGN='$(COSIGN_BIN)' scripts/image-registry.sh fetch ;; \
+	 *) \
 	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); building here"; \
-	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES); \
-	 fi
+	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES) ;; \
+	 esac
 endif
 
 # innsegl-here-services: innsegl's own services in THIS working tree, built
@@ -900,6 +918,7 @@ update:
 	 INNSEGL_SIGNING_BEFORE=$$before $(UPDATE_SIGNING) after && \
 	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)' && \
 	 { $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh prune || true; } && \
+	 { $(IMAGE_REGISTRY_ENV) scripts/image-registry.sh prune || true; } && \
 	 { docker image prune -f --filter label=dev.innsegl.commit >/dev/null 2>&1 || true; } && \
 	 if [ -n "$$ran" ]; then \
 	   printf '\n%s\n' "updated: a step ran only when what it reads had changed; within it, only the services whose image or settings changed were restarted"; \

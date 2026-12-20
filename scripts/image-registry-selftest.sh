@@ -26,6 +26,32 @@
 #            8. a dirty checkout             -> refused, nothing built
 #            9. a push that fails            -> fails, and its line is not written
 #           10. no output file               -> usage, exit 2
+#           28. built, and the secret check refuses -> nothing pushed, no line
+#               written; the check saw the three built images before any push
+#   fetch   11. three names, each signed by the fixed identity at a commit in
+#               this checkout's history       -> each pulled by digest, checked,
+#               and only then given the name compose runs
+#           12. a name that is not published  -> refused: says so, and that CI
+#               may still be building it; nothing pulled or named
+#           13. published, no signature the verifier accepts -> refused
+#           14. signed, at a commit this checkout's history does not hold
+#                                             -> refused
+#           15. a label that is not this checkout's -> refused, nothing named
+#           16. an image for another platform  -> refused, nothing named
+#           17. a pull that fails              -> refused, nothing named
+#           18. a signer or issuer set on the host -> ignored: the verifier is
+#               asked for the identity fixed in the script
+#           19. a dirty checkout               -> refused, nothing asked
+#           20. the verifier's answer names no digest -> refused, nothing pulled
+#           21. no registry named              -> refused
+#   source  22. no registry named              -> build
+#           23. a registry named               -> registry
+#           24. a registry, and INNSEGL_IMAGE_SOURCE=build -> build
+#           25. INNSEGL_IMAGE_SOURCE is anything else -> refused
+#   prune   26. pulled images of this registry that are not the three in use
+#                                              -> removed; the three in use,
+#               and images of other registries, are kept
+#           27. a dirty checkout, or no registry -> removes nothing
 #
 # USAGE
 #   scripts/image-registry-selftest.sh
@@ -50,13 +76,35 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
 export CALLS="$TMP/calls"
 
-# docker: version, tag, push, inspect. A pushed name gets a digest made from
-# the name, so each line written can be told apart.
+# docker: version, tag, push, inspect, and for fetch: manifest inspect, pull
+# and image inspect. A pushed name gets a digest made from the name, so each
+# line written can be told apart.
 cat > "$TMP/bin/docker" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   version) echo "linux/amd64" ;;
   tag) echo "tag $2 $3" >> "$CALLS" ;;
+  manifest)
+    echo "manifest $3" >> "$CALLS"
+    case " ${PUBLISHED:-} " in *" $3 "*) exit 0 ;; esac
+    exit 1 ;;
+  pull)
+    echo "pull $2" >> "$CALLS"
+    case "$2" in *"${PULL_FAILS:-no-such}"*) exit 1 ;; esac ;;
+  images) printf '%s\n' "${IMAGES_LIST:-}" ;;
+  rmi) echo "rmi $2" >> "$CALLS" ;;
+  image)
+    fmt="$4"; name="$5"
+    case "$fmt" in
+      *.Id*) echo "sha256:current-$name" ;;
+      *.Os*) echo "${IMG_PLATFORM:-linux/amd64}" ;;
+      *ui-commit*) echo "${IMG_UI:-cccccccccccc}" ;;
+      *dev.innsegl.commit*)
+        case "$name" in
+          */innsegl-backup@*) echo "${IMG_BK:-dddddddddddd}" ;;
+          *) echo "${IMG_GO:-bbbbbbbbbbbb}" ;;
+        esac ;;
+    esac ;;
   push)
     echo "push $2" >> "$CALLS"
     case "$2" in *"${PUSH_FAILS:-no-such}"*) exit 1 ;; esac ;;
@@ -66,22 +114,42 @@ case "$1" in
   *) echo "unexpected docker $*" >&2; exit 1 ;;
 esac
 SH
-# The verifier: `verify ... <name>` succeeds for a name listed in SIGNED.
+# The verifier: `verify ... <name>` succeeds for a name listed in SIGNED. Asked
+# for a signing commit, it also needs that commit to be in SIGNED_AT, and
+# then prints the digest it verified, as the real one does.
 cat > "$TMP/bin/fake-cosign" <<'SH'
 #!/usr/bin/env bash
-ref="${*: -1}"
-echo "verify $ref" >> "$CALLS"
-case " ${SIGNED:-} " in *" $ref "*) exit 0 ;; esac
-exit 1
+ref="${*: -1}"; id=""; iss=""; sha=""
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --certificate-identity) id="$2"; shift ;;
+    --certificate-oidc-issuer) iss="$2"; shift ;;
+    --certificate-github-workflow-sha) sha="$2"; shift ;;
+  esac
+  shift
+done
+echo "verify id=$id iss=$iss sha=$sha $ref" >> "$CALLS"
+case " ${SIGNED:-} " in *" $ref "*) ;; *) exit 1 ;; esac
+[ -z "$sha" ] && exit 0
+case " ${SIGNED_AT:-} " in *" $sha "*) ;; *) exit 1 ;; esac
+if [ -n "${DIGEST_OUT+x}" ]; then printf '%s\n' "$DIGEST_OUT"; exit 0; fi
+printf '[{"critical":{"identity":{"docker-reference":"%s"},"image":{"docker-manifest-digest":"sha256:%064d"},"type":"x"},"optional":{}}]\n' \
+  "$ref" "$(printf '%s' "$ref" | cksum | cut -d' ' -f1)"
 SH
 cat > "$TMP/bin/fake-bundle" <<'SH'
 #!/usr/bin/env bash
 echo "bundle $* platform=${INNSEGL_IMAGE_PLATFORM:-}" >> "$CALLS"
 exit "${BUILD_RC:-0}"
 SH
+cat > "$TMP/bin/fake-secrets" <<'SH'
+#!/usr/bin/env bash
+echo "secrets $*" >> "$CALLS"
+exit "${SECRETS_RC:-0}"
+SH
 chmod +x "$TMP/bin/"*
 
 export PATH="$TMP/bin:$PATH"
+export INNSEGL_IMAGE_SECRETS_SCRIPT="$TMP/bin/fake-secrets"
 export COSIGN="$TMP/bin/fake-cosign"
 export INNSEGL_IMAGE_BUNDLE_SCRIPT="$TMP/bin/fake-bundle"
 export INNSEGL_IMAGE_SIGNER="https://example.test/workflow@refs/heads/main"
@@ -178,12 +246,161 @@ else
   bad "9. a push that fails stops, and its line is not written" "rc=$rc $out $(cat "$list")"
 fi
 
+SECRETS_RC=1 run publish "$list"
+if [ "$rc" != 0 ] && [ "$(count '^push ')" = 0 ] && [ ! -s "$list" ] &&
+  grep -q '^secrets innsegl:bundle innsegl-api:bundle innsegl-backup:bundle$' "$CALLS"; then
+  ok "28. the secret check refuses: nothing is pushed"
+else
+  bad "28. the secret check refuses: nothing is pushed" "rc=$rc $out $(cat "$CALLS")"
+fi
+run publish "$list"
+if [ "$(sed -n '/^secrets /=' "$CALLS")" -lt "$(sed -n '/^push /=' "$CALLS" | head -n 1)" ] 2>/dev/null; then
+  ok "28. the check runs on the built images before the first push"
+else
+  bad "28. the check runs on the built images before the first push" "$(cat "$CALLS")"
+fi
+
 run publish
 if [ "$rc" = 2 ]; then
   ok "10. no output file is a usage error"
 else
   bad "10. no output file is a usage error" "rc=$rc $out"
 fi
+
+# --- fetch ------------------------------------------------------------------
+# A throwaway checkout: the history the signing commit must be in.
+REPO="$TMP/repo"
+git init -q "$REPO"
+git -C "$REPO" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m one
+git -C "$REPO" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m two
+C1="$(git -C "$REPO" rev-parse HEAD~1)"
+C2="$(git -C "$REPO" rev-parse HEAD)"
+OTHER=0123456789abcdef0123456789abcdef01234567
+export INNSEGL_BUNDLE_REPO="$REPO"
+export INNSEGL_GO_IMAGE_COMMIT="${C1:0:12}" INNSEGL_UI_IMAGE_COMMIT="${C1:0:12}" INNSEGL_BACKUP_IMAGE_COMMIT="${C1:0:12}"
+export INNSEGL_DEPLOY_COMMIT="${C2:0:12}"
+export IMG_GO="${C1:0:12}" IMG_UI="${C1:0:12}" IMG_BK="${C1:0:12}"
+F_RT="$R/innsegl:${C1:0:12}-linux-amd64"
+F_API="$R/innsegl-api:${C1:0:12}-${C1:0:12}-linux-amd64"
+F_BK="$R/innsegl-backup:${C1:0:12}-linux-amd64"
+ALL="$F_RT $F_API $F_BK"
+FIXED_ID="https://github.com/Raymalian/innsegl/.github/workflows/images.yml@refs/heads/main"
+FIXED_ISS="https://token.actions.githubusercontent.com"
+tagged() { count '^tag '; }
+pulled() { count '^pull '; }
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(grep -c '^pull .*@sha256:[0-9a-f]\{64\}$' "$CALLS")" = 3 ] &&
+  [ "$(tagged)" = 3 ] && grep -q "^tag $R/innsegl@sha256:[0-9a-f]* innsegl:local$" "$CALLS" &&
+  grep -q "^tag $R/innsegl-api@sha256:[0-9a-f]* innsegl-api:local$" "$CALLS" &&
+  grep -q "^tag $R/innsegl-backup@sha256:[0-9a-f]* innsegl-backup:local$" "$CALLS" &&
+  ! grep '^verify ' "$CALLS" | grep -v "id=$FIXED_ID iss=$FIXED_ISS sha=[0-9a-f]\{40\} " | grep -q . &&
+  [ "$(sed -n '/^tag /=' "$CALLS" | head -n 1)" -gt "$(sed -n '/^pull /=' "$CALLS" | tail -n 1)" ]; then
+  ok "11. three signed names are pulled by digest, checked, then named"
+else
+  bad "11. three signed names are pulled by digest, checked, then named" "rc=$rc $out $(cat "$CALLS")"
+fi
+
+PUBLISHED="$F_RT $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] &&
+  printf '%s' "$out" | grep -q "innsegl-api:.* is not published" && printf '%s' "$out" | grep -q 'still be building'; then
+  ok "12. a name that is not published is refused, and says CI may still be building it"
+else
+  bad "12. a name that is not published is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] && printf '%s' "$out" | grep -q 'no signature'; then
+  ok "13. a published name with no accepted signature is refused"
+else
+  bad "13. a published name with no accepted signature is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$OTHER" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] && ! grep -q "sha=$OTHER" "$CALLS"; then
+  ok "14. a signature made at a commit outside this history is refused"
+else
+  bad "14. a signature made at a commit outside this history is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" IMG_GO=eeeeeeeeeeee run fetch
+if [ "$rc" = 1 ] && [ "$(tagged)" = 0 ] && printf '%s' "$out" | grep -q 'dev.innsegl.commit=eeeeeeeeeeee'; then
+  ok "15. a label that is not this checkout's is refused, and nothing is named"
+else
+  bad "15. a label that is not this checkout's is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" IMG_PLATFORM=linux/arm64 run fetch
+if [ "$rc" = 1 ] && [ "$(tagged)" = 0 ] && printf '%s' "$out" | grep -q 'linux/arm64'; then
+  ok "16. an image for another platform is refused, and nothing is named"
+else
+  bad "16. an image for another platform is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" PULL_FAILS="innsegl-backup@" run fetch
+if [ "$rc" = 1 ] && [ "$(tagged)" = 0 ]; then
+  ok "17. a pull that fails is refused, and nothing is named"
+else
+  bad "17. a pull that fails is refused" "rc=$rc $out"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" INNSEGL_IMAGE_SIGNER="https://evil.example.test/w" \
+  INNSEGL_IMAGE_ISSUER="https://evil.example.test" run fetch
+if [ "$rc" = 0 ] && ! grep -q 'evil' "$CALLS" && grep -q "id=$FIXED_ID iss=$FIXED_ISS" "$CALLS"; then
+  ok "18. a signer set on the host is ignored: the fixed identity is asked for"
+else
+  bad "18. a signer set on the host is ignored" "rc=$rc $out $(grep verify "$CALLS" | head -2)"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" INNSEGL_GO_IMAGE_COMMIT="${C1:0:12}-dirty" run fetch
+if [ "$rc" = 1 ] && [ ! -s "$CALLS" ]; then
+  ok "19. a dirty checkout is refused before anything is asked"
+else
+  bad "19. a dirty checkout is refused before anything is asked" "rc=$rc $out $(cat "$CALLS")"
+fi
+
+PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" DIGEST_OUT='[{"critical":{}}]' run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] && printf '%s' "$out" | grep -q 'digest'; then
+  ok "20. an answer that names no digest is refused, and nothing is pulled"
+else
+  bad "20. an answer that names no digest is refused" "rc=$rc $out"
+fi
+
+INNSEGL_IMAGE_REGISTRY='' run fetch
+if [ "$rc" = 1 ] && [ ! -s "$CALLS" ]; then
+  ok "21. no registry named is refused"
+else
+  bad "21. no registry named is refused" "rc=$rc $out"
+fi
+
+LIST="$R/innsegl@sha256:aaa sha256:current-innsegl:local
+$R/innsegl@sha256:old1 sha256:gone1
+$R/innsegl-api@sha256:old2 sha256:gone2
+$R/innsegl-backup@sha256:bbb sha256:current-innsegl-backup:local
+other.example.test/x/innsegl@sha256:zzz sha256:gone3"
+IMAGES_LIST="$LIST" run prune
+if [ "$rc" = 0 ] && [ "$(count '^rmi ')" = 2 ] && grep -q "^rmi $R/innsegl@sha256:old1$" "$CALLS" &&
+  grep -q "^rmi $R/innsegl-api@sha256:old2$" "$CALLS"; then
+  ok "26. pulled images no longer in use are removed, and only those"
+else
+  bad "26. pulled images no longer in use are removed, and only those" "rc=$rc $out $(cat "$CALLS")"
+fi
+IMAGES_LIST="$LIST" INNSEGL_DEPLOY_COMMIT="${C2:0:12}-dirty" run prune; r1="$rc$(count '^rmi ')"
+IMAGES_LIST="$LIST" INNSEGL_IMAGE_REGISTRY='' run prune; r2="$rc$(count '^rmi ')"
+if [ "$r1" = 00 ] && [ "$r2" = 00 ]; then
+  ok "27. a dirty checkout, or no registry, removes nothing"
+else
+  bad "27. a dirty checkout, or no registry, removes nothing" "$r1 $r2"
+fi
+
+INNSEGL_IMAGE_REGISTRY='' run source
+if [ "$rc" = 0 ] && [ "$out" = build ]; then ok "22. no registry named: the host builds"; else bad "22. no registry named: the host builds" "rc=$rc $out"; fi
+run source
+if [ "$rc" = 0 ] && [ "$out" = registry ]; then ok "23. a registry named: the images come from it"; else bad "23. a registry named: the images come from it" "rc=$rc $out"; fi
+INNSEGL_IMAGE_SOURCE=build run source
+if [ "$rc" = 0 ] && [ "$out" = build ]; then ok "24. a build asked for by name is a build"; else bad "24. a build asked for by name is a build" "rc=$rc $out"; fi
+INNSEGL_IMAGE_SOURCE=skip run source
+if [ "$rc" = 1 ]; then ok "25. any other source is refused"; else bad "25. any other source is refused" "rc=$rc $out"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
