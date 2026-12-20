@@ -285,3 +285,42 @@ func TestOPS225AnUpdateNamesTheChangedInputAndFollowsOnlyAReplacedContainer(t *t
 		t.Error("a step that runs still makes every later step run, whether or not it replaced anything")
 	}
 }
+
+// OPS-226 (PROPOSED for doc 07's TC-OPS; ADR-0092 decision 8).
+//
+// MEASURED in an in-place rehearsal 2026-12-20: innsegl-backup mounted the
+// whole scripts and runbooks directories and ran one file of each, so an
+// edit to any script or any runbook page was a changed start-read input of
+// the backup service. Every such update recreated it and ran the innsegl
+// step.
+//
+// A service mounts the files of this checkout it reads, not the directory
+// they are in.
+func TestOPS226NoServiceMountsAWholeDirectoryOfScriptsOrRunbooks(t *testing.T) {
+	root := deploytest.RepoRoot(t)
+	files, err := filepath.Glob(filepath.Join(root, "deploy", "compose", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no compose files: %v", err)
+	}
+	for _, f := range files {
+		for i, line := range strings.Split(deploytest.ReadFile(t, f), "\n") {
+			entry := strings.TrimSpace(line)
+			if !strings.HasPrefix(entry, "- ") {
+				continue
+			}
+			source := strings.SplitN(strings.TrimPrefix(entry, "- "), ":", 2)[0]
+			if source == "../../scripts" || source == "../../runbooks" || source == "../.." {
+				t.Errorf("%s:%d mounts all of %s; mount the files the service reads", filepath.Base(f), i+1, source)
+			}
+		}
+	}
+	yml := deploytest.ReadFile(t, filepath.Join(root, "deploy", "compose", "innsegl.yml"))
+	for _, want := range []string{
+		"- ../../scripts/backup-ledger.sh:/innsegl/scripts/backup-ledger.sh:ro",
+		"- ../../runbooks/verify-rebuilt-index.sh:/innsegl/runbooks/verify-rebuilt-index.sh:ro",
+	} {
+		if !strings.Contains(yml, want) {
+			t.Errorf("innsegl-backup does not mount %q", want)
+		}
+	}
+}

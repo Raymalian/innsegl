@@ -55,6 +55,12 @@ made the skip rare in practice.
    judged by its own state. When the containers before and after cannot be
    compared, the later steps run.
 
+8. **A service mounts the files of the checkout it reads, not their
+   directory.** The backup service mounted all of `scripts/` and `runbooks/`
+   and ran one file of each; every other script and every runbook page was a
+   start-read input of it. It mounts the two files. OPS-226 fails on a
+   service that mounts either directory whole.
+
 The rest of ADR-0088 stands: an unsettled step runs, and `FULL=1` runs them
 all.
 
