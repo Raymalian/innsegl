@@ -917,9 +917,9 @@ update: deploy-gate
 	   st=$$(docker inspect -f '{{.State.Status}} restarting={{.State.Restarting}}' "$${pair#*=}" 2>/dev/null); \
 	   [ "$$st" = "running restarting=false" ] || down="$$down $${pair%%=*}"; \
 	 done; \
-	 if [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -z "$$down" ]; then \
+	 if [ -z '$(FULL)' ] && [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -z "$$down" ]; then \
 	   echo "make update: already up to date ($(DEPLOY_STATE)); nothing to do"; exit 0; fi; \
-	 [ "$$deployed" = "$(DEPLOY_STATE)" ] && echo "make update: not running:$$down; starting again"; \
+	 [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -n "$$down" ] && echo "make update: not running:$$down; starting again"; \
 	 echo "make update: deployed $${deployed:-an unrecorded checkout}, checkout is $(DEPLOY_STATE)"; \
 	 $(UPDATE_SIGNING) before; before=$$?; \
 	 $(UPDATE_SUBMAKE) --no-print-directory innsegl-trust-volumes innsegl-images && \

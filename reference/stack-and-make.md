@@ -113,6 +113,8 @@ when the core, and every long-running container a step recorded when it last
 ran, is running. When one is not, it names the service and goes through the
 steps.
 
+`make update FULL=1` runs every step, at the deployed commit as well.
+
 A step's own commands are not printed. `make update VERBOSE=1` prints them.
 
 `settled` means every long-running service of the step is running, not
