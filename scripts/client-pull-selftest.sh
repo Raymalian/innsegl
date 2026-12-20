@@ -3,8 +3,7 @@
 #
 # scripts/client-pull.sh, watched failing before it existed.
 #
-# WHY THIS EXISTS. `make update-client PULL=1` ran `git pull` and built what
-# arrived. A workstation with a client approvers file now moves only to a
+# WHY THIS EXISTS. The client update ran `git pull` and built what arrived. A workstation with a client approvers file now moves only to a
 # commit an approver signed for, the same approval a host asks for.
 #
 # Real git, real SSH signatures, throwaway keys. No network.
@@ -41,19 +40,19 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
 unset SSH_AUTH_SOCK
 
-mkdir -p "$TMP/home/.innsegl/client" "$TMP/keys"
+mkdir -p "$TMP/ws/.innsegl/client" "$TMP/keys"
 ssh-keygen -q -t ed25519 -N '' -C approver -f "$TMP/keys/approver"
-FILE="$TMP/home/.innsegl/client/approvers"
+FILE="$TMP/ws/.innsegl/client/approvers"
 
 git init -q --bare -b main "$TMP/origin.git"
 git clone -q "$TMP/origin.git" "$TMP/dev" 2>/dev/null
 git -C "$TMP/dev" checkout -q -b main 2>/dev/null || true
 commit() { git -C "$TMP/dev" commit -q --allow-empty -m "$1" && git -C "$TMP/dev" push -q origin main && git -C "$TMP/dev" rev-parse HEAD; }
-approve() { (cd "$TMP/dev" && HOME="$TMP/home" INNSEGL_APPROVER_KEY="$TMP/keys/approver" "$ROOT/scripts/deploy-approval.sh" approve --yes "$1" >/dev/null 2>&1); }
+approve() { (cd "$TMP/dev" && HOME="$TMP/ws" INNSEGL_APPROVER_KEY="$TMP/keys/approver" "$ROOT/scripts/deploy-approval.sh" approve --yes "$1" >/dev/null 2>&1); }
 C1="$(commit one)"
 git clone -q "$TMP/origin.git" "$TMP/client"
 head_is() { [ "$(git -C "$TMP/client" rev-parse HEAD)" = "$1" ]; }
-run() { out="$(cd "$TMP/client" && HOME="$TMP/home" "$PULL" 2>&1)"; rc=$?; }
+run() { out="$(cd "$TMP/client" && HOME="$TMP/ws" "$PULL" 2>&1)"; rc=$?; }
 
 C2="$(commit two)"
 run

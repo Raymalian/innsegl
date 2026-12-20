@@ -21,10 +21,11 @@ stub() {
 }
 stub "${checkout}/scripts/stack-mode.sh" 'if [ "$1" = mode ]; then echo live; fi'
 stub "${checkout}/deploy/compose/trust-volumes.sh" 'exit 0'
-# PULL=1 moves the checkout with scripts/client-pull.sh, which goes only to
-# an approved commit; a bare `git pull` must never be what runs.
+# The checkout is moved by `innsegl update client`, which goes only to an
+# approved commit (ADR-0091). This target builds what is checked out and
+# never moves it: PULL=1 is gone, and so are the approve and deploy targets.
 stub "${top}/bin/git" 'if [ "$1" = pull ]; then echo "git $*" >> "$CALLS"; fi'
-stub "${checkout}/scripts/client-pull.sh" 'echo "client-pull" >> "$CALLS"; exit "${PULL_RC:-0}"'
+stub "${checkout}/scripts/client-pull.sh" 'echo "client-pull" >> "$CALLS"'
 stub "${top}/bin/go" 'echo build >> "$CALLS"; exit "${BUILD_RC:-0}"'
 stub "${checkout}/scripts/codesign-cli.sh" 'echo "sign $1" >> "$CALLS"; echo "macOS code signature applied."; exit "${SIGN_RC:-0}"'
 stub "${checkout}/scripts/install-release.sh" 'echo "install ${INNSEGL_SHOW_INSTALL_COMMAND} $1" >> "$CALLS"; echo "Install Innsegl release"; exit "${INSTALL_RC:-0}"'
@@ -74,7 +75,13 @@ if [ "$(cat "${top}/output")" != "${expected_output}" ]; then
   cat "${top}/output" >&2
   exit 1
 fi
-check_make 0 "$(printf 'client-pull\n%s' "${update}")" update-client PULL=1
+check_make 0 "${update}" update-client PULL=1
+for gone in approve deploy; do
+  if grep -q "^${gone}:" "${checkout}/Makefile"; then
+    echo "FAIL make ${gone} still exists; innsegl update server is the one way" >&2
+    exit 1
+  fi
+  printf '  ok make %s is gone\n' "${gone}"
+done
 INSTALL_RC=1 check_make 2 "$(printf '%s\n%s' "${build}" "${install}")" update-client
 RESTART_RC=1 check_make 2 "${update}" update-client
-PULL_RC=1 check_make 2 'client-pull' update-client PULL=1

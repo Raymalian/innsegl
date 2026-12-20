@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # deploy — approve a commit and update the deployment host, in one command
-# from the approver's machine (ADR-0090).
+# from the approver's machine (ADR-0090). It is what `innsegl update server`
+# runs (ADR-0091).
 #
 #   scripts/deploy.sh [<commit>]
 #

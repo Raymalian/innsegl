@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # client-pull — move a workstation checkout forward to the newest commit of
-# origin/main it may run, for `make update-client PULL=1`.
+# origin/main it may run. It is the first step of `innsegl update client`.
 #
 #   scripts/client-pull.sh
 #
@@ -30,7 +30,7 @@ fi
 
 if "$HERE/deploy-approval.sh" required; then
   target="$("$HERE/deploy-approval.sh" newest "$local_head" "$remote_head")" || {
-    echo "client-pull: refused — nothing new on origin/main is approved. Approve it with \`make approve\` or \`make deploy\`." >&2
+    echo "client-pull: refused — nothing new on origin/main is approved. Approve it with \`innsegl update server\`." >&2
     exit 1
   }
   echo "client-pull: moving to $(git rev-parse --short=12 "$target"), the newest approved commit"

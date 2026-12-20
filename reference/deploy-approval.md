@@ -9,30 +9,51 @@ and there is one gate in front of every way of starting the stack and one
 command to deploy
 ([ADR-0090](../docs/adr/0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md)).
 
-## The one way to deploy
+## The one command
 
-On the approver's machine:
+On the operator's machine:
 
 ```sh
-make deploy
+innsegl update server
+innsegl update client
 ```
 
-It shows the commit, asks to confirm, signs the approval with the approver's
-key, pushes it, and then runs `innsegl-update --yes` on the host over SSH,
-in a login shell so it has the environment the operator has there.
-The host checks the approval itself before it changes anything.
+| Command | It does |
+|---|---|
+| `innsegl update server` | shows the head of `origin/main`, asks to confirm, signs the approval with the approver's key, pushes it, then runs `innsegl-update --yes` on the host over SSH in a login shell. The host fetches, checks the approval, verifies the commit signatures, fast-forwards and updates |
+| `innsegl update client` | fetches, moves the checkout to the newest approved commit, builds, installs and restarts the client |
 
-When the approver's machine cannot reach the host, the same two steps by
-hand: `make approve` on the approver's machine, then `innsegl-update` on the
-host.
+When the operator's machine cannot reach the host:
+`innsegl update server -approve-only`, then `innsegl-update` on the host.
 
-## Updating everything
+It works from the checkout, and from anywhere once it has been run there.
 
-| Machine | One command | It does |
-|---|---|---|
-| approver's machine | `make deploy` | approve, then on the host: fetch, check the approval, verify commit signatures, fast-forward, update |
-| host, by hand | `innsegl-update` | the host half of the above |
-| workstation | `make update-client PULL=1` | fetch, move to the newest approved commit, build, install, restart the client |
+```
+usage:
+  innsegl update client                        update this workstation's client
+  innsegl update server                        approve and update the deployment host
+  innsegl update server -approve-only          sign the approval; do not contact the host
+
+innsegl update client moves the checkout forward to the newest approved commit
+of origin/main, then builds, installs and restarts the client. On a
+workstation with no client approvers file it moves to the head, and says so.
+
+innsegl update server shows the head of origin/main, asks to confirm, signs the
+approval with the approver's key and pushes it, then runs the host's own
+update over SSH. The host fetches, checks the approval, verifies the commit
+signatures, and only then updates. -approve-only is for a host this machine
+cannot reach: run innsegl-update on the host afterwards.
+
+Flags:
+  -checkout <dir>   the innsegl checkout; default: the one this is run in,
+                    else the one used last
+  -commit <commit>  server only: approve this commit, not the head of origin/main
+
+Exit status:
+  0   updated, or nothing to do
+  2   usage: the command line was not understood, or no checkout was found
+  37  a step failed or was refused; what it printed says why
+```
 
 ## What passes the gate
 
@@ -44,7 +65,8 @@ does not (OPS-223). There is no setting that passes the gate.
 
 | Way of starting or changing the stack | Asks for approval |
 |---|---|
-| `make deploy` (approver's machine) | yes, on the host |
+| `innsegl update server` (operator's machine) | yes, on the host |
+| `innsegl update client` (workstation) | yes, with the client's own approvers file |
 | `innsegl-update` (host) | yes, before the new code is checked out; goes to the newest approved commit |
 | `make update`, `make start`, `make innsegl-up-here` and the per-part targets (host) | yes, for the commit that is checked out |
 | `innsegl-update --rollback` (host) | returns to a commit this host already ran |
@@ -64,10 +86,13 @@ usage: deploy.sh [<commit>]
 usage: deploy-approval.sh approve [--yes] [<commit>] | check <commit> | newest <from> <to> | required
 ```
 
+The scripts are what `innsegl update` runs; they are not typed by hand.
+
 | Command | Where | Does |
 |---|---|---|
-| `make deploy` | approver's machine | approve, then update the host. `APPROVE=<commit>` names a commit other than the head of `origin/main` |
-| `make approve` | approver's machine | approve only: sign the tag `deploy/<commit>` and push it |
+| `scripts/deploy.sh` | operator's machine | run by `innsegl update server`: approve, then update the host |
+| `scripts/deploy-approval.sh approve` | operator's machine | run by `innsegl update server -approve-only`: sign the tag `deploy/<commit>` and push it |
+| `scripts/client-pull.sh` | workstation | run by `innsegl update client`: move to the newest approved commit |
 | `make deploy-gate` | host | exit 0 when the checked-out commit is approved, or when the host has no approvers file |
 | `scripts/deploy-approval.sh check <commit>` | host | the same answer for any commit |
 | `scripts/deploy-approval.sh newest <from> <to>` | host | the newest approved commit of the first-parent line |
@@ -86,6 +111,12 @@ git config innsegl.approverAgent <path to the agent's socket>
 git config innsegl.deployHost <the host, as ssh names it>
 ```
 
+On a workstation, once, so its client moves only to an approved commit:
+
+```sh
+mkdir -p ~/.innsegl/client && echo "<name> <key type> <public key>" >> ~/.innsegl/client/approvers
+```
+
 On the host, once. One approver a line, `<name> <key type> <public key>`:
 
 ```sh
@@ -97,9 +128,9 @@ sudo ln -s <checkout>/scripts/innsegl-update.sh /usr/local/bin/innsegl-update
 
 | Setting | Read by | Meaning |
 |---|---|---|
-| `INNSEGL_APPROVER_KEY` | `approve`, `deploy` | the approver's SSH key file. Default: `git config innsegl.approverKey` |
-| `INNSEGL_APPROVER_AGENT` | `approve`, `deploy` | the socket of the agent that holds the key. Default: `git config innsegl.approverAgent`, else the session's own agent |
-| `INNSEGL_DEPLOY_HOST` | `deploy` | the host, as ssh names it. Default: `git config innsegl.deployHost` |
+| `INNSEGL_APPROVER_KEY` | `innsegl update server` | the approver's SSH key file. Default: `git config innsegl.approverKey` |
+| `INNSEGL_APPROVER_AGENT` | `innsegl update server` | the socket of the agent that holds the key. Default: `git config innsegl.approverAgent`, else the session's own agent |
+| `INNSEGL_DEPLOY_HOST` | `innsegl update server` | the host, as ssh names it. Default: `git config innsegl.deployHost` |
 
 No setting turns the check off or names another approvers file.
 
@@ -108,7 +139,7 @@ No setting turns the check off or names another approvers file.
 | Path | Where | Holds |
 |---|---|---|
 | `~/.innsegl/approvers` | host | who may approve, in git's allowed-signers format. Its existence turns the check on; an empty file approves nobody |
-| `~/.innsegl/client/approvers` | workstation | the same, for what `make update-client PULL=1` may move to (ADR-0091). It does not gate a stack started on that machine |
+| `~/.innsegl/client/approvers` | workstation | the same, for what `innsegl update client` may move to (ADR-0091). It does not gate a stack started on that machine |
 | `refs/tags/deploy/<commit>` | repository | one signed tag per approved commit |
 
 ## Exit codes
@@ -119,12 +150,14 @@ No setting turns the check off or names another approvers file.
 | `deploy-approval.sh` | 1 | refused or not approved: no tag, no signature, a key that is not listed, or a tag for another commit |
 | `deploy.sh` | 1 | no host named, the approval was not made, or the host's update failed or was refused. An approval that was made stands |
 | both | 2 | usage |
+| `innsegl update` | 0 / 2 / 37 | updated or nothing to do / usage or no checkout found / a step failed or was refused |
 
 ## Tests
 
 - `scripts/deploy-approval-selftest.sh`: real signatures, every refusal driven, a key held by an agent
 - `scripts/deploy-selftest.sh`: the approval first, the host after
 - `scripts/client-pull-selftest.sh`: a client moves only to an approved commit
+- `cmd/innsegl/updatecli_test.go`: which steps `innsegl update` runs, in which order, and that a failed step stops the rest
 - `scripts/innsegl-update-selftest.sh` cases 10 to 15
 - `scripts/verify-commit-here-selftest.sh`: the image, the mounts and the settings the verifier is run with
 - `scripts/update-selftest.sh`: the update stops before anything when the commit is not approved
@@ -133,4 +166,4 @@ No setting turns the check off or names another approvers file.
 ## Needs
 
 git 2.34 or later and `ssh-keygen` on the host. SSH from the approver's
-machine to the host for `make deploy`.
+machine to the host for `innsegl update server`.

@@ -27,7 +27,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-verify innsegl-canary innsegl-init \
         innsegl-verify-commit innsegl-down innsegl-purge innsegl-backup \
         innsegl-trust-volumes innsegl-ca-custody-init innsegl-ca-rotate innsegl-ca-rollback \
-        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish approve deploy deploy-gate \
+        spire-services-state rekor-log-state fulcio-ca-state innsegl-here-state image-publish deploy-gate \
         fulcio-file-ca-up fulcio-file-ca-run test-ids ca-custody-up ca-custody-volumes innsegl-images ca-custody-reset ca-custody-ready \
         ca-custody-stage ca-custody-switch ca-custody-back ca-custody-restore \
         innsegl-stack-clean innsegl-up-here verify-branch \
@@ -62,14 +62,9 @@ client-restart:
 	@scripts/client-restart.sh "$(CURDIR)/$(BINARY)"
 
 ## update-client: build, install and restart an enrolled workstation client
-##   Use PULL=1 to move the checkout forward first: to the newest approved
-##   commit on a workstation with a client approvers file (ADR-0089), else
-##   to the head of origin/main. One command updates the client.
+##   from what is checked out. It never moves the checkout: `innsegl update
+##   client` does that, to an approved commit, and then runs this (ADR-0091).
 update-client:
-ifeq ($(PULL),1)
-	@echo "Updating the checkout…"
-	@scripts/client-pull.sh
-endif
 	@echo "Building the Innsegl client…"
 	@$(MAKE) --no-print-directory -s build-binary
 	@$(MAKE) --no-print-directory -s install-release
@@ -936,12 +931,6 @@ update: deploy-gate
 deploy-gate:
 	@scripts/deploy-approval.sh check HEAD $(if $(filter 0,$(MAKELEVEL)),,>/dev/null)
 
-## deploy: approve the head of origin/main and update the deployment host, in
-##   one command from the approver's machine (ADR-0090). Needs the host:
-##   INNSEGL_DEPLOY_HOST, or git config innsegl.deployHost.
-deploy:
-	@scripts/deploy.sh $(APPROVE)
-
 ## image-bundle: build the images once, here, for the deployment host
 ##   (INNSEGL_IMAGE_PLATFORM, default linux/amd64), into one file in dist/
 ##   with its .sha256 (ADR-0070). Refuses a dirty tree. Copy both files to
@@ -949,13 +938,6 @@ deploy:
 ##   instead of building.
 image-bundle:
 	@$(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh create
-
-## approve: approve a commit for deployment — sign the tag deploy/<commit> for
-##   the head of origin/main, or APPROVE=<commit>, and push it (ADR-0089). Run
-##   on the approver's machine. Needs INNSEGL_APPROVER_KEY, or git config
-##   innsegl.approverKey, naming your SSH key file.
-approve:
-	@scripts/deploy-approval.sh approve $(APPROVE)
 
 ## image-publish: for the image workflow — build and push the images of this
 ##   commit that are not yet published and signed, and write what was pushed
