@@ -115,6 +115,7 @@ maintainer ask "why is it like this?"
 | [0090](0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) | One gate in front of every start, and one command to deploy | accepted | 2026-12-20 |
 | [0091](0091-one-command-updates-a-client-or-the-host-and-a-client-runs-only-an-approved-commit.md) | One command updates a client or the host, and a client runs only an approved commit | accepted | 2026-12-20 |
 | [0092](0092-a-steps-inputs-from-the-makefile-and-scripts-are-what-the-step-runs.md) | A step's inputs from the Makefile and scripts are what the step runs | accepted | 2026-12-20 |
+| [0093](0093-an-update-waits-for-an-image-that-is-not-published-yet.md) | An update waits for an image that is not published yet | accepted | 2026-12-20 |
 
 ## Open items
 

@@ -87,6 +87,10 @@ case "$1" in
   manifest)
     echo "manifest $3" >> "$CALLS"
     case " ${PUBLISHED:-} " in *" $3 "*) exit 0 ;; esac
+    # A name in LATE is published from the ask after LATE_AFTER of them.
+    case " ${LATE:-} " in *" $3 "*)
+      [ "$(grep -c "^manifest $3\$" "$CALLS")" -gt "${LATE_AFTER:-0}" ] && exit 0 ;;
+    esac
     exit 1 ;;
   pull)
     echo "pull $2" >> "$CALLS"
@@ -129,7 +133,13 @@ while [ $# -gt 1 ]; do
   shift
 done
 echo "verify id=$id iss=$iss sha=$sha $ref" >> "$CALLS"
-case " ${SIGNED:-} " in *" $ref "*) ;; *) exit 1 ;; esac
+# A name in SIGNED_LATE is signed from the ask after SIGNED_LATE_AFTER of them
+# at one signing commit: each round of asks tries several commits.
+late=0
+case " ${SIGNED_LATE:-} " in *" $ref "*)
+  [ "$(grep -c "^verify .* sha=$sha $ref\$" "$CALLS")" -gt "${SIGNED_LATE_AFTER:-0}" ] && late=1 ;;
+esac
+if [ "$late" = 0 ]; then case " ${SIGNED:-} " in *" $ref "*) ;; *) exit 1 ;; esac; fi
 [ -z "$sha" ] && exit 0
 case " ${SIGNED_AT:-} " in *" $sha "*) ;; *) exit 1 ;; esac
 if [ -n "${DIGEST_OUT+x}" ]; then printf '%s\n' "$DIGEST_OUT"; exit 0; fi
@@ -155,6 +165,8 @@ export INNSEGL_IMAGE_BUNDLE_SCRIPT="$TMP/bin/fake-bundle"
 export INNSEGL_IMAGE_SIGNER="https://example.test/workflow@refs/heads/main"
 export INNSEGL_IMAGE_ISSUER="https://issuer.example.test"
 export INNSEGL_IMAGE_REGISTRY="registry.example.test/org/name"
+# The cases before 29 are about a refusal, not about the wait for one.
+export INNSEGL_IMAGE_WAIT=0
 export INNSEGL_DEPLOY_COMMIT=aaaaaaaaaaaa
 export INNSEGL_GO_IMAGE_COMMIT=bbbbbbbbbbbb
 export INNSEGL_UI_IMAGE_COMMIT=cccccccccccc
@@ -307,6 +319,48 @@ if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] &&
   ok "12. a name that is not published is refused, and says CI may still be building it"
 else
   bad "12. a name that is not published is refused" "rc=$rc $out"
+fi
+
+# The wait (cases 29 to 32): CI publishes a merge's images some minutes after
+# the merge, and an update asked for in between waits for them.
+INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$F_RT $F_BK" LATE="$F_API" LATE_AFTER=2 \
+  SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(tagged)" = 3 ] && [ "$(grep -c "^manifest $F_API\$" "$CALLS")" = 3 ] &&
+  printf '%s' "$out" | grep -q "innsegl-api:.* is not published yet; waiting"; then
+  ok "29. a name published while the update waits is fetched, and the wait is said"
+else
+  bad "29. a name published while the update waits is fetched" "rc=$rc $out"
+fi
+
+INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_LATE="$F_BK" \
+  SIGNED_LATE_AFTER=1 SIGNED_AT="$C2" run fetch
+if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(tagged)" = 3 ] &&
+  printf '%s' "$out" | grep -q "innsegl-backup:.* is not signed yet; waiting"; then
+  ok "30. a name signed while the update waits is fetched, verified as any other"
+else
+  bad "30. a name signed while the update waits is fetched" "rc=$rc $out"
+fi
+
+INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$F_RT $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] &&
+  printf '%s' "$out" | grep -q "innsegl-api:.* is not published" && printf '%s' "$out" | grep -q 'after waiting'; then
+  ok "31. a name still not published when the wait ends is refused, and nothing is pulled"
+else
+  bad "31. a name still not published when the wait ends is refused" "rc=$rc $out"
+fi
+
+INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] && printf '%s' "$out" | grep -q 'no signature'; then
+  ok "32. a name with no accepted signature when the wait ends is refused: the wait skips no check"
+else
+  bad "32. a name with no accepted signature when the wait ends is refused" "rc=$rc $out"
+fi
+
+INNSEGL_IMAGE_WAIT=soon PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && printf '%s' "$out" | grep -q 'INNSEGL_IMAGE_WAIT'; then
+  ok "33. a wait that is not a number of seconds is refused"
+else
+  bad "33. a wait that is not a number of seconds is refused" "rc=$rc $out"
 fi
 
 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_AT="$C2" run fetch

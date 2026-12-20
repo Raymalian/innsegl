@@ -284,6 +284,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
 | `INNSEGL_IMAGE_PLATFORM`, `INNSEGL_IMAGE_BUNDLE` | image-bundle, update | [`linux/amd64`, `dist/` for this commit] |
 | `INNSEGL_IMAGE_REGISTRY` | update, image-publish | where the published images are (lower case, no scheme). Read from `deploy/compose/.env`. Unset: a host takes a bundle or builds |
+| `INNSEGL_IMAGE_WAIT`, `INNSEGL_IMAGE_WAIT_STEP` | update | [`900`, `15`] seconds an update waits for an image CI has not published or signed yet, and how often it asks again (ADR-0093). `0`: refuse at once. Every check is made as without the wait |
 | `INNSEGL_IMAGE_SOURCE` | update | `build`: build on this host although a registry is named. No other value |
 | `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | the signing identity and its provider to look for; the verifier [`cosign`]. A host ignores the first two |
 | `INNSEGL_SUITE_SHARD`, `INNSEGL_SUITE_WEIGHTS` | `scripts/test-suite.sh packages` | `<i>/<n>` prints shard i of n of the suite and nothing else; CI runs the suite as four. Balanced by [`scripts/test-suite-weights.txt`]. Unset: the whole suite |
@@ -359,7 +360,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 | `stack-mode.sh` | 5 | REFUSED: a live-named stack is running here |
 | `teardown-guard.sh` | 9 | REFUSED: would have destroyed a trust volume |
 | `image-bundle.sh` | 1 | refused (dirty tree, or a bundle that fails its checks); `current`: the images are not this checkout's |
-| `image-registry.sh` | 1 | refused (no registry named, capitals in it, a dirty commit) or a push failed; `fetch`: an image is not published, has no accepted signature, or is not this checkout's |
+| `image-registry.sh` | 1 | refused (no registry named, capitals in it, a dirty commit) or a push failed; `fetch`: an image is not published or has no accepted signature when the wait ends, or is not this checkout's |
 | `image-secrets-check.sh` | 1 | an image holds something that looks like a secret, or could not be read |
 | `cosign-install.sh` | 1 | refused: no checksum for this platform, the download failed, or the file does not match the pin |
 | `update-step.sh unchanged` | 0, 1 | skip the step; run it |

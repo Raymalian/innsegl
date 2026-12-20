@@ -78,6 +78,13 @@ readonly SIGNER="https://github.com/Raymalian/innsegl/.github/workflows/images.y
 readonly ISSUER="https://token.actions.githubusercontent.com"
 # How many commits of history are tried as the signing commit.
 readonly SIGNING_COMMITS_MAX=200
+# How long fetch waits for a name CI has not published or signed yet, and how
+# often it asks again, in seconds. CI builds a merge's images some minutes
+# after the merge; an update asked for in between waits here, before anything
+# is pulled or started. The wait changes when the checks are made and none of
+# what they are: a name is pulled only by a digest the verifier named.
+WAIT="${INNSEGL_IMAGE_WAIT:-900}"
+WAIT_STEP="${INNSEGL_IMAGE_WAIT_STEP:-15}"
 
 refuse() {
   echo "image-registry: refused — $*" >&2
@@ -213,9 +220,13 @@ $list"
 
 cmd_fetch() {
   local names staging ref repo answer digest commit verified platform image_platform label value actual
-  local failures=0 line
+  local failures=0 line deadline said
   local -a pulls
   need_inputs
+  case "$WAIT$WAIT_STEP" in
+    *[!0-9]*|'') refuse "INNSEGL_IMAGE_WAIT and INNSEGL_IMAGE_WAIT_STEP are whole numbers of seconds" ;;
+  esac
+  deadline=$((SECONDS + WAIT))
   # The host's own platform, whatever INNSEGL_IMAGE_PLATFORM says: it is the
   # one the containers will run on.
   PLATFORM="$(docker version -f '{{.Server.Os}}/{{.Server.Arch}}')" ||
@@ -227,19 +238,33 @@ cmd_fetch() {
   while IFS='|' read -r staging ref; do
     repo="${ref%:*}"
     image_facts "$staging"
-    if ! docker manifest inspect "$ref" >/dev/null 2>&1; then
-      refuse "$ref is not published. CI may still be building it: wait for the image workflow of this commit and run the update again. Nothing was changed"
-    fi
-    verified=""
-    while read -r commit; do
-      [ -n "$commit" ] || continue
-      # shellcheck disable=SC2086 # INPUTS is a list of commits
-      if answer="$("$COSIGN" verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
-        --certificate-github-workflow-sha "$commit" "$ref" 2>/dev/null)"; then
-        verified="$commit"
-        break
+    said=""
+    until docker manifest inspect "$ref" >/dev/null 2>&1; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        refuse "$ref is not published${said:+ after waiting ${WAIT}s}. CI may still be building it: wait for the image workflow of this commit and run the update again. Nothing was changed"
       fi
-    done < <(signing_commits $INPUTS)
+      [ -n "$said" ] || echo "image-registry: $ref is not published yet; waiting up to $((deadline - SECONDS))s for CI to build it"
+      said=1
+      sleep "$WAIT_STEP"
+    done
+    verified=""
+    said=""
+    while :; do
+      while read -r commit; do
+        [ -n "$commit" ] || continue
+        # shellcheck disable=SC2086 # INPUTS is a list of commits
+        if answer="$("$COSIGN" verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
+          --certificate-github-workflow-sha "$commit" "$ref" 2>/dev/null)"; then
+          verified="$commit"
+          break
+        fi
+      done < <(signing_commits $INPUTS)
+      # CI signs a name a moment after it publishes it.
+      { [ -z "$verified" ] && [ "$SECONDS" -lt "$deadline" ]; } || break
+      [ -n "$said" ] || echo "image-registry: $ref is not signed yet; waiting up to $((deadline - SECONDS))s for CI to sign it"
+      said=1
+      sleep "$WAIT_STEP"
+    done
     [ -n "$verified" ] ||
       refuse "$ref has no signature by $SIGNER made at a commit in this checkout's history. Nothing was changed"
     digest="$(printf '%s' "$answer" | grep -o '"docker-manifest-digest":"sha256:[0-9a-f]\{64\}"' | sort -u | sed 's/.*"\(sha256:[0-9a-f]*\)"/\1/')" || true
