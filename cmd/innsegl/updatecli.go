@@ -3,14 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // `innsegl update client|server` — the one command that updates a
@@ -70,7 +73,7 @@ type updateDeps struct {
 	cwd  string
 	// run runs argv in dir with the terminal attached: the steps prompt,
 	// ask for Touch ID and ask for sudo.
-	run func(dir string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
+	run func(ctx context.Context, dir string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 func updateCommand(args []string, stdout, stderr io.Writer) int {
@@ -83,19 +86,21 @@ func updateCommand(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		cwd = ""
 	}
-	return runUpdate(args, os.Stdin, stdout, stderr, updateDeps{home: home, cwd: cwd, run: execUpdateStep})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runUpdate(ctx, args, os.Stdin, stdout, stderr, updateDeps{home: home, cwd: cwd, run: execUpdateStep})
 }
 
 // execUpdateStep runs one step. runUpdate is its only caller, and argv is
 // built there from fixed names inside a folder checked to be a checkout.
-func execUpdateStep(dir string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func execUpdateStep(ctx context.Context, dir string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	// #nosec G204 -- argv only, no shell; see above.
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, stdin, stdout, stderr
 	return cmd.Run()
 }
 
-func runUpdate(args []string, stdin io.Reader, stdout, stderr io.Writer, d updateDeps) int {
+func runUpdate(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, d updateDeps) int {
 	usage := func(why string) int {
 		if why != "" {
 			fprintf(stderr, "innsegl update: %s\n\n", why)
@@ -160,7 +165,7 @@ func runUpdate(args []string, stdin io.Reader, stdout, stderr io.Writer, d updat
 		steps = [][]string{named(script("deploy.sh"))}
 	}
 	for _, argv := range steps {
-		if err := d.run(dir, argv, stdin, stdout, stderr); err != nil {
+		if err := d.run(ctx, dir, argv, stdin, stdout, stderr); err != nil {
 			fprintf(stderr, "innsegl update %s: %s: %v\n", target, filepath.Base(argv[0]), err)
 			return exitUpdateFailed
 		}
@@ -203,6 +208,8 @@ func updateCheckout(named string, d updateDeps) (string, string) {
 
 func isUpdateCheckout(dir string) bool {
 	for _, m := range updateCheckoutMarkers {
+		// #nosec G703 -- dir is the operator's own: the folder they named,
+		// the one they are in, or the one this command recorded for them.
 		if st, err := os.Stat(filepath.Join(dir, m)); err != nil || st.IsDir() {
 			return false
 		}

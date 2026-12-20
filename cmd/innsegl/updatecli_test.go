@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -54,7 +55,7 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 	f.deps = updateDeps{
 		home: f.home,
 		cwd:  f.chkout,
-		run: func(dir string, argv []string, _ io.Reader, _, _ io.Writer) error {
+		run: func(_ context.Context, dir string, argv []string, _ io.Reader, _, _ io.Writer) error {
 			f.calls = append(f.calls, updateCall{dir, argv})
 			if f.failOn != "" && strings.Contains(strings.Join(argv, " "), f.failOn) {
 				return errors.New("exit status 1")
@@ -68,7 +69,7 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 func (f *updateFixture) run(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	f.calls = nil
-	code := runUpdate(args, strings.NewReader(""), &stdout, &stderr, f.deps)
+	code := runUpdate(context.Background(), args, strings.NewReader(""), &stdout, &stderr, f.deps)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -286,7 +287,7 @@ func TestUpdateIsInTheCommandTable(t *testing.T) {
 func TestExecUpdateStepRunsInTheFolderAndPassesTheExitOn(t *testing.T) {
 	dir := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	if err := execUpdateStep(dir, []string{"sh", "-c", "pwd"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+	if err := execUpdateStep(context.Background(), dir, []string{"sh", "-c", "pwd"}, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
 	want, err := filepath.EvalSymlinks(dir)
@@ -297,7 +298,7 @@ func TestExecUpdateStepRunsInTheFolderAndPassesTheExitOn(t *testing.T) {
 	if err != nil || got != want {
 		t.Errorf("ran in %q (%v), want %q", stdout.String(), err, want)
 	}
-	if err := execUpdateStep(dir, []string{"sh", "-c", "exit 3"}, strings.NewReader(""), &stdout, &stderr); err == nil {
+	if err := execUpdateStep(context.Background(), dir, []string{"sh", "-c", "exit 3"}, strings.NewReader(""), &stdout, &stderr); err == nil {
 		t.Error("a step that exits 3 was reported as a success")
 	}
 }
