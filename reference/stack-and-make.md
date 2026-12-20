@@ -82,9 +82,9 @@ images already carry the commits of this checkout's inputs
 (`scripts/image-bundle.sh current`); otherwise a matching bundle from `dist/`
 is loaded, or the images are built.
 
-A step runs only when what it reads has changed (ADR-0088, OPS-216 to
-OPS-219). `scripts/compose-up.py <compose args> state [--reads PATH]...
-[services]` prints one line, `<fingerprint> settled|unsettled`:
+A step runs only when what it reads has changed (ADR-0088, ADR-0092,
+OPS-216 to OPS-219, OPS-224). `scripts/compose-up.py <compose args> state
+[--recipe TARGET]... [--reads PATH]... [services]` prints one line, `<fingerprint> settled|unsettled`:
 
 | The fingerprint covers | |
 |---|---|
@@ -92,7 +92,12 @@ OPS-219). `scripts/compose-up.py <compose args> state [--reads PATH]...
 | every path of the checkout a service of the step mounts | one-shot services included, so a new migration runs the step |
 | the ID of every image the step runs | |
 | every volume a service of the step reads at start | |
-| `Makefile`, `scripts/`, `deploy/compose/` | `UPDATE_STEP_READS`; the settings file is in the last one |
+| the recipe of the step's own target, as `make -n` renders it | a change to another target is not a change to the step |
+| the scripts that recipe names, and the scripts those name | not all of `scripts/`; a self-test is never followed. `scripts/compose-up.py recipe <target>` prints this part alone |
+| `deploy/compose/`, without its Markdown files | `UPDATE_STEP_READS`; the settings file is in it |
+
+An update whose commits touch only other targets, other scripts, tests or
+documentation skips every step.
 
 `settled` means every long-running service of the step is running, not
 restarting, and healthy where it has a health check. A step is skipped when
@@ -382,6 +387,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - [ADR-0072](../docs/adr/0072-a-development-stack-is-never-the-live-one.md) dev stack
 - [ADR-0087](../docs/adr/0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) CI publishes signed images
 - [ADR-0088](../docs/adr/0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) an update step runs only when its inputs changed
+- [ADR-0092](../docs/adr/0092-a-steps-inputs-from-the-makefile-and-scripts-are-what-the-step-runs.md) a step's inputs from the Makefile and scripts are what it runs
 - [ADR-0089](../docs/adr/0089-a-host-deploys-only-a-commit-an-approver-signed-for.md), [ADR-0090](../docs/adr/0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) deployment approval, one gate, one command
 
 ## Runbooks

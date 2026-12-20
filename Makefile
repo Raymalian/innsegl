@@ -224,7 +224,7 @@ spire-services-up: deploy-gate
 # command with `state` where the step has `up`, so the two never render a
 # different definition.
 spire-services-state:
-	@$(COMPOSE_UP) $(SPIRE_FILES) $(UPDATE_STATE)
+	@$(COMPOSE_UP) $(SPIRE_FILES) $(call UPDATE_STATE,spire-services-up)
 
 ## spire-verify: prove the SPIRE stack issues an SVID for an agent run
 spire-verify:
@@ -335,7 +335,7 @@ rekor-log-up: deploy-gate innsegl-trust-volumes
 	@$(MAKE) --no-print-directory rekor-index-ready
 
 rekor-log-state:
-	@$(REKOR_LOG_COMPOSE) $(UPDATE_STATE) $(REKOR_LOG_SERVICES)
+	@$(REKOR_LOG_COMPOSE) $(call UPDATE_STATE,rekor-log-up) $(REKOR_LOG_SERVICES)
 
 # fulcio-file-ca-up: Fulcio brought up again from sigstore.yml, for
 # `make update`, on a host that runs the file CA. #533 changed how Fulcio
@@ -365,9 +365,9 @@ fulcio-file-ca-run: deploy-gate innsegl-trust-volumes
 # The CA step's state, for whichever of the two CAs this host runs.
 fulcio-ca-state:
 	@$(if $(CA_CUSTODY),INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
-	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) $(UPDATE_STATE) innsegl-ca-store innsegl-ca-custodian innsegl-ca-bootstrap fulcio,INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
+	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(CA_CUSTODY_COMPOSE) $(call UPDATE_STATE,fulcio-file-ca-up) innsegl-ca-store innsegl-ca-custodian innsegl-ca-bootstrap fulcio,INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	   INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
-	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) $(UPDATE_STATE) fulcio)
+	   $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) $(call UPDATE_STATE,fulcio-file-ca-up) fulcio)
 
 # rekor-index-ready: the log pinned and its search index complete, before
 # anything that verifies starts. sigstore-up and rekor-log-up both end here.
@@ -754,7 +754,7 @@ innsegl-here-services: deploy-gate innsegl-trust-volumes innsegl-images
 	$(INNSEGL_HERE_COMPOSE) up -d --remove-orphans --no-build
 
 innsegl-here-state:
-	@$(INNSEGL_HERE_COMPOSE) $(UPDATE_STATE)
+	@$(INNSEGL_HERE_COMPOSE) $(call UPDATE_STATE,innsegl-here-services)
 
 # ---------------------------------------------------------------------------
 # link: install the commit hook in one repository on this machine.
@@ -826,13 +826,18 @@ UPDATE_SUBMAKE = $(MAKE)
 
 # AN UPDATE RUNS A STEP ONLY WHEN WHAT THAT STEP READS HAS CHANGED (ADR-0088).
 #
-# UPDATE_STEP_READS is what every step reads besides its own rendered compose
-# definition, its images and its start-read volumes: this file, the scripts
-# the steps run, and the compose directory with its settings file and every
-# config a service mounts. OPS-219 fails when a service mounts a path of this
-# checkout that is not under one of these.
-UPDATE_STEP_READS := Makefile scripts deploy/compose
-UPDATE_STATE      = state $(foreach p,$(UPDATE_STEP_READS),--reads $(p))
+# A step's state is its rendered compose definition, its images, its
+# start-read volumes, and two things named here (ADR-0092):
+#   - $(call UPDATE_STATE,<target>): the recipe of the step's own target as
+#     make renders it, the scripts that names and the scripts those name.
+#     Not this whole file and not all of scripts/: a change to a target or a
+#     script the step does not run is not a change to the step (OPS-224).
+#   - UPDATE_STEP_READS: what every step reads besides — the compose
+#     directory with its settings file and every config a service mounts.
+#     Its Markdown files are not inputs. OPS-219 fails when a service mounts
+#     a path of this checkout that is not under it.
+UPDATE_STEP_READS := deploy/compose
+UPDATE_STATE      = state --recipe $(1) $(foreach p,$(UPDATE_STEP_READS),--reads $(p))
 UPDATE_STEPS_DIR  := .innsegl/update-steps$(if $(DEV_OVERLAY),-dev)
 # UPDATE_STEP,<name>,<target>,<state target>: skip the step when its state is
 # the one recorded after it last succeeded and its services are up; run it
