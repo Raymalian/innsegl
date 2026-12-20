@@ -10,6 +10,26 @@
 #                   signed, and write `<repository>@<digest>` for each one
 #                   pushed into <file>, one per line. The image workflow signs
 #                   exactly those lines. Nothing to do writes an empty file.
+#   fetch           on a deployment host: take the three images of this
+#                   checkout from the registry, each only after it is
+#                   verified, and give them the names compose runs.
+#   source          print where this host's images come from when no bundle
+#                   is there: `registry` when INNSEGL_IMAGE_REGISTRY is set,
+#                   `build` when it is not or INNSEGL_IMAGE_SOURCE=build
+#   prune           remove the images pulled from the registry that are no
+#                   longer one of the three in use. Run after a good update.
+#
+# WHAT fetch CHECKS, for each image, before it names anything (decision 6):
+#   - the name is published;
+#   - the verifier accepts a signature over it made by SIGNER, through
+#     ISSUER, at a commit that is in this checkout's first-parent history and
+#     holds every input commit of the image. Those two values are fixed
+#     below. Nothing on the host, and nothing in the registry, changes them;
+#   - the image is pulled by the digest the verifier checked, never by name;
+#   - its platform is the host's and its labels are the commits this
+#     checkout computes.
+# Any failure is a refusal: nothing is named, nothing is built instead, and
+# no setting skips a check.
 #
 # THE NAME. One image per input commit (decision 2), per platform:
 #
@@ -28,12 +48,14 @@
 #
 #   INNSEGL_IMAGE_REGISTRY   where the images are, lower case, no scheme
 #   INNSEGL_IMAGE_PLATFORM   default: the container runtime's own
-#   INNSEGL_IMAGE_SIGNER     publish: the signing identity to look for
-#   INNSEGL_IMAGE_ISSUER     publish: its identity provider
+#   INNSEGL_IMAGE_SIGNER     publish only: the signing identity to look for
+#   INNSEGL_IMAGE_ISSUER     publish only: its identity provider
 #   COSIGN                   the verifier. Default cosign
 #   INNSEGL_*_COMMIT         as scripts/image-bundle.sh; run this through make
 #
-# INNSEGL_IMAGE_BUNDLE_SCRIPT replaces scripts/image-bundle.sh, for the
+# INNSEGL_IMAGE_BUNDLE_SCRIPT replaces scripts/image-bundle.sh,
+# INNSEGL_IMAGE_SECRETS_SCRIPT replaces scripts/image-secrets-check.sh, and
+# INNSEGL_BUNDLE_REPO names the checkout whose history is read, for the
 # self-test only.
 #
 # Exit status: 0 done, 1 refused or failed, 2 usage.
@@ -45,7 +67,17 @@ export LC_ALL=C
 
 HERE="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 BUNDLE="${INNSEGL_IMAGE_BUNDLE_SCRIPT:-$HERE/image-bundle.sh}"
+SECRETS="${INNSEGL_IMAGE_SECRETS_SCRIPT:-$HERE/image-secrets-check.sh}"
 COSIGN="${COSIGN:-cosign}"
+REPO="${INNSEGL_BUNDLE_REPO:-$(cd -- "$HERE/.." && pwd -P)}"
+
+# Who signs the published images: this repository's image workflow on main,
+# through the CI's identity provider. A host verifies against these and
+# nothing else (ADR-0087 decision 6).
+readonly SIGNER="https://github.com/Raymalian/innsegl/.github/workflows/images.yml@refs/heads/main"
+readonly ISSUER="https://token.actions.githubusercontent.com"
+# How many commits of history are tried as the signing commit.
+readonly SIGNING_COMMITS_MAX=200
 
 refuse() {
   echo "image-registry: refused — $*" >&2
@@ -53,7 +85,7 @@ refuse() {
 }
 
 usage() {
-  echo "usage: image-registry.sh names | publish <file>" >&2
+  echo "usage: image-registry.sh names | publish <file> | fetch | source | prune" >&2
   exit 2
 }
 
@@ -120,6 +152,11 @@ cmd_publish() {
   # name is already there; only the missing ones are pushed.
   INNSEGL_IMAGE_PLATFORM="$PLATFORM" "$BUNDLE" build
 
+  # The registry is public and a pushed image cannot be called back, so all
+  # three are looked through before the first push.
+  "$SECRETS" innsegl:bundle innsegl-api:bundle innsegl-backup:bundle ||
+    refuse "an image holds something that looks like a secret; nothing was pushed"
+
   for line in "${missing[@]}"; do
     staging="${line%%|*}"
     ref="${line#*|}"
@@ -133,8 +170,164 @@ cmd_publish() {
   done
 }
 
+# image_facts <staging tag> — sets FINAL (the name compose runs), INPUTS (the
+# input commits) and LABELS ("label value" lines the image must carry).
+image_facts() {
+  case "$1" in
+    innsegl:bundle)
+      FINAL="${INNSEGL_IMAGE:-innsegl:local}"
+      INPUTS="$INNSEGL_GO_IMAGE_COMMIT"
+      LABELS="dev.innsegl.commit $INNSEGL_GO_IMAGE_COMMIT" ;;
+    innsegl-api:bundle)
+      FINAL="${INNSEGL_API_IMAGE:-innsegl-api:local}"
+      INPUTS="$INNSEGL_GO_IMAGE_COMMIT $INNSEGL_UI_IMAGE_COMMIT"
+      LABELS="dev.innsegl.commit $INNSEGL_GO_IMAGE_COMMIT
+dev.innsegl.ui-commit $INNSEGL_UI_IMAGE_COMMIT" ;;
+    innsegl-backup:bundle)
+      FINAL="${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}"
+      INPUTS="$INNSEGL_BACKUP_IMAGE_COMMIT"
+      LABELS="dev.innsegl.commit $INNSEGL_BACKUP_IMAGE_COMMIT" ;;
+  esac
+}
+
+# signing_commits <input commit>... — the commits the image may have been
+# signed at: those of this checkout's first-parent history that hold every
+# input commit, oldest first. The workflow runs on a push to main, so it
+# signs at a commit of that line; the first one that holds the inputs is the
+# usual answer.
+signing_commits() {
+  local candidate input holds n=0 list=""
+  while read -r candidate; do
+    holds=1
+    for input in "$@"; do
+      git -C "$REPO" merge-base --is-ancestor "$input" "$candidate" 2>/dev/null || { holds=0; break; }
+    done
+    [ "$holds" = 1 ] || break
+    list="$candidate
+$list"
+    n=$((n + 1))
+    [ "$n" -lt "$SIGNING_COMMITS_MAX" ] || break
+  done < <(git -C "$REPO" rev-list --first-parent HEAD)
+  printf '%s' "$list"
+}
+
+cmd_fetch() {
+  local names staging ref repo answer digest commit verified platform image_platform label value actual
+  local failures=0 line
+  local -a pulls
+  need_inputs
+  # The host's own platform, whatever INNSEGL_IMAGE_PLATFORM says: it is the
+  # one the containers will run on.
+  PLATFORM="$(docker version -f '{{.Server.Os}}/{{.Server.Arch}}')" ||
+    refuse "cannot ask the container runtime for its platform"
+  platform="$PLATFORM"
+  names="$(INNSEGL_IMAGE_PLATFORM="$PLATFORM" cmd_names)"
+
+  pulls=()
+  while IFS='|' read -r staging ref; do
+    repo="${ref%:*}"
+    image_facts "$staging"
+    if ! docker manifest inspect "$ref" >/dev/null 2>&1; then
+      refuse "$ref is not published. CI may still be building it: wait for the image workflow of this commit and run the update again. Nothing was changed"
+    fi
+    verified=""
+    while read -r commit; do
+      [ -n "$commit" ] || continue
+      # shellcheck disable=SC2086 # INPUTS is a list of commits
+      if answer="$("$COSIGN" verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
+        --certificate-github-workflow-sha "$commit" "$ref" 2>/dev/null)"; then
+        verified="$commit"
+        break
+      fi
+    done < <(signing_commits $INPUTS)
+    [ -n "$verified" ] ||
+      refuse "$ref has no signature by $SIGNER made at a commit in this checkout's history. Nothing was changed"
+    digest="$(printf '%s' "$answer" | grep -o '"docker-manifest-digest":"sha256:[0-9a-f]\{64\}"' | sort -u | sed 's/.*"\(sha256:[0-9a-f]*\)"/\1/')" || true
+    case "$digest" in
+      sha256:*[!0-9a-f]*|'') refuse "the verifier named no single digest for $ref. Nothing was changed" ;;
+    esac
+    [ "${#digest}" -eq 71 ] || refuse "the verifier named no single digest for $ref. Nothing was changed"
+    echo "image-registry: $ref is $digest, signed at ${verified:0:12}"
+    pulls+=("$staging|$repo@$digest")
+  done <<< "$names"
+
+  for line in "${pulls[@]}"; do
+    ref="${line#*|}"
+    docker pull "$ref" >/dev/null || refuse "could not pull $ref. Nothing was named or started"
+  done
+
+  for line in "${pulls[@]}"; do
+    staging="${line%%|*}"
+    ref="${line#*|}"
+    image_facts "$staging"
+    image_platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$ref")" || refuse "cannot inspect $ref"
+    if [ "$image_platform" != "$platform" ]; then
+      echo "image-registry: $ref is for $image_platform; this host runs $platform" >&2
+      failures=$((failures + 1))
+    fi
+    while read -r label value; do
+      actual="$(docker image inspect -f "{{index .Config.Labels \"$label\"}}" "$ref")" || refuse "cannot inspect $ref"
+      if [ "$actual" != "$value" ]; then
+        echo "image-registry: $ref has $label=${actual:-<none>}; this checkout needs $value" >&2
+        failures=$((failures + 1))
+      fi
+    done <<< "$LABELS"
+  done
+  [ "$failures" -eq 0 ] ||
+    refuse "a published image is not this checkout's ($INNSEGL_DEPLOY_COMMIT); nothing was named or started"
+
+  for line in "${pulls[@]}"; do
+    staging="${line%%|*}"
+    ref="${line#*|}"
+    image_facts "$staging"
+    docker tag "$ref" "$FINAL"
+    echo "image-registry: $FINAL <- $ref (verified)"
+  done
+}
+
+# source: a host builds only when it named no registry, or when the operator
+# asks for a build by name (decision 5). Nothing else is a source.
+cmd_source() {
+  case "${INNSEGL_IMAGE_SOURCE:-}" in
+    build) echo build; return 0 ;;
+    '') ;;
+    *) refuse "INNSEGL_IMAGE_SOURCE is '$INNSEGL_IMAGE_SOURCE'; the only value is build" ;;
+  esac
+  if [ -n "${INNSEGL_IMAGE_REGISTRY:-}" ]; then echo registry; else echo build; fi
+}
+
+# prune: the images this registry gave an earlier update stay on the host by
+# digest. Those that are not one of the three in use are removed (decision
+# 8). A dirty checkout or no registry removes nothing, and an image a
+# container still uses is left by the runtime itself.
+cmd_prune() {
+  local staging ref id keep="" line
+  [ -n "${INNSEGL_IMAGE_REGISTRY:-}" ] || return 0
+  case "${INNSEGL_DEPLOY_COMMIT:-}" in
+    ''|*-dirty) echo "image-registry: the checkout is ${INNSEGL_DEPLOY_COMMIT:-unknown}; no image is removed"; return 0 ;;
+  esac
+  for staging in innsegl:bundle innsegl-api:bundle innsegl-backup:bundle; do
+    image_facts "$staging"
+    id="$(docker image inspect -f '{{.Id}}' "$FINAL" 2>/dev/null)" || continue
+    keep="$keep $id"
+  done
+  while read -r ref id; do
+    case "$ref" in
+      "$INNSEGL_IMAGE_REGISTRY"/innsegl@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-api@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-backup@sha256:*) ;;
+      *) continue ;;
+    esac
+    case " $keep " in *" $id "*) continue ;; esac
+    if docker rmi "$ref" >/dev/null 2>&1; then
+      echo "image-registry: removed $ref: it is no longer in use"
+    fi
+  done < <(docker images --digests --no-trunc --format '{{.Repository}}@{{.Digest}} {{.ID}}')
+}
+
 case "${1:-}" in
   names) cmd_names ;;
+  fetch) cmd_fetch ;;
+  source) cmd_source ;;
+  prune) cmd_prune ;;
   publish) shift; cmd_publish "$@" ;;
   *) usage ;;
 esac

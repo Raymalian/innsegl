@@ -113,3 +113,52 @@ func TestOPS221EveryCopyOfTheVerifierPinEqualsThePinFile(t *testing.T) {
 		}
 	}
 }
+
+// OPS-222 (PROPOSED for doc 07's TC-OPS; ADR-0087 decisions 4 and 5).
+//
+// Where a host's images come from, in order: they are already this
+// checkout's; a bundle; the registry when the host named one; a build only
+// when no registry is named or the operator asked for one by name. The
+// registry branch never builds, and the registry is read from the host's
+// settings file.
+func TestOPS222AHostThatNamedARegistryNeverBuildsUnlessAsked(t *testing.T) {
+	mk := deploytest.ReadFile(t, filepath.Join(deploytest.RepoRoot(t), "Makefile"))
+	images := deploytest.MakeRecipe(t, mk, "innsegl-images")
+
+	order := []string{
+		"scripts/image-bundle.sh current",
+		"scripts/image-bundle.sh find",
+		"scripts/image-bundle.sh load",
+		"scripts/image-registry.sh source",
+		"scripts/cosign-install.sh",
+		"scripts/image-registry.sh fetch",
+		"$(INNSEGL_COMPOSE) build",
+	}
+	at := -1
+	for _, want := range order {
+		i := strings.Index(images, want)
+		if i < 0 {
+			t.Fatalf("innsegl-images does not run %q", want)
+		}
+		if i < at {
+			t.Errorf("innsegl-images runs %q out of order", want)
+		}
+		at = i
+	}
+	registry := regexp.MustCompile(`(?s)registry\)(.*?);;`).FindStringSubmatch(images)
+	if registry == nil {
+		t.Fatal("innsegl-images has no registry branch")
+	}
+	if strings.Contains(registry[1], "build") || strings.Contains(registry[1], "|| true") {
+		t.Errorf("the registry branch builds, or goes on after a failure: %s", registry[1])
+	}
+	if !strings.Contains(registry[1], "COSIGN='$(COSIGN_BIN)'") {
+		t.Error("the registry branch does not verify with the cosign installed from the pin")
+	}
+	if !regexp.MustCompile(`(?m)^INNSEGL_IMAGE_REGISTRY \?= \$\(shell sed -n 's/\^INNSEGL_IMAGE_REGISTRY=//p' '\$\(COMPOSE_ENV_FILE\)'`).MatchString(mk) {
+		t.Error("INNSEGL_IMAGE_REGISTRY is not read from the host's settings file")
+	}
+	if strings.Contains(mk, "INNSEGL_IMAGE_SIGNER='") || strings.Contains(mk, "INNSEGL_IMAGE_ISSUER='") {
+		t.Error("the Makefile passes a signer or issuer; a host verifies against the fixed ones only")
+	}
+}

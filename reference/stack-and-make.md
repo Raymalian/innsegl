@@ -111,7 +111,7 @@ each one by digest. It is not one of a pull request's checks.
 `scripts/image-registry.sh` names them, one image per input commit:
 
 ```
-usage: image-registry.sh names | publish <file>
+usage: image-registry.sh names | publish <file> | fetch | source | prune
 
 <registry>/innsegl:<go commit>-<os>-<arch>
 <registry>/innsegl-api:<go commit>-<ui commit>-<os>-<arch>
@@ -120,11 +120,33 @@ usage: image-registry.sh names | publish <file>
 
 `publish` skips a name the verifier already accepts for the workflow's own
 identity, so a merge that changed none of an image's inputs builds nothing.
+Before the first push it runs `scripts/image-secrets-check.sh` on the three
+built images and pushes nothing when one holds a settings file, a password
+file, a private key or a `.git` directory.
 The build job cannot sign; the sign job checks nothing out and signs only a
 digest of one of the three images. cosign is installed from one pin,
 `scripts/cosign.pin`, by `scripts/cosign-install.sh <destination file>`,
-which refuses a file that does not match it. A host does not use these
-images yet: it still takes a bundle or builds.
+which refuses a file that does not match it.
+
+**A host that named a registry** takes its images in this order: they are
+already this checkout's; a bundle in `dist/`; the published images; and it
+stops when one is not published. It builds only with
+`make update INNSEGL_IMAGE_SOURCE=build`. To opt in, add one line to
+`deploy/compose/.env`:
+
+```
+INNSEGL_IMAGE_REGISTRY=ghcr.io/<org>/<name>
+```
+
+`scripts/image-registry.sh fetch` then, for each image: checks the name is
+published; verifies a signature made by this repository's image workflow on
+`main`, at a commit in the checkout's first-parent history; pulls by the
+digest that was verified; checks the platform and the labels; and only then
+gives it the name compose runs. The signer and issuer are fixed in the
+script. No setting changes them or skips a check, and a refusal never falls
+back to a build. cosign is installed into `.innsegl/tools/` from the pin.
+After a good update, pulled images no longer in use are removed
+(`scripts/image-registry.sh prune`).
 
 Signing is proved on both sides of the update (OPS-190, OPS-191, #587):
 `scripts/update-signing.sh before` runs the core's `innsegl signing-probe`
@@ -235,7 +257,9 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_WRITES_LOG_DIR`, `INNSEGL_WRITES_REPOS` | up-here | [`/harness-log`, empty] |
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
 | `INNSEGL_IMAGE_PLATFORM`, `INNSEGL_IMAGE_BUNDLE` | image-bundle, update | [`linux/amd64`, `dist/` for this commit] |
-| `INNSEGL_IMAGE_REGISTRY`, `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | where the images are (lower case, no scheme); the signing identity and its provider to look for; the verifier [`cosign`] |
+| `INNSEGL_IMAGE_REGISTRY` | update, image-publish | where the published images are (lower case, no scheme). Read from `deploy/compose/.env`. Unset: a host takes a bundle or builds |
+| `INNSEGL_IMAGE_SOURCE` | update | `build`: build on this host although a registry is named. No other value |
+| `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | the signing identity and its provider to look for; the verifier [`cosign`]. A host ignores the first two |
 | `INNSEGL_SUITE_SHARD`, `INNSEGL_SUITE_WEIGHTS` | `scripts/test-suite.sh packages` | `<i>/<n>` prints shard i of n of the suite and nothing else; CI runs the suite as four. Balanced by [`scripts/test-suite-weights.txt`]. Unset: the whole suite |
 | `INNSEGL_REKOR_PORT` | many | [`scripts/rekor-port.sh`, compose default `23000`] |
 | `INNSEGL_BIND` | compose | [`127.0.0.1`] |
@@ -309,7 +333,8 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 | `stack-mode.sh` | 5 | REFUSED: a live-named stack is running here |
 | `teardown-guard.sh` | 9 | REFUSED: would have destroyed a trust volume |
 | `image-bundle.sh` | 1 | refused (dirty tree, or a bundle that fails its checks); `current`: the images are not this checkout's |
-| `image-registry.sh` | 1 | refused (no registry named, capitals in it, a dirty commit) or a push failed |
+| `image-registry.sh` | 1 | refused (no registry named, capitals in it, a dirty commit) or a push failed; `fetch`: an image is not published, has no accepted signature, or is not this checkout's |
+| `image-secrets-check.sh` | 1 | an image holds something that looks like a secret, or could not be read |
 | `cosign-install.sh` | 1 | refused: no checksum for this platform, the download failed, or the file does not match the pin |
 | `update-step.sh unchanged` | 0, 1 | skip the step; run it |
 | `make update` | 2 | SPIRE or Rekor is not running |
@@ -334,10 +359,10 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
   `ledgerdb`, `objectstore`, `lifecycle` and `custody` so each package runs
   well inside `go test`'s ten-minute `-timeout` (`scripts/test-no-skips.sh`
   prints each package's runtime).
-- `test/deploy/imageworkflow_test.go` (OPS-220, OPS-221, PROPOSED: the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`)
+- `test/deploy/imageworkflow_test.go` (OPS-220 to OPS-222, PROPOSED: the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`; a host that named a registry never builds unless asked)
 - `test/deploy/referencedocs_test.go` (DOC-001, PROPOSED); `devpins_test.go` (OPS-196, PROPOSED: install hints name the CI pins)
 - `scripts/stack-mode-selftest.sh` (OPS-129), `innsegl-update-selftest.sh`,
-  `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
+  `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `image-secrets-check-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
   `test-suite-selftest.sh` (also the shards: every package in exactly one), `coverage-merge-selftest.sh`, `worktree-link-selftest.sh` (OPS-040, OPS-041),
   `codesign-cli-selftest.sh` (OPS-169, PROPOSED), `client-restart-selftest.sh`
   (OPS-170, PROPOSED), `link-bin-selftest.sh` (OPS-171, PROPOSED), `innsegl-migrate-selftest.sh` (OPS-168, PROPOSED, #560)
