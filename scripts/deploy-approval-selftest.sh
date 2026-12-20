@@ -32,6 +32,10 @@
 #                                           -> signed through that agent
 #           16. an agent named that is not a socket -> refused, no tag
 #   pager   17. the commit is shown without git's pager
+#   client  18. INNSEGL_APPROVAL_FOR=client reads the client's own approvers
+#               file; the host's check is not touched by it
+#           19. a client refuses a commit that is not approved
+#           20. any other role is a usage error
 #
 # USAGE
 #   scripts/deploy-approval-selftest.sh
@@ -232,6 +236,34 @@ if [ "$rc" = 1 ] && ! origin_has "$C6" && printf '%s' "$out" | grep -q 'not a so
   ok "16. an agent that is not a socket is refused"
 else
   bad "16. an agent that is not a socket is refused" "rc=$rc $out"
+fi
+
+# A workstation client has its own approvers file, so the check on what a
+# client pulls does not also gate a development stack on the same machine.
+# C6 is on origin and was never approved.
+git -C "$TMP/host" fetch -q origin main
+rm -f "$APPROVERS"
+mkdir -p "$TMP/home-host/.innsegl/client"
+printf 'held %s\n' "$(cut -d' ' -f1,2 < "$TMP/keys/held.pub")" > "$TMP/home-host/.innsegl/client/approvers"
+out="$(cd "$TMP/host" && HOME="$TMP/home-host" INNSEGL_APPROVAL_FOR=client "$APPROVAL" check "$C6" 2>&1)"; rc=$?
+out2="$(cd "$TMP/host" && HOME="$TMP/home-host" INNSEGL_APPROVAL_FOR=client "$APPROVAL" check "$C5" 2>&1)"; rc2=$?
+on_host check "$C6"
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'not enforced' && [ "$rc2" = 0 ] && printf '%s' "$out2" | grep -q 'is approved'; then
+  ok "18. a client's approvers file decides for a client, and does not gate the host"
+else
+  bad "18. a client's approvers file decides for a client, and does not gate the host" "host rc=$rc $out / client C5 rc=$rc2 $out2"
+fi
+out="$(cd "$TMP/host" && HOME="$TMP/home-host" INNSEGL_APPROVAL_FOR=client "$APPROVAL" check "$C6" 2>&1)"; rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'is not approved'; then
+  ok "19. a client refuses a commit that is not approved"
+else
+  bad "19. a client refuses a commit that is not approved" "rc=$rc $out"
+fi
+out="$(cd "$TMP/host" && HOME="$TMP/home-host" INNSEGL_APPROVAL_FOR=/tmp/other "$APPROVAL" check "$C6" 2>&1)"; rc=$?
+if [ "$rc" = 2 ]; then
+  ok "20. the role is host or client, never a path"
+else
+  bad "20. the role is host or client, never a path" "rc=$rc $out"
 fi
 
 # Measured 2026-12-20: on a terminal, the line that shows the commit opened

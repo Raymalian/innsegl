@@ -62,11 +62,13 @@ client-restart:
 	@scripts/client-restart.sh "$(CURDIR)/$(BINARY)"
 
 ## update-client: build, install and restart an enrolled workstation client
-##   Use PULL=1 to fast-forward the checkout first.
+##   Use PULL=1 to move the checkout forward first: to the newest approved
+##   commit on a workstation with a client approvers file (ADR-0089), else
+##   to the head of origin/main. One command updates the client.
 update-client:
 ifeq ($(PULL),1)
 	@echo "Updating the checkout…"
-	@git pull --ff-only --quiet
+	@scripts/client-pull.sh
 endif
 	@echo "Building the Innsegl client…"
 	@$(MAKE) --no-print-directory -s build-binary

@@ -26,8 +26,10 @@
 #   <name> <key type> <public key>
 #
 # It is outside the checkout, so no merge can change who may approve. When it
-# exists, approval is enforced; an empty file approves nobody. Nothing here
-# reads another path for it, and no setting turns the check off.
+# exists, approval is enforced; an empty file approves nobody. No setting
+# turns the check off. A workstation client's file is
+# $HOME/.innsegl/client/approvers, read when INNSEGL_APPROVAL_FOR=client
+# (scripts/client-pull.sh); nothing reads any other path.
 #
 # WHAT check REFUSES: no tag for the commit; a tag with no signature; a
 # signature by a key that is not in the file; and a signed tag for another
@@ -45,7 +47,14 @@
 
 set -euo pipefail
 
-APPROVERS="$HOME/.innsegl/approvers"
+# A host and a workstation client each have their own file, so the check on
+# what a client pulls does not also gate a development stack on the same
+# machine. The role picks one of two fixed paths; it is never a path itself.
+case "${INNSEGL_APPROVAL_FOR:-host}" in
+  host) APPROVERS="$HOME/.innsegl/approvers" ;;
+  client) APPROVERS="$HOME/.innsegl/client/approvers" ;;
+  *) echo "deploy-approval: INNSEGL_APPROVAL_FOR is host or client" >&2; exit 2 ;;
+esac
 
 refuse() {
   echo "deploy-approval: refused — $*" >&2

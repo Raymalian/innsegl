@@ -39,8 +39,10 @@ make update-client PULL=1
 ```
 
 `make update-client` builds, installs and restarts the enrolled client.
-`PULL=1` first fast-forwards the current branch. Omit it to use the current
-checkout. Enrollment and managed settings stay in place.
+`PULL=1` first moves the checkout forward with `scripts/client-pull.sh`: on a
+workstation with `~/.innsegl/client/approvers`, to the newest approved commit
+of `origin/main` and no further (see [deploy-approval.md](deploy-approval.md));
+otherwise to its head. Omit it to use the current checkout. Enrollment and managed settings stay in place.
 
 `make install-release` displays the source, destination and SHA-256 before
 asking for sudo. It verifies a private copy and renames the staged release

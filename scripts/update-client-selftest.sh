@@ -21,7 +21,10 @@ stub() {
 }
 stub "${checkout}/scripts/stack-mode.sh" 'if [ "$1" = mode ]; then echo live; fi'
 stub "${checkout}/deploy/compose/trust-volumes.sh" 'exit 0'
-stub "${top}/bin/git" 'if [ "$1" = pull ]; then echo "$*" >> "$CALLS"; exit "${PULL_RC:-0}"; fi'
+# PULL=1 moves the checkout with scripts/client-pull.sh, which goes only to
+# an approved commit; a bare `git pull` must never be what runs.
+stub "${top}/bin/git" 'if [ "$1" = pull ]; then echo "git $*" >> "$CALLS"; fi'
+stub "${checkout}/scripts/client-pull.sh" 'echo "client-pull" >> "$CALLS"; exit "${PULL_RC:-0}"'
 stub "${top}/bin/go" 'echo build >> "$CALLS"; exit "${BUILD_RC:-0}"'
 stub "${checkout}/scripts/codesign-cli.sh" 'echo "sign $1" >> "$CALLS"; echo "macOS code signature applied."; exit "${SIGN_RC:-0}"'
 stub "${checkout}/scripts/install-release.sh" 'echo "install ${INNSEGL_SHOW_INSTALL_COMMAND} $1" >> "$CALLS"; echo "Install Innsegl release"; exit "${INSTALL_RC:-0}"'
@@ -71,7 +74,7 @@ if [ "$(cat "${top}/output")" != "${expected_output}" ]; then
   cat "${top}/output" >&2
   exit 1
 fi
-check_make 0 "$(printf 'pull --ff-only --quiet\n%s' "${update}")" update-client PULL=1
+check_make 0 "$(printf 'client-pull\n%s' "${update}")" update-client PULL=1
 INSTALL_RC=1 check_make 2 "$(printf '%s\n%s' "${build}" "${install}")" update-client
 RESTART_RC=1 check_make 2 "${update}" update-client
-PULL_RC=1 check_make 2 'pull --ff-only --quiet' update-client PULL=1
+PULL_RC=1 check_make 2 'client-pull' update-client PULL=1

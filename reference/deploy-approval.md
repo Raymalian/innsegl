@@ -26,6 +26,14 @@ When the approver's machine cannot reach the host, the same two steps by
 hand: `make approve` on the approver's machine, then `innsegl-update` on the
 host.
 
+## Updating everything
+
+| Machine | One command | It does |
+|---|---|---|
+| approver's machine | `make deploy` | approve, then on the host: fetch, check the approval, verify commit signatures, fast-forward, update |
+| host, by hand | `innsegl-update` | the host half of the above |
+| workstation | `make update-client PULL=1` | fetch, move to the newest approved commit, build, install, restart the client |
+
 ## What passes the gate
 
 `make deploy-gate` refuses when the checked-out commit is not approved.
@@ -100,6 +108,7 @@ No setting turns the check off or names another approvers file.
 | Path | Where | Holds |
 |---|---|---|
 | `~/.innsegl/approvers` | host | who may approve, in git's allowed-signers format. Its existence turns the check on; an empty file approves nobody |
+| `~/.innsegl/client/approvers` | workstation | the same, for what `make update-client PULL=1` may move to (ADR-0091). It does not gate a stack started on that machine |
 | `refs/tags/deploy/<commit>` | repository | one signed tag per approved commit |
 
 ## Exit codes
@@ -115,6 +124,7 @@ No setting turns the check off or names another approvers file.
 
 - `scripts/deploy-approval-selftest.sh`: real signatures, every refusal driven, a key held by an agent
 - `scripts/deploy-selftest.sh`: the approval first, the host after
+- `scripts/client-pull-selftest.sh`: a client moves only to an approved commit
 - `scripts/innsegl-update-selftest.sh` cases 10 to 15
 - `scripts/verify-commit-here-selftest.sh`: the image, the mounts and the settings the verifier is run with
 - `scripts/update-selftest.sh`: the update stops before anything when the commit is not approved
