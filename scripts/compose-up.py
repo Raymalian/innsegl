@@ -191,7 +191,9 @@ def hash_tar(data):
     return h.hexdigest()
 
 
-def hash_path(path):
+def hash_path(path, skip_docs=False):
+    """skip_docs leaves Markdown out of a declared directory: a page beside
+    the configuration is not something a service or a step reads."""
     h = hashlib.sha256()
     if os.path.isfile(path):
         with open(path, "rb") as f:
@@ -200,6 +202,8 @@ def hash_path(path):
     for root, dirs, files in os.walk(path):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for fn in sorted(files):
+            if skip_docs and fn.endswith(".md"):
+                continue
             p = os.path.join(root, fn)
             rel = os.path.relpath(p, path)
             if os.path.islink(p):
@@ -208,6 +212,86 @@ def hash_path(path):
                 with open(p, "rb") as f:
                     h.update(b"f\0" + rel.encode() + b"\0" + hashlib.sha256(f.read()).digest())
     return h.hexdigest()
+
+
+RECIPE_PATH = re.compile(r"(?:scripts|deploy/compose)/[A-Za-z0-9_.][A-Za-z0-9_./-]*")
+RECIPE_SIBLING = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py)")
+
+
+def recipe_value(target):
+    """`recipe`: what a step runs, one entry a file (ADR-0092) — the recipe of
+    <target> as make renders it for an update step, the scripts that names,
+    and the scripts those name. A script is followed by the paths it names
+    under scripts/ and deploy/compose/, and by the scripts it names that sit
+    beside it. A self-test and a Markdown page are never followed: no step
+    runs one, and scripts name both in their comments.
+
+    The deployment gate is left out (`-o deploy-gate`): it decides whether
+    the step may run, not what the step does. INNSEGL_UPDATE_SHARED_DONE=1
+    is how the update runs a step, so that is the recipe rendered."""
+    p = subprocess.run(["make", "-n", "--no-print-directory", "-o", "deploy-gate",
+                        "INNSEGL_UPDATE_SHARED_DONE=1", target],
+                       cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        fail("recipe: make could not render %s: %s" % (target, p.stderr.decode(errors="replace").strip()[-300:]))
+    text = p.stdout.decode(errors="replace")
+    parts = {"recipe " + target: hashlib.sha256(text.encode()).hexdigest()}
+
+    def named(text, beside):
+        found = set()
+        for m in RECIPE_PATH.findall(text):
+            found.add(os.path.join(REPO, m.rstrip("./")))
+        if beside:
+            for m in RECIPE_SIBLING.findall(text):
+                found.add(os.path.join(beside, m))
+        return found
+
+    seen, todo = set(), sorted(named(text, None))
+    while todo:
+        path = os.path.realpath(todo.pop())
+        if path in seen or not os.path.isfile(path) or not path.startswith(REPO + os.sep):
+            continue
+        if path.endswith("-selftest.sh") or path.endswith(".md"):
+            continue
+        seen.add(path)
+        with open(path, "rb") as f:
+            body = f.read()
+        if b"\0" not in body[:4096]:
+            # A script names many others in its comments and runs none of
+            # them from there: comment lines are not followed.
+            code = "\n".join(line for line in body.decode(errors="replace").splitlines()
+                             if not line.lstrip().startswith("#"))
+            todo.extend(named(code, os.path.dirname(path)))
+    for path in sorted(seen):
+        parts["script " + os.path.relpath(path, REPO)] = hash_path(path)
+    return parts
+
+
+def fingerprint(parts):
+    h = hashlib.sha256()
+    for label in sorted(parts):
+        h.update(("%s\0%s\n" % (label, parts[label])).encode())
+    return h.hexdigest()
+
+
+def file_hashes(path, skip_docs=False):
+    """Each file under path with its own hash, as (path relative to the
+    checkout, hash): a step's inputs are named one file at a time, so an
+    update can say which one changed (ADR-0092)."""
+    if os.path.isfile(path):
+        return [(os.path.relpath(path, REPO), hash_path(path))]
+    out = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for fn in sorted(files):
+            if skip_docs and fn.endswith(".md"):
+                continue
+            p = os.path.join(root, fn)
+            if os.path.islink(p):
+                out.append((os.path.relpath(p, REPO), "link:" + os.readlink(p)))
+            else:
+                out.append((os.path.relpath(p, REPO), hash_path(p)))
+    return out
 
 
 def hash_volume(name, cache):
@@ -259,34 +343,45 @@ def current_labels(cfg):
 def step_state(cfg, ins, sargs):
     """`state`: the fingerprint of what an `up` of these services reads, and
     whether their long-running services are up. Prints one line."""
-    reads, named, take = [], [], False
+    reads, named, take, recipes, take_recipe = [], [], False, [], False
     for a in sargs:
         if take:
             reads.append(a)
             take = False
+        elif take_recipe:
+            recipes.append(a)
+            take_recipe = False
         elif a == "--reads":
             take = True
+        elif a == "--recipe":
+            take_recipe = True
         elif a.startswith("-"):
             fail("state: unknown flag %s" % a, 2)
         else:
             named.append(a)
     if take:
         fail("state: --reads needs a path", 2)
+    if take_recipe:
+        fail("state: --recipe needs a make target", 2)
     services = cfg.get("services") or {}
     for n in named:
         if n not in services:
             fail("state: no service %s in this project" % n, 2)
     closure = sorted(closure_of(cfg, named, False))
 
-    h = hashlib.sha256()
-    definition = {n: services[n] for n in closure}
+    parts = {}
+    for n in closure:
+        parts["service " + n] = hashlib.sha256(json.dumps(services[n], sort_keys=True).encode()).hexdigest()
     shared = {k: cfg.get(k) for k in ("volumes", "networks", "secrets", "configs")}
-    h.update(json.dumps([definition, shared], sort_keys=True).encode())
+    parts["definition shared"] = hashlib.sha256(json.dumps(shared, sort_keys=True).encode()).hexdigest()
+    for target in recipes:
+        parts.update(recipe_value(target))
     for path in reads:
         real = os.path.realpath(path)
         if not os.path.exists(real):
             fail("state: --reads %s is not there" % path)
-        h.update(("reads\0%s\0%s\n" % (path, hash_path(real))).encode())
+        for rel, value in file_hashes(real, skip_docs=True):
+            parts["file " + rel] = value
     # Every path of this checkout a service mounts, one-shots included: the
     # migrations a one-shot applies are read from here, not from an image.
     binds = set()
@@ -298,25 +393,34 @@ def step_state(cfg, ins, sargs):
             if (real == REPO or real.startswith(REPO + os.sep)) and os.path.exists(real):
                 binds.add(real)
     for real in sorted(binds):
-        h.update(("bind\0%s\0%s\n" % (os.path.relpath(real, REPO), hash_path(real))).encode())
+        for rel, value in file_hashes(real):
+            parts["file " + rel] = value
     images = sorted({services[n].get("image") or "" for n in closure} - {""})
     for image in images:
         p = docker("image", "inspect", "-f", "{{.Id}}", image, check=False)
-        ident = p.stdout.decode().strip() if p.returncode == 0 else "absent"
-        h.update(("image\0%s\0%s\n" % (image, ident)).encode())
+        parts["image " + image] = p.stdout.decode().strip() if p.returncode == 0 else "absent"
     cache = {}
     for svc in closure:
         for kind, ident, tgt in ins.get(svc, []):
             if kind == "volume":
-                h.update(("volume\0%s\0%s\0%s\n" % (svc, tgt, hash_volume(ident, cache))).encode())
+                parts["volume %s:%s" % (svc, tgt)] = hash_volume(ident, cache)
+
+    # One line an input, for update-step.sh to say which one changed.
+    detail = os.environ.get("INNSEGL_STATE_DETAIL")
+    if detail:
+        os.makedirs(os.path.dirname(detail) or ".", exist_ok=True)
+        with open(detail, "w") as f:
+            for label in sorted(parts):
+                f.write("%s %s\n" % (parts[label], label))
 
     project = cfg.get("name") or ""
-    down = []
+    down, instances = [], {}
     for svc in closure:
         if not long_running(services[svc]):
             continue
         ids = docker("ps", "-a", "-q", "--filter", "label=com.docker.compose.project=" + project,
                      "--filter", "label=com.docker.compose.service=" + svc).stdout.decode().split()
+        instances[svc] = ids[0] if ids else "none"
         if not ids:
             down.append(svc)
             continue
@@ -326,11 +430,22 @@ def step_state(cfg, ins, sargs):
             down.append(svc)
     for svc in down:
         say("%s is not up" % svc)
-    print("%s %s" % (h.hexdigest(), "unsettled" if down else "settled"))
+    # The long-running containers there are now: update-step.sh compares
+    # them before and after a step to say whether the step replaced one.
+    running = os.environ.get("INNSEGL_STATE_RUNNING")
+    if running:
+        os.makedirs(os.path.dirname(running) or ".", exist_ok=True)
+        with open(running, "w") as f:
+            for svc in sorted(instances):
+                f.write("%s %s\n" % (svc, instances[svc]))
+    print("%s %s" % (fingerprint(parts), "unsettled" if down else "settled"))
     return 0
 
 
 def main(argv):
+    if len(argv) == 2 and argv[0] == "recipe":
+        print(fingerprint(recipe_value(argv[1])))
+        return 0
     modes = [(argv.index(m), m) for m in ("up", "list", "state") if m in argv]
     if not modes:
         fail("usage: compose-up.py <compose args...> up|list|state [args...]", 2)

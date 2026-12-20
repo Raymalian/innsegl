@@ -1597,8 +1597,12 @@ services:
       # repository for the reason the migrations are: a copy is a thing that
       # drifts. backup-ledger.sh resolves its gate relative to its own parent,
       # so these two paths are what make /innsegl the repository root it sees.
-      - ../../scripts:/innsegl/scripts:ro
-      - ../../runbooks:/innsegl/runbooks:ro
+      # The two files, not their directories (ADR-0092, OPS-226): mounting
+      # all of scripts/ and runbooks/ made every other script and every
+      # runbook page a start-read input of this service, and it was
+      # recreated on each change to any of them.
+      - ../../scripts/backup-ledger.sh:/innsegl/scripts/backup-ledger.sh:ro
+      - ../../runbooks/verify-rebuilt-index.sh:/innsegl/runbooks/verify-rebuilt-index.sh:ro
       - innsegl-backups:/backups
       # A host folder, ~/innsegl-backups unless INNSEGL_BACKUP_HOST_DIR says
       # otherwise. It must be writable by uid 1000 (the user above); when it is

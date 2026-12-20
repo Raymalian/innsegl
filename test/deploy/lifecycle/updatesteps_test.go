@@ -203,6 +203,11 @@ volumes:
 	if got, _ := state(); got != base {
 		t.Fatal("putting the declared file back did not put the fingerprint back")
 	}
+	// A page beside the configuration is not an input (ADR-0092).
+	deploytest.WriteFile(t, filepath.Join(reads, "README.md"), "a page\n")
+	if got, _ := state(); got != base {
+		t.Error("a Markdown file under a declared path moved the fingerprint")
+	}
 	// A path of this checkout that a one-shot of the step mounts.
 	deploytest.WriteFile(t, filepath.Join(mounted, "0002.sql"), "two\n")
 	if got, _ := state(); got == base {
@@ -440,11 +445,11 @@ func TestOPS219TheStepsDeclareWhatIsThereAndAskTheirOwnComposeCommand(t *testing
 		if !strings.Contains(up, pair.command+" up ") {
 			t.Errorf("%s does not run `%s up`", pair.up, pair.command)
 		}
-		if !strings.Contains(state, pair.command+" $(UPDATE_STATE)") {
-			t.Errorf("%s does not run `%s $(UPDATE_STATE)`: it must be the step's own command", pair.state, pair.command)
+		if !strings.Contains(state, pair.command+" $(call UPDATE_STATE,"+pair.up+")") {
+			t.Errorf("%s does not run `%s $(call UPDATE_STATE,%s)`: it must be the step's own command and recipe", pair.state, pair.command, pair.up)
 		}
 	}
-	if !strings.Contains(deploytest.MakeRecipe(t, mk, "fulcio-ca-state"), "$(UPDATE_STATE)") {
+	if !strings.Contains(deploytest.MakeRecipe(t, mk, "fulcio-ca-state"), "$(call UPDATE_STATE,fulcio-file-ca-up)") {
 		t.Error("fulcio-ca-state does not ask for the state")
 	}
 }

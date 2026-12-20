@@ -73,7 +73,18 @@ for a in "$@"; do
 done
 echo "$targets" >> "$CALLS"
 case "$targets" in
-  *-state) echo "${STATE:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef settled}" ;;
+  *-state)
+    # The step's long-running containers: the same ones each time, unless
+    # REPLACES names this state target, and then other ones on every call.
+    if [ -n "${INNSEGL_STATE_RUNNING:-}" ]; then
+      mkdir -p "$(dirname "$INNSEGL_STATE_RUNNING")"
+      if [ "${REPLACES:-}" = "$targets" ]; then
+        echo "svc $(wc -l < "$CALLS")" > "$INNSEGL_STATE_RUNNING"
+      else
+        echo "svc 1" > "$INNSEGL_STATE_RUNNING"
+      fi
+    fi
+    echo "${STATE:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef settled}" ;;
 esac
 if [ "${FAIL_TARGET:-}" = "$targets" ]; then exit 1; fi
 SH
@@ -104,7 +115,10 @@ inspect="${list}"$'\ninspect core'
 # With nothing recorded: the shared work once, then each step asked for its
 # state only while no step has run, run, and its state taken to record it.
 shared="${inspect}"$'\nsigning before\ninnsegl-trust-volumes innsegl-images'
-sequence="${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state'
+# Every step with no record: each is asked for its state, runs, and is asked
+# again to record it. A step that replaced nothing does not decide for the
+# next one (ADR-0092), so each is asked first.
+sequence="${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-state\nrekor-log-up\nrekor-log-state\nfulcio-ca-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-state\ninnsegl-here-services\ninnsegl-here-state'
 APPROVAL_RC=1 check_update 'stop before anything when the commit is not approved' prior prior 2 \
   'approval check HEAD' 'Error'
 DOCKER_DOWN=1 check_update 'show a compact missing-socket error' prior prior 2 "${list}" 'Cause    Docker socket is missing.'
@@ -122,7 +136,7 @@ if ! grep -q 'Run make start' "${top}/output"; then
 fi
 AFTER_RC=1 check_update 'keep the marker after signing fails' prior prior 2 "${sequence}"$'\nsigning after 0' 'checkout is current'
 FAIL_TARGET=rekor-log-up check_update 'stop after a service update fails' prior prior 2 \
-  "${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-up' 'checkout is current'
+  "${shared}"$'\nspire-services-state\nspire-services-up\nspire-services-state\nrekor-log-state\nrekor-log-up' 'checkout is current'
 if [ -e "${steps}/log" ] || [ ! -e "${steps}/spire" ]; then
   echo 'FAIL a step that failed left a record, or the one before it left none' >&2
   failures=$((failures + 1))
@@ -139,9 +153,19 @@ check_update 'record every step on a first run' prior current 0 "${sequence}"$'\
 KEEP_STEPS=1 check_update 'skip every step whose state is the recorded one' prior current 0 "${skipped}" \
   'nothing a step reads has changed'
 printf 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n' > "${steps}/ca"
-KEEP_STEPS=1 check_update 'run a changed step and each one after it' prior current 0 \
+# ADR-0092. A step that ran and replaced no container leaves the step after
+# it to its own state; one that replaced a container makes it run.
+KEEP_STEPS=1 check_update 'run a changed step, and not the one after it when nothing was replaced' prior current 0 \
+  "${shared}"$'\nspire-services-state\nrekor-log-state\nfulcio-ca-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-state\nsigning after 0' \
+  'ca: what it reads has changed'
+if grep -q 'innsegl: a step before it' "${top}/output"; then
+  echo 'FAIL a step that replaced nothing made the step after it run' >&2
+  failures=$((failures + 1))
+fi
+printf 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n' > "${steps}/ca"
+KEEP_STEPS=1 REPLACES=fulcio-ca-state check_update 'run the step after one that replaced a service' prior current 0 \
   "${shared}"$'\nspire-services-state\nrekor-log-state\nfulcio-ca-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state\nsigning after 0' \
-  'innsegl: a step before it ran'
+  'innsegl: a step before it replaced a service'
 KEEP_STEPS=1 STATE='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef unsettled' \
   check_update 'run a step with a service down' prior current 0 "${sequence}"$'\nsigning after 0' 'spire: a service of it is not up'
 if [ -e "${steps}/spire" ]; then
