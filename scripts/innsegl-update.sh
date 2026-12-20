@@ -51,20 +51,18 @@
 #   INNSEGL_UPDATE_STATE_DIR    where `previous`, `history` and `update.log`
 #                               live. Default: $HOME/.innsegl-update
 #   INNSEGL_UPDATE_VERIFY_CMD   the verifier, without the commit argument.
-#                               Default: `go run ./cmd/innsegl verify`. Success
-#                               means its OUTPUT contains `VERDICT: VERIFIED` —
-#                               not its exit status, because `go run` collapses
-#                               the verifier's own tri-state exit codes into a
-#                               single "exit status 1" on stderr (see
-#                               scripts/verify-branch.sh for the measurement).
+#                               Default: scripts/verify-commit-here.sh,
+#                               which runs the image of the running core, so
+#                               the host needs no Go toolchain. Success means
+#                               its OUTPUT contains `VERDICT: VERIFIED`.
 #   INNSEGL_UPDATE_DEPLOY_CMD   the redeploy command. Default:
 #                               `make update`, which restarts only what
 #                               changed (ADR-0088). INNSEGL_SPIRE_JWT_ISSUER
 #                               is set to http://spire-oidc:8080 for it when
 #                               it is not already set.
-#   INNSEGL_FULCIO_URL,
-#   INNSEGL_REKOR_URL           read by the verifier itself, exactly as
-#                               `innsegl verify` reads them everywhere else.
+#
+# The default verifier takes the certificate authority, the log and the trust
+# history from the running core, so nothing is set in the operator's shell.
 #
 # WHY --check DOES NOT RUN THE GATES BELOW. It fetches and prints a diff; it
 # is not a dry run of the gates, because a preview that can be wrong about
@@ -103,7 +101,7 @@ DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make update}"
 # The approval check is this checkout's own copy: the one already deployed,
 # not the one in the commits being judged.
 APPROVAL="$(resolve_self)/scripts/deploy-approval.sh"
-VERIFY_CMD="${INNSEGL_UPDATE_VERIFY_CMD:-go run ./cmd/innsegl verify}"
+VERIFY_CMD="${INNSEGL_UPDATE_VERIFY_CMD:-$(resolve_self)/scripts/verify-commit-here.sh}"
 SPIRE_ISSUER="${INNSEGL_SPIRE_JWT_ISSUER:-http://spire-oidc:8080}"
 
 # --- args --------------------------------------------------------------------
@@ -190,7 +188,7 @@ confirm_or_abort() {
 print_change() {
   local from="$1" to="$2"
   echo "  commits:"
-  git -C "$REPO" log --reverse --pretty='    %h  %s' "$from..$to"
+  git -C "$REPO" --no-pager log --reverse --pretty='    %h  %s' "$from..$to"
   echo "  files touched:"
   git -C "$REPO" diff --name-only "$from" "$to" | sed 's/^/    /'
 }

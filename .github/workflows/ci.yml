@@ -502,6 +502,11 @@ jobs:
       # and a host that is not named is refused. Hermetic: ssh is a fake.
       - name: a deployment approves first and updates the host after
         run: ./scripts/deploy-selftest.sh
+      # A host that takes published images holds no Go toolchain: the update
+      # verifies a commit with the running core's image. Hermetic: docker is
+      # a fake.
+      - name: a host verifies a commit with the image it already runs
+        run: ./scripts/verify-commit-here-selftest.sh
       # ADR-0087 decision 7. The verifier is installed from one pin, and a
       # file that does not match it is never left in place. Hermetic.
       - name: the verifier is installed from its pin or not at all

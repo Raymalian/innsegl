@@ -31,6 +31,7 @@
 #               INNSEGL_APPROVER_AGENT, and only the public half is a file
 #                                           -> signed through that agent
 #           16. an agent named that is not a socket -> refused, no tag
+#   pager   17. the commit is shown without git's pager
 #
 # USAGE
 #   scripts/deploy-approval-selftest.sh
@@ -231,6 +232,14 @@ if [ "$rc" = 1 ] && ! origin_has "$C6" && printf '%s' "$out" | grep -q 'not a so
   ok "16. an agent that is not a socket is refused"
 else
   bad "16. an agent that is not a socket is refused" "rc=$rc $out"
+fi
+
+# Measured 2026-12-20: on a terminal, the line that shows the commit opened
+# git's pager, and the approval waited behind it until the pager was closed.
+if ! grep -v '^ *#' "$APPROVAL" | grep -E 'git( -C [^ ]+)? (log|show|diff)' | grep -qv -- '--no-pager'; then
+  ok "17. nothing the approval shows goes through a pager"
+else
+  bad "17. nothing the approval shows goes through a pager"
 fi
 
 echo "$pass passed, $fail failed"
