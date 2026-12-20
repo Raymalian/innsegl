@@ -179,19 +179,21 @@ publish_parent_id() {
 register_oidc() {
   local parent="$1"
 
-  if entry_exists "${OIDC_SPIFFE_ID}"; then
-    log "entry already present: ${OIDC_SPIFFE_ID}"
-    spire entry show -spiffeID "${OIDC_SPIFFE_ID}"
-    return 0
-  fi
+  local existing
+  existing="$(spire entry show -spiffeID "${OIDC_SPIFFE_ID}" 2>/dev/null || true)"
 
   # ------------------------------------------------------------------
   # Selector material for spire-oidc, derived from the running container and
   # the pinned image rather than typed in — a hand-copied digest is a digest
   # that goes stale and gets "fixed" by deleting the selector.
   # ------------------------------------------------------------------
-  docker inspect "${OIDC_CONTAINER}" >/dev/null 2>&1 \
-    || fail "${OIDC_CONTAINER} is not running; selectors are read from it"
+  if ! docker inspect "${OIDC_CONTAINER}" >/dev/null 2>&1; then
+    if grep -q '^Entry ID' <<<"${existing}"; then
+      log "entry already present: ${OIDC_SPIFFE_ID} (${OIDC_CONTAINER} is not running, so it was not compared)"
+      return 0
+    fi
+    fail "${OIDC_CONTAINER} is not running; selectors are read from it"
+  fi
 
   local image_config_digest
   image_config_digest="$(docker inspect --format '{{.Image}}' "${OIDC_CONTAINER}")"
@@ -202,6 +204,41 @@ register_oidc() {
   WORK="$(mktemp -d)"
   docker cp "${OIDC_CONTAINER}:/opt/spire/bin/oidc-discovery-provider" "${WORK}/oidc" >/dev/null
   binary_sha="$(sha256_of "${WORK}/oidc")"
+
+  # ------------------------------------------------------------------
+  # ONE ENTRY, AND IT IS THE RUNNING PROVIDER'S (#754). The image is pinned by
+  # a digest that names every CPU architecture's build, so the digest is the
+  # same on two hosts and the binary is not. Measured 2026-12-20: a server
+  # whose data came from a host of the other architecture held an entry for
+  # that host's binary, which nothing here can match, beside the one for
+  # this host's. "An entry exists" is therefore not the question. Each entry
+  # is compared with the running workload; the first that matches is kept,
+  # and the rest are removed after a matching one is known to exist.
+  # ------------------------------------------------------------------
+  local verdicts keep="" drop="" id verdict
+  verdicts="$(awk -v sha="unix:sha256:${binary_sha}" -v img="docker:image_config_digest:${image_config_digest}" '
+    function flush() { if (id != "") print id, ((s && i) ? "current" : "stale"); id = ""; s = 0; i = 0 }
+    /^Entry ID *:/ { flush(); id = $NF }
+    /^Selector *:/ { if ($NF == sha) s = 1; if ($NF == img) i = 1 }
+    END { flush() }' <<<"${existing}")"
+  while read -r id verdict; do
+    [ -n "${id}" ] || continue
+    if [ "${verdict}" = current ] && [ -z "${keep}" ]; then keep="${id}"; else drop="${drop} ${id}"; fi
+  done <<<"${verdicts}"
+
+  if [ -n "${keep}" ]; then
+    log "entry already present and current: ${OIDC_SPIFFE_ID}"
+  else
+    create_oidc_entry "${parent}" "${binary_sha}" "${image_config_digest}"
+  fi
+  for id in ${drop}; do
+    log "removing entry ${id} of ${OIDC_SPIFFE_ID}: it is not the running provider's, or it is a second one"
+    spire entry delete -entryID "${id}" >/dev/null
+  done
+}
+
+create_oidc_entry() {
+  local parent="$1" binary_sha="$2" image_config_digest="$3"
 
   log "creating ${OIDC_SPIFFE_ID}"
   # Five selectors, all of which must match (SPIRE ANDs them).
@@ -228,7 +265,7 @@ register_oidc() {
     -selector "docker:label:dev.innsegl.component:oidc-discovery-provider" \
     -selector "docker:image_id:$(docker inspect --format '{{.Config.Image}}' "${OIDC_CONTAINER}")" \
     -x509SVIDTTL 1800 \
-    -jwtSVIDTTL 300
+    -jwtSVIDTTL 300 >/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -249,7 +286,6 @@ register_mcp() {
   if ! docker image inspect "${CORE_IMAGE}" >/dev/null 2>&1; then
     if entry_exists "${MCP_SPIFFE_ID}"; then
       log "entry already present: ${MCP_SPIFFE_ID}"
-      spire entry show -spiffeID "${MCP_SPIFFE_ID}"
       return 0
     fi
     log "SKIPPING ${MCP_SPIFFE_ID}: the image ${CORE_IMAGE} is not built yet."
@@ -270,8 +306,8 @@ register_mcp() {
   # forever with a message about the Workload API rather than about an entry
   # somebody needs to replace.
   #
-  # spire-oidc has no equivalent case: its image is pinned by digest upstream
-  # and does not move. So the freshness check lives here and only here.
+  # spire-oidc's entry is compared with the running provider too, for another
+  # reason: see register_oidc.
   # ------------------------------------------------------------------
   local existing existing_id
   existing="$(spire entry show -spiffeID "${MCP_SPIFFE_ID}" 2>/dev/null || true)"
@@ -279,7 +315,6 @@ register_mcp() {
   if [ -n "${existing_id}" ]; then
     if grep -q "docker:image_config_digest:${image_config_digest}" <<<"${existing}"; then
       log "entry already present and current: ${MCP_SPIFFE_ID}"
-      spire entry show -spiffeID "${MCP_SPIFFE_ID}"
       return 0
     fi
     log "the ${MCP_SPIFFE_ID} entry names a different build of ${CORE_IMAGE}; replacing it"

@@ -48,7 +48,9 @@ case "$1" in
     echo 'innsegl-spire-server'
     [ "${REKOR_DOWN:-0}" = 1 ] || echo 'innsegl-sigstore-rekor' ;;
   inspect)
-    echo 'inspect core' >> "$CALLS"
+    # The update also asks about each container a step recorded as running;
+    # only the question about the core is part of a case's expected calls.
+    case "$4" in *-core) echo 'inspect core' >> "$CALLS" ;; esac
     if [ "${CORE_DOWN:-0}" = 1 ]; then echo 'exited restarting=false'; else echo 'running restarting=false'; fi ;;
   image) [ "$2" = prune ] || { printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1; } ;;
   *) printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1 ;;
@@ -173,6 +175,11 @@ if [ -e "${steps}/spire" ]; then
   failures=$((failures + 1))
 fi
 KEEP_STEPS=1 check_update 'run every step when asked to' prior current 0 \
+  "${shared}"$'\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state\nsigning after 0' \
+  'spire: FULL=1' FULL=1
+# FULL=1 means every step, at the deployed commit too: it is what an operator
+# reaches for when the stack is not as the record says.
+KEEP_STEPS=1 check_update 'run every step when asked to, at the deployed commit' current current 0 \
   "${shared}"$'\nspire-services-up\nspire-services-state\nrekor-log-up\nrekor-log-state\nfulcio-file-ca-up\nfulcio-ca-state\ninnsegl-here-services\ninnsegl-here-state\nsigning after 0' \
   'spire: FULL=1' FULL=1
 check_update 'skip an up-to-date stack' current current 0 "${inspect}" 'already up to date'
