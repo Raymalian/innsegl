@@ -182,10 +182,25 @@ HEAD1="$(git -C "$C1" rev-parse main)"
 S1="$TMP/state1"
 : > "$DEPLOY_CALLS"; : > "$VERIFY_CALLS"
 run_update "$C1" "$S1" --yes
-if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 0 ] && [ "$(git -C "$C1" rev-parse main)" = "$HEAD1" ]; then
-  ok "nothing new: exit 0, no deploy"
+# No new commit is not "nothing to do": the host's settings may have changed
+# since the last update, or a service may have stopped. MEASURED on a running
+# host: three settings added to the compose .env were not applied, because
+# the update stopped at "no new commits". The deploy command decides, and
+# says "already up to date" itself when there is nothing to apply.
+if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 1 ] && [ "$(git -C "$C1" rev-parse main)" = "$HEAD1" ] &&
+   [ ! -e "$S1/previous" ] && printf '%s' "$RUN_OUT" | grep -q 'no new commits' &&
+   printf '%s' "$RUN_OUT" | grep -q 'settings'; then
+  ok "nothing new: the checkout stays, no previous commit is recorded, and the deployment is checked against its settings"
 else
-  bad "nothing new: exit 0, no deploy" "status=$RUN_STATUS deploys=$(ncalls "$DEPLOY_CALLS")
+  bad "nothing new: the checkout stays, no previous commit is recorded, and the deployment is checked against its settings" "status=$RUN_STATUS deploys=$(ncalls "$DEPLOY_CALLS")
+$RUN_OUT"
+fi
+: > "$DEPLOY_CALLS"
+run_update "$C1" "$S1" --check
+if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 0 ]; then
+  ok "nothing new, --check: reports and deploys nothing"
+else
+  bad "nothing new, --check: reports and deploys nothing" "status=$RUN_STATUS deploys=$(ncalls "$DEPLOY_CALLS")
 $RUN_OUT"
 fi
 

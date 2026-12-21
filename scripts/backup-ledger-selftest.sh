@@ -992,6 +992,25 @@ cp "${workdir}/remote-credentials" "${up_box}/.credentials"
 out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
 [ "${rc}" -eq 0 ] && [ "$(tr '\n' ' ' < "${up_st}/uploaded")" = "innsegl-20300102T000000Z.dump.age innsegl-20300103T000000Z.dump.age " ]
 check "BAK-013 the list forgets what the backup has removed from the outbox" $? "rc=${rc} $(cat "${up_st}/uploaded" 2>&1)"
+# The loop says when it tries again. MEASURED on a running host: the
+# freshness report kept showing a failure from 15 minutes earlier, with no
+# sign that a retry was a few minutes away, and read as broken while the
+# uploader was only waiting.
+queue 20300104T000000Z
+: > "${workdir}/up-fails"
+before="$(date -u +%s)"
+# shellcheck disable=SC2086
+( run_upload "${up_box}" "${up_st}" ${up_args} --every 5 >/dev/null 2>&1 ) &
+loop=$!
+i=0; while [ ! -e "${up_st}/.next-attempt" ] && [ "${i}" -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+next="$(cat "${up_st}/.next-attempt" 2>/dev/null || true)"
+case "${next}" in ''|*[!0-9]*) g=1 ;; *) [ "${next}" -gt "${before}" ] && [ "${next}" -le "$((before + 30))" ] && g=0 || g=1 ;; esac
+check "BAK-013 a failed pass in the loop records when the next one is" "${g}" "next=${next} before=${before}"
+rm -f "${workdir}/up-fails"
+i=0; while [ -e "${up_st}/.next-attempt" ] && [ "${i}" -lt 80 ]; do sleep 0.25; i=$((i + 1)); done
+[ ! -e "${up_st}/.next-attempt" ]
+check "BAK-013 a pass that succeeds removes the record of a retry" $? "$(cat "${up_st}/.next-attempt" 2>&1)"
+pkill -TERM -P "${loop}" 2>/dev/null || true; wait "${loop}" 2>/dev/null || true
 unset UPLOAD_PATH
 
 printf '\n-- BAK-014: the uploader has no route out but the gate, and the gate passes one host --\n'

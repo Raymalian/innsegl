@@ -204,10 +204,15 @@ wait_for="${every}"
 while :; do
   if one_pass; then
     wait_for="${every}"
+    rm -f -- "${state}/.next-attempt" 2>/dev/null || true
   else
     wait_for=$((wait_for * 2))
     [ "${wait_for}" -le "${retry_max}" ] || wait_for="${retry_max}"
     log "next attempt in ${wait_for}s"
+    # When that is, for the freshness report: a failure it shows is as old
+    # as the last attempt, and reads as broken while this is only waiting.
+    { printf '%s\n' "$(( $(date -u +%s) + wait_for ))" >"${state}/.next-attempt.$$" &&
+        mv -- "${state}/.next-attempt.$$" "${state}/.next-attempt"; } 2>/dev/null || true
   fi
   sleep "${wait_for}" &
   wait $! || true

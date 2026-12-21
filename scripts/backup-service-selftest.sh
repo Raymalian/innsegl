@@ -516,7 +516,23 @@ else
   else
     bad "ADR-0095-e an upload that failed is reported with its reason and fails" "exit ${rc}: ${out}"
   fi
-  rm -f "${VOL}/.remote-upload" "${VOL}/.remote-copy"
+  # A failure is shown with what happens next: the uploader retries by
+  # itself, and a report that hides that reads as broken while it waits.
+  printf '%s\n' "$((NOW + 300))" >"${VOL}/.next-attempt"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*COPY FAILED.*403.*the uploader tries again in 5m"; then
+    ok "ADR-0095-f a failed upload says when the uploader tries again"
+  else
+    bad "ADR-0095-f a failed upload says when the uploader tries again" "exit ${rc}: ${out}"
+  fi
+  printf '%s\n' "$((NOW - 3600))" >"${VOL}/.next-attempt"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*COPY FAILED.*its retry is overdue"; then
+    ok "ADR-0095-g a retry that is overdue is said, with the service to look at"
+  else
+    bad "ADR-0095-g a retry that is overdue is said, with the service to look at" "exit ${rc}: ${out}"
+  fi
+  rm -f "${VOL}/.remote-upload" "${VOL}/.remote-copy" "${VOL}/.next-attempt"
 fi
 
 if printf '%s' "${block}" | grep -qE 'INNSEGL_BACKUP_HOST_DIR' \
@@ -542,6 +558,36 @@ if printf '%s' "${start_recipe}" | grep -qE '^[^#]*backup-freshness'; then
 else
   ok "RM-190-f make start does not call backup-freshness (a fresh install has no backup yet)"
 fi
+
+# A host folder the services cannot write is said at start and at update.
+# MEASURED on a running host: the backup's host folder had been created by
+# the runtime, owned by root. `mkdir -p` passed over it in silence, and no
+# verified backup was copied to the host for as long as nobody ran the
+# freshness report.
+hd="$(mktemp -d)"
+out="$("${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
+if [ "${rc}" -eq 0 ] && [ -d "${hd}/a" ] && [ -d "${hd}/b/c" ] && [ -z "${out}" ]; then
+  ok "HOST-DIRS-a folders that are missing are made, and nothing is said"
+else
+  bad "HOST-DIRS-a folders that are missing are made, and nothing is said" "exit ${rc}: ${out}"
+fi
+chmod 555 "${hd}/a"
+out="$("${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "WARNING.*${hd}/a" &&
+   printf '%s' "${out}" | grep -q 'chown' && ! printf '%s' "${out}" | grep -q "${hd}/b/c"; then
+  ok "HOST-DIRS-b a folder that cannot be written is named with the fix, and nothing is blocked"
+else
+  bad "HOST-DIRS-b a folder that cannot be written is named with the fix, and nothing is blocked" "exit ${rc}: ${out}"
+fi
+chmod 755 "${hd}/a"; rm -rf "${hd}"
+for target in innsegl-here-services innsegl-backup; do
+  recipe="$(sed -n "/^${target}:/,/^[a-z#]/p" "${ROOT}/Makefile")"
+  if printf '%s' "${recipe}" | grep -q 'scripts/host-dirs.sh'; then
+    ok "HOST-DIRS-c ${target} makes its host folders through host-dirs.sh"
+  else
+    bad "HOST-DIRS-c ${target} makes its host folders through host-dirs.sh" "the recipe does not call it"
+  fi
+done
 
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 [ "${fail}" -eq 0 ]

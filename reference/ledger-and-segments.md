@@ -185,6 +185,7 @@ scripts/backup-egress.sh [--endpoint URL] [--port N] [--print]
 | `innsegl-canary` | the canary on demand (profile `canary`) |
 | volume `innsegl-canary-status` | the scheduled canary's last result; written by whichever container runs the sealer, read by `innsegl-core` |
 | `innsegl-backup`, volume `innsegl-backups` | scheduled ledger backup |
+| host folder `~/innsegl-backups` (`INNSEGL_BACKUP_HOST_DIR`) | a copy of each verified backup. Made by `make start` and `make update` as the user running them; if it exists and that user cannot write it, both print a `WARNING` with the `chown` that fixes it, and the stack starts all the same |
 | `innsegl-backup-upload`, `innsegl-backup-egress` | the uploader of the encrypted copy and its egress gate (ADR-0095) |
 | volume `innsegl-backup-outbox` | encrypted dumps waiting for the bucket; written by `innsegl-backup`, read by `innsegl-backup-upload` |
 | volume `innsegl-backup-upload-state` | what the uploader has put, and its verdict; written by `innsegl-backup-upload`, read by `innsegl-backup` |

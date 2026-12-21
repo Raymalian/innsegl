@@ -187,7 +187,7 @@ When `remote copy` is not ok:
 
 | It says | Look at |
 |---|---|
-| `COPY FAILED` | the reason on the line. `docker logs innsegl-backup-upload` has each attempt, `docker logs innsegl-backup-egress` each connection it passed or refused |
+| `COPY FAILED` | the reason on the line, and when the uploader tries again: it retries by itself, at most 15 minutes apart, so the failure shown is as old as its last attempt. "its retry is overdue" means the uploader is not running. `docker logs innsegl-backup-upload` has each attempt, `docker logs innsegl-backup-egress` each connection it passed or refused |
 | `NOT UPLOADED` | whether `innsegl-backup-upload` is running |
 | `BEHIND` | the same two logs: an older backup is in the bucket and the newest is not |
 
