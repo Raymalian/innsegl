@@ -4,6 +4,7 @@ package dockertest
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -207,28 +208,37 @@ func TestFreeHostPortNeverHandsOutAPortTwiceInOneProcess(t *testing.T) {
 // portHolderDraws leaves room in the band for both processes of the test.
 const portHolderDraws = 800
 
-// TestPortHolder is the other process of the test below, not a test: it
-// draws ports, prints them, and holds them until its stdin closes.
-func TestPortHolder(t *testing.T) {
-	if os.Getenv("INNSEGL_TEST_PORT_HOLDER") == "" {
-		t.Skip("run by TestFreeHostPortNeverHandsOutAPortAnotherProcessHolds")
+// TestMain runs the other process of the two-process test below when it is
+// asked to; otherwise it runs the tests. Not a test of its own: a test that
+// skipped itself would read as a missing dependency.
+func TestMain(m *testing.M) {
+	if os.Getenv("INNSEGL_TEST_PORT_HOLDER") != "" {
+		os.Exit(holdPorts())
 	}
+	os.Exit(m.Run())
+}
+
+// holdPorts draws ports, prints them, and holds them until stdin closes.
+func holdPorts() int {
 	var ports []string
 	for range portHolderDraws {
-		port, err := FreeHostPort(t.Context())
+		port, err := FreeHostPort(context.Background())
 		if err != nil {
-			t.Fatalf("FreeHostPort: %v", err)
+			fmt.Fprintf(os.Stderr, "FreeHostPort: %v\n", err)
+			return 1
 		}
 		ports = append(ports, port)
 	}
 	fmt.Printf("HELD %s\n", strings.Join(ports, ","))
 	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
-		t.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
+	return 0
 }
 
 func TestFreeHostPortNeverHandsOutAPortAnotherProcessHolds(t *testing.T) {
-	holder := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPortHolder$", "-test.v")
+	holder := exec.CommandContext(t.Context(), os.Args[0])
 	holder.Env = append(os.Environ(), "INNSEGL_TEST_PORT_HOLDER=1")
 	stdin, err := holder.StdinPipe()
 	if err != nil {
