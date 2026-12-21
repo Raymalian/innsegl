@@ -8,13 +8,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"innsegl.dev/innsegl/internal/dockertest"
 )
 
 func TestSQLValueKeepsNumbersAndHexesTheRest(t *testing.T) {
@@ -94,16 +95,9 @@ func TestExportMySQLRestoresByteIdenticalWithTheStockClient(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	// One mechanism for every harness: see dockertest.FreeHostPort.
+	port, err := dockertest.FreeHostPort(ctx)
 	if err != nil {
-		t.Fatal(err)
-	}
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = l.Close(); err != nil {
 		t.Fatal(err)
 	}
 	id, err := docker(ctx, nil, "run", "--detach", "--platform", "linux/amd64", "--publish", "127.0.0.1:"+port+":3306",

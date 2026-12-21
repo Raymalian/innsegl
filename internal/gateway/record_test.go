@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1431,5 +1432,67 @@ func TestRecorderKeepsTheInstallationThatRelayedATool(t *testing.T) {
 	got, ok := rec.LookupPending("toolu_inst")
 	if !ok || got.Installation != "0123456789abcdef0123456789abcdef" {
 		t.Errorf("LookupPending = %+v, %v; want the relaying installation", got, ok)
+	}
+}
+
+// A gateway that is closing waits for the recordings it started (#775).
+//
+// MEASURED in CI on 2026-12-19 and 2026-12-20: the end-to-end gateway test
+// failed with "TempDir RemoveAll cleanup: ... run-<id>: directory not
+// empty". A recording runs detached from its request, and nothing waited
+// for it: the gateway had stopped while a recording still wrote the run's
+// folder. Drain is what a closing gateway calls.
+func TestDrainWaitsForARecordingThatIsStillRunning(t *testing.T) {
+	entered := make(chan struct{})
+	finish := make(chan struct{})
+	var finished atomic.Bool
+	rec := NewToolCallRecorder(ToolCallRecorderConfig{
+		record: func(context.Context, mcp.GatewayToolCallInput) (mcp.GatewayToolCallOutput, error) {
+			close(entered)
+			<-finish
+			finished.Store(true)
+			return mcp.GatewayToolCallOutput{}, nil
+		},
+	})
+	ctx := WithRunID(context.Background(), recTestRunID)
+	rec.OnToolUseContext(ctx, recToolUse("toolu_drain", "Bash", `{"command":"echo hi"}`))
+	rec.HandleResults(context.Background(), recTestRunID, RequestFacts{},
+		[]observedToolResult{recResult("toolu_drain", `{"stdout":"hi\n"}`, false)})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recording never started")
+	}
+
+	// With the recording still running, a bounded Drain gives up and says so.
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := rec.Drain(short); err == nil {
+		t.Fatal("Drain answered while a recording was still running")
+	}
+
+	drained := make(chan error, 1)
+	go func() { drained <- rec.Drain(t.Context()) }()
+	select {
+	case err := <-drained:
+		t.Fatalf("Drain answered (%v) while a recording was still running", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(finish)
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain did not answer after the recording finished")
+	}
+	if !finished.Load() {
+		t.Fatal("Drain answered before the recording finished")
+	}
+
+	// With nothing running, Drain answers at once.
+	if err := rec.Drain(t.Context()); err != nil {
+		t.Fatalf("Drain with nothing running: %v", err)
 	}
 }

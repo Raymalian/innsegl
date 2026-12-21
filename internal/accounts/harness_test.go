@@ -4,9 +4,7 @@ package accounts
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"innsegl.dev/innsegl/internal/api"
+	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/event"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/migrations"
@@ -68,14 +67,10 @@ func removeContainer(ctx context.Context, id string) {
 }
 
 func startPG(ctx context.Context) (*pgContainer, error) {
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	// One mechanism for every harness: see dockertest.FreeHostPort.
+	port, err := dockertest.FreeHostPort(ctx)
 	if err != nil {
-		return nil, err
-	}
-	_, port, splitErr := net.SplitHostPort(l.Addr().String())
-	if closeErr := l.Close(); closeErr != nil || splitErr != nil {
-		return nil, fmt.Errorf("reserve a port: %w", errors.Join(splitErr, closeErr))
+		return nil, fmt.Errorf("reserve a port: %w", err)
 	}
 	id, err := dockerRun(ctx, "run", "--detach",
 		"--name", fmt.Sprintf("innsegl-accttest-%d", os.Getpid()),
