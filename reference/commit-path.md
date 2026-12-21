@@ -146,6 +146,12 @@ per-repository mirror (ADR-0065) two things besides a commit's objects:
   only when its mirror holds that tree, waiting at most 10 s on the
   recording, never on the request. A snapshot that does not arrive leaves the
   tool call recorded without one. The ledger holds the hash only (E4).
+- The core combines each mirror's packs by itself (ADR-0096): a pass at
+  start and one every `INNSEGL_MIRROR_COMPACT_INTERVAL`. No object is lost
+  and no ref changes. A push to a mirror that is being compacted waits for
+  it. Each compaction is one `a repository mirror was compacted` line in the
+  core's log, with the pack count and bytes before and after; a pass that
+  was stopped to keep free space says so ([gateway.md](gateway.md)).
 - A branch push that is not a fast-forward of the mirror's branch (a
   rebase, an amend, a reset, or a branch moved on from another machine) is
   refused, and the mirror keeps what it had: it holds no rewrites. The

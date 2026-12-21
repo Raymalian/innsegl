@@ -37,6 +37,9 @@ var ErrNoMirror = errors.New("the core holds no mirror of this repository yet")
 type Store struct {
 	root string
 	mu   sync.Mutex
+	// locks holds one lock per mirror: a push holds it shared, a
+	// compaction alone (compact.go). Guarded by mu.
+	locks map[string]*sync.RWMutex
 }
 
 // New opens the store at root, creating root (0700) when it is missing.

@@ -30,6 +30,9 @@ func (s *Store) StoreSigned(ctx context.Context, repo, sha string, body []byte) 
 	if err != nil {
 		return err
 	}
+	// A write, like a push: it never overlaps a compaction (compact.go).
+	release := s.shared(repo)
+	defer release()
 	out, err := s.git(ctx, dir, strings.NewReader(string(body)), "hash-object", "-w", "-t", "commit", "--stdin")
 	if err != nil {
 		return err

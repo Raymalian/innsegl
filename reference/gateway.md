@@ -82,6 +82,9 @@ system's roots for a core with a public certificate once `innsegl connect`
 | volume `innsegl-credential-acme-dns` | the ACME DNS credential, read-only; written by `make innsegl-acme-credential` |
 | volume `innsegl-acme-state` | the ACME account and both certificates, read-write, this service only |
 | `INNSEGL_MIRROR_DIR` (hosted) | the per-repository mirror: the `/_core/git/` push endpoint writes it, and a tool call's `workspace_tree_hash` is read from the snapshot ref its client pushed there ([commit-path.md](commit-path.md)) |
+| `INNSEGL_MIRROR_COMPACT_INTERVAL` (hosted) | how often the core combines each mirror's packs: a pass at start, then one every interval [`1h`, at least `1m`; `0` is off] (ADR-0096) |
+| `INNSEGL_MIRROR_COMPACT_MIN_PACKS` (hosted) | a mirror with fewer packs is left alone [`20`] |
+| `INNSEGL_MIRROR_COMPACT_RESERVE_MB` (hosted) | free space, in MiB, the mirror's filesystem keeps: no compaction starts below it, and one that gets there is stopped [`2048`] |
 
 Routes on its listener: model traffic, `/_gateway/session-end`,
 `/_gateway/session-workspace`, `/_gateway/commit-trailers`,
