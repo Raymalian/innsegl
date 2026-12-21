@@ -65,8 +65,56 @@ If you already pulled, run `make update-client` to use the current checkout.
 
 For a client service still pointing at an older checkout, run
 `innsegl connect --update --service` with your existing managed-settings options
-and flags, then retry the update. The core host has its own update target,
-`make update`.
+and flags, then retry the update.
+
+## Update the core
+
+From the Innsegl checkout on the approver's workstation, run:
+
+```sh
+innsegl update server
+```
+
+It shows the head of `origin/main`, asks to confirm, signs an approval with
+the approver's key and pushes it, then runs the host's own update over SSH.
+The host deploys only a commit an approver signed for
+([ADR-0089](docs/adr/0089-a-host-deploys-only-a-commit-an-approver-signed-for.md)):
+it fetches, checks the approval, verifies the commit signatures, and only
+then updates. It moves forward only, and refuses a `main` that was rewritten
+or moved back.
+
+The host builds nothing. It pulls the images CI built for that commit and
+runs them only when their signature verifies
+([ADR-0087](docs/adr/0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md)),
+and waits for an image that is not published yet. A step of the update runs
+only when something it reads has changed, and restarts only the services
+whose image or settings changed.
+
+`innsegl update server -approve-only` signs the approval without contacting
+the host; run `innsegl-update` on the host afterwards. One-time setup of the
+approver's key and the host's approvers file is in
+[`reference/deploy-approval.md`](reference/deploy-approval.md).
+
+## Backups
+
+The core takes a backup of the ledger once a day and proves it: the dump is
+restored and checked against the sealed segments before it counts. The
+newest 14 verified backups are kept, in a volume and in a host folder
+outside the container runtime.
+
+A deployment can also keep an encrypted copy outside the host, in an
+S3-compatible bucket
+([ADR-0094](docs/adr/0094-a-verified-backup-is-kept-in-bounded-number-and-an-encrypted-copy-leaves-the-host.md),
+[ADR-0095](docs/adr/0095-the-backup-has-no-route-out-and-a-gated-uploader-carries-the-encrypted-copy.md)).
+Each backup is encrypted on the host to a public key whose private key is
+kept off the host, so neither the bucket's keeper nor the host can read a
+copy. The service that reads the ledger has no route out; a separate
+uploader reads only the encrypted files and reaches only the bucket's host.
+
+On the core host, `make backup-freshness` reports the age of the last
+verified backup and whether each copy landed. Settings are in
+[`reference/ledger-and-segments.md`](reference/ledger-and-segments.md), and
+setup and restore in [`runbooks/backup-ledger.md`](runbooks/backup-ledger.md).
 
 ## What gets installed where
 

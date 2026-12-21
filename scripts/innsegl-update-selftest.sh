@@ -40,6 +40,7 @@
 #  12. two new merges, only the older one approved      -> updates to the
 #      older one, not to the head of origin/main
 #  13. the deploy command is `make update` by default
+#  16. a remote moved back to an older approved commit -> refused, no deploy
 #
 # USAGE
 #   scripts/innsegl-update-selftest.sh
@@ -502,6 +503,23 @@ if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 1 ] && [ "$(git 
   ok "12. the newest approved commit is deployed, not the unapproved head"
 else
   bad "12. the newest approved commit is deployed, not the unapproved head" "status=$RUN_STATUS head=$(git -C "$PR_CLONE" rev-parse main) want=$OLDER
+$RUN_OUT"
+fi
+# An approval never expires, so an older commit stays approved. A host that
+# is past it must not be taken back to it by a remote whose main has been
+# moved back: the direction is checked before any approval is read.
+setup_pr_case case16
+approve "$PR_REMOTE" "$PR_BASE"
+approve "$PR_REMOTE" "$PR_MERGE"
+run_update "$PR_CLONE" "$TMP/state16" --yes
+git -C "$PR_REMOTE" reset -q --hard "$PR_BASE"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state16" --yes
+if [ "$RUN_STATUS" -eq 1 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 0 ] && [ "$(git -C "$PR_CLONE" rev-parse main)" = "$PR_MERGE" ] \
+   && [ "$(git -C "$PR_CLONE" rev-parse HEAD)" = "$PR_MERGE" ]; then
+  ok "16. a remote moved back to an older approved commit is refused, and nothing is deployed"
+else
+  bad "16. a remote moved back to an older approved commit is refused, and nothing is deployed" "status=$RUN_STATUS head=$(git -C "$PR_CLONE" rev-parse main) want=$PR_MERGE deploys=$(ncalls "$DEPLOY_CALLS")
 $RUN_OUT"
 fi
 rm -f "$HOST_HOME/.innsegl/approvers"
