@@ -223,6 +223,35 @@ head -n 10 "${index}" >"${short}"
 expect 3 "index stops inside the sealed range" -- \
   "${GATE}" --segments "${good}" --index-hashes "${short}" --quiet
 
+# 7b. A segment sealed AFTER the index was taken (#777). A backup dumps the
+#     ledger and checks the dump tens of minutes later, against the segments
+#     that exist by then. MEASURED on a running core: a dump that ended at
+#     130509 was called an integrity mismatch because a segment sealed during
+#     the check covered 130388..130565. With --index-reaches, the caller says
+#     how far the ledger went BEFORE the index was taken: the index must get
+#     there, and a segment that ends above the index is compared over the
+#     part the index holds.
+expect 0 "a segment sealed after the index was taken is not a mismatch" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches 10 --quiet
+expect_says "sealed after this index was taken" "says the segment is newer than the index" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches 10
+expect_says "positions 1..10 agree" "says which positions it compared" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches 10
+expect 3 "an index that stops short of what the ledger held is still a failure" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches 12 --quiet
+expect_says "held 12" "names how far the ledger went" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches 12
+shortbad="${workdir}/index-short-bad.hashes"
+head -n 10 "${badindex}" >"${shortbad}"
+expect 3 "the part the index holds must still agree with the newer segment" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${shortbad}" --index-reaches 10 --quiet
+expect_says "position 7" "names the position that disagrees in the newer segment" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${shortbad}" --index-reaches 10
+expect 3 "without --index-reaches a short index is refused as before" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --quiet
+expect 2 "--index-reaches wants a number" -- \
+  "${GATE}" --segments "${good}" --index-hashes "${short}" --index-reaches many --quiet
+
 # 8. Positions the segments do not cover. The tail of the chain is not sealed
 #    yet; that is normal, and it must be reported rather than counted as proved.
 tail="${workdir}/index-tail.hashes"

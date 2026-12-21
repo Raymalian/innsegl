@@ -376,6 +376,16 @@ ledger_reachable() {
     -c 'SELECT 1' >/dev/null 2>&1
 }
 
+# ledger_last_position prints the highest chain position in the live ledger,
+# or nothing when it cannot be read.
+ledger_last_position() {
+  n=""
+  n="$(pg_ro psql -d "${database}" -X -q -A -t \
+        -c 'SELECT coalesce(max(chain_position), 0) FROM innsegl.events' 2>/dev/null | tr -d ' \r\n')" || n=""
+  case "${n}" in ''|*[!0-9]*) n="" ;; esac
+  printf '%s' "${n}"
+}
+
 ledger_event_count() {
   n=""
   n="$(pg_ro psql -d "${database}" -X -q -A -t \
@@ -547,6 +557,16 @@ report_file="${dumpfile}.verify.txt"
 #    then fails on its first LOCK TABLE; granting it would put sign-in state into
 #    every dump file. After a restore, the operator enrols again.
 # ---------------------------------------------------------------------------
+# HOW FAR THE LEDGER WENT BEFORE THE DUMP (#777). The dump is checked tens of
+# minutes after it is taken, against the segments that exist by then, and
+# appends go on meanwhile. MEASURED on a running core: a segment sealed
+# during the check covered positions above the dump's end, and the backup
+# ended as an integrity mismatch. The gate is told this position: the dump
+# must reach it, and a segment that ends above the dump is then newer than
+# the dump, compared over what the dump holds. A position that cannot be
+# read is not passed, and the gate judges as it did before.
+reaches="$(ledger_last_position)"
+
 say "==> pg_dump ${database} (schema innsegl) from ${pg_host}:${pg_port} as ${role}"
 if ! pg_ro pg_dump -d "${database}" -Fc --schema=innsegl -f "${dumpfile}" 2>"${work}/dump.err"; then
   warn "FAIL: pg_dump did not complete:"
@@ -665,8 +685,13 @@ fi
 # ---------------------------------------------------------------------------
 say "==> checking the restored chain against the sealed segments"
 gate_status=0
-"${GATE}" --segments "${segments_dir}" --index-hashes "${work}/index.hashes" \
-  >"${report_file}" 2>&1 || gate_status=$?
+if [ -n "${reaches}" ]; then
+  "${GATE}" --segments "${segments_dir}" --index-hashes "${work}/index.hashes" \
+    --index-reaches "${reaches}" >"${report_file}" 2>&1 || gate_status=$?
+else
+  "${GATE}" --segments "${segments_dir}" --index-hashes "${work}/index.hashes" \
+    >"${report_file}" 2>&1 || gate_status=$?
+fi
 
 {
   printf 'innsegl backup verification report\n'
