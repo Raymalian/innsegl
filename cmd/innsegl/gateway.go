@@ -700,6 +700,10 @@ type runningGateway struct {
 	// core's own CA issues it.
 	acmeRenewer *acmeRenewer
 
+	// mirrorCompactor combines each repository mirror's packs (RM-385,
+	// ADR-0096). Nil when the core keeps no mirror, or compaction is off.
+	mirrorCompactor *mirrorCompactor
+
 	// closers release every resource openGateway opened beyond the
 	// listener (the mapping store's pool, the ledger connection, the
 	// backstop's own pool) -- called in Close, in the order they were
@@ -725,6 +729,9 @@ func (g *runningGateway) Serve(ctx context.Context) error {
 	}
 	if g.acmeRenewer != nil {
 		go g.acmeRenewer.run(ctx)
+	}
+	if g.mirrorCompactor != nil {
+		go g.mirrorCompactor.run(ctx)
 	}
 
 	failed := make(chan error, 1)
@@ -896,6 +903,12 @@ func openGateway(ctx context.Context, o gatewayOptions, log *serveLog) (servedGa
 			return nil, fmt.Errorf("configure hosted mode: %w", hostErr)
 		}
 		hosted = h
+		compactor, compactErr := newMirrorCompactor(h.mirror, os.Getenv, log)
+		if compactErr != nil {
+			running.Close()
+			return nil, fmt.Errorf("configure mirror compaction: %w", compactErr)
+		}
+		running.mirrorCompactor = compactor
 	}
 
 	// RM-235 (#380): the identity stack, only when -dsn (or $INNSEGL_LEDGER_DSN)

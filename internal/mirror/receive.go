@@ -211,6 +211,11 @@ func (h *handler) receive(w http.ResponseWriter, r *http.Request, repo, installa
 		return
 	}
 
+	// Held shared for as long as git receives: a compaction of this mirror
+	// waits for it, and a push waits for a compaction (compact.go).
+	release := h.cfg.Store.shared(repo)
+	defer release()
+
 	// G204: an argument list; dir is the validated repository's mirror.
 	cmd := exec.CommandContext(r.Context(), "git", gitArgs(dir, append(extra, "receive-pack", "--stateless-rpc", ".")...)...) //nolint:gosec // see above
 	cmd.Env = h.cfg.Store.gitEnv()

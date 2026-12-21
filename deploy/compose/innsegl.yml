@@ -1003,6 +1003,15 @@ services:
       # core reads a repository from: the reconciler running in this process
       # reads it rather than /work whenever this is set.
       INNSEGL_MIRROR_DIR: /mirror
+      # THE MIRROR IS COMPACTED (RM-385, ADR-0096). Every push is kept as
+      # the pack it arrived as, and a mirror volume grew by gigabytes a day
+      # until it filled a host's disk. The core combines each mirror's packs:
+      # a pass at start and one every interval, never during a push to the
+      # same mirror, and never below the reserve of free space, in MiB. No
+      # object is lost and no ref is touched. 0 as the interval turns it off.
+      INNSEGL_MIRROR_COMPACT_INTERVAL: ${INNSEGL_MIRROR_COMPACT_INTERVAL:-1h}
+      INNSEGL_MIRROR_COMPACT_MIN_PACKS: ${INNSEGL_MIRROR_COMPACT_MIN_PACKS:-20}
+      INNSEGL_MIRROR_COMPACT_RESERVE_MB: ${INNSEGL_MIRROR_COMPACT_RESERVE_MB:-2048}
       # The auth-writer DSN, for enrolment: the same credential and role the
       # API holds as INNSEGL_API_AUTH_DSN, never the appender's or the reader's.
       INNSEGL_GATEWAY_ACCOUNTS_DSN: *auth-writer-dsn
