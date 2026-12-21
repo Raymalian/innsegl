@@ -293,7 +293,7 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 # age, to encrypt a verified dump to a public key before it is put in a
 # bucket outside the host (ADR-0094). The private key is never in this image
 # or on the host that runs it.
-RUN apk add --no-cache bash postgresql16 postgresql16-client aws-cli age ca-certificates
+RUN apk add --no-cache bash postgresql16 postgresql16-client aws-cli age tinyproxy ca-certificates
 
 RUN addgroup -g 1000 innsegl \
  && adduser -D -u 1000 -G innsegl -h /home/innsegl innsegl
@@ -301,7 +301,7 @@ RUN addgroup -g 1000 innsegl \
 # The dumps' mountpoint, owned by the image's user, for the reason the runtime
 # stage creates /work: an empty named volume inherits the image's ownership at
 # the mount path, and a missing directory is created root-owned.
-RUN mkdir -p /backups && chown 1000:1000 /backups
+RUN mkdir -p /backups /outbox /upload-state && chown 1000:1000 /backups /outbox /upload-state
 
 ENV HOME=/home/innsegl
 USER 1000:1000

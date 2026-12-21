@@ -899,6 +899,11 @@ for v in ${unnamed_volumes}; do
   # rewritten from the trust credentials volume (which is on the list) on
   # every start.
   case "${v}" in innsegl-credential-*) continue ;; esac
+  # ADR-0095's outbox and the uploader's state are a queue, not data: an
+  # encrypted copy of a backup that is on the list, a copy of the bucket's
+  # credentials the next backup run hands over again, and a list of what
+  # was put. A new host queues its next verified backup itself.
+  case "${v}" in innsegl-backup-outbox|innsegl-backup-upload-state) continue ;; esac
   if ! printf '%s\n' "${live_table}" | grep -q "^innsegl-core_${v}	"; then
     missing_volumes="${missing_volumes} innsegl-core_${v}"
   fi

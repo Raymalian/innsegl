@@ -476,6 +476,47 @@ else
   else
     bad "ADR-0094-e a failed remote copy is reported with its reason and fails" "exit ${rc}: ${out}"
   fi
+
+  # The copy is queued by one service and put by another (ADR-0095), and each
+  # writes its own file. Queued a moment ago is the ordinary state between
+  # the two; queued for longer than the uploader's longest wait between
+  # attempts means nothing is carrying it.
+  printf '%s queued innsegl-20330518T000000Z.dump\n' "$((NOW - 60))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "remote copy.*queued.*innsegl-20330518T000000Z.dump"; then
+    ok "ADR-0095-a a copy queued a moment ago is said and is not a fault"
+  else
+    bad "ADR-0095-a a copy queued a moment ago is said and is not a fault" "exit ${rc}: ${out}"
+  fi
+  printf '%s queued innsegl-20330518T000000Z.dump\n' "$((NOW - 3600))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*NOT UPLOADED.*1h 0m"; then
+    ok "ADR-0095-b a copy still queued an hour later is a fault"
+  else
+    bad "ADR-0095-b a copy still queued an hour later is a fault" "exit ${rc}: ${out}"
+  fi
+  printf '%s ok innsegl-20330518T000000Z.dump\n' "$((NOW - 3500))" >"${VOL}/.remote-upload"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "remote copy.*the bucket holds innsegl-20330518T000000Z.dump.*ok"; then
+    ok "ADR-0095-c the uploader's newer verdict answers the queueing"
+  else
+    bad "ADR-0095-c the uploader's newer verdict answers the queueing" "exit ${rc}: ${out}"
+  fi
+  printf '%s queued innsegl-20330518T000000Z.dump\n' "$((NOW - 30))" >"${VOL}/.remote-copy"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "remote copy.*queued"; then
+    ok "ADR-0095-d a newer queueing is the state, not yesterday's upload"
+  else
+    bad "ADR-0095-d a newer queueing is the state, not yesterday's upload" "exit ${rc}: ${out}"
+  fi
+  printf '%s failed could not put it: 403\n' "$((NOW - 10))" >"${VOL}/.remote-upload"
+  out="$(freshness)"; rc=$?
+  if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q "remote copy.*COPY FAILED.*403"; then
+    ok "ADR-0095-e an upload that failed is reported with its reason and fails"
+  else
+    bad "ADR-0095-e an upload that failed is reported with its reason and fails" "exit ${rc}: ${out}"
+  fi
+  rm -f "${VOL}/.remote-upload" "${VOL}/.remote-copy"
 fi
 
 if printf '%s' "${block}" | grep -qE 'INNSEGL_BACKUP_HOST_DIR' \

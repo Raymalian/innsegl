@@ -117,6 +117,7 @@ maintainer ask "why is it like this?"
 | [0092](0092-a-steps-inputs-from-the-makefile-and-scripts-are-what-the-step-runs.md) | A step's inputs from the Makefile and scripts are what the step runs | accepted | 2026-12-20 |
 | [0093](0093-an-update-waits-for-an-image-that-is-not-published-yet.md) | An update waits for an image that is not published yet | accepted | 2026-12-20 |
 | [0094](0094-a-verified-backup-is-kept-in-bounded-number-and-an-encrypted-copy-leaves-the-host.md) | A verified backup is kept in bounded number, and an encrypted copy leaves the host | accepted | 2026-12-20 |
+| [0095](0095-the-backup-has-no-route-out-and-a-gated-uploader-carries-the-encrypted-copy.md) | The backup has no route out, and a gated uploader carries the encrypted copy | accepted | 2026-12-21 |
 
 ## Open items
 

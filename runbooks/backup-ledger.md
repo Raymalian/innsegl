@@ -164,7 +164,8 @@ is the evidence of an integrity incident. `--keep 0` removes nothing.
 
 ## The copy outside the host
 
-Set up once (ADR-0094; settings in `reference/ledger-and-segments.md`):
+Set up once (ADR-0094, ADR-0095; settings in
+`reference/ledger-and-segments.md`):
 
 1. Away from the host, make the key pair: `age-keygen -o innsegl-backup.key`.
    Keep that file in two places, neither of them the host. The line it
@@ -172,8 +173,20 @@ Set up once (ADR-0094; settings in `reference/ledger-and-segments.md`):
 2. On the host, put the endpoint, the bucket and the recipient in
    `deploy/compose/.env`, and the bucket's credentials in
    `.remote-credentials` in the backup host folder, mode 0600.
-3. Update the stack. The next verified backup is put in the bucket;
-   `innsegl status` shows `remote copy`.
+3. Update the stack. The next verified backup is queued, and the uploader
+   puts it in the bucket within a minute; `make backup-freshness` shows
+   `remote copy`.
+
+When `remote copy` is not ok:
+
+| It says | Look at |
+|---|---|
+| `COPY FAILED` | the reason on the line. `docker logs innsegl-backup-upload` has each attempt, `docker logs innsegl-backup-egress` each connection it passed or refused |
+| `NOT UPLOADED` | whether `innsegl-backup-upload` is running |
+| `BEHIND` | the same two logs: an older backup is in the bucket and the newest is not |
+
+The gate allows the host of `INNSEGL_BACKUP_REMOTE_ENDPOINT` and nothing
+else. A refused connection in its log names the host that was asked for.
 
 To restore from the bucket: fetch `innsegl-<stamp>.dump.age`, then
 `age -d -i innsegl-backup.key -o innsegl-<stamp>.dump innsegl-<stamp>.dump.age`,

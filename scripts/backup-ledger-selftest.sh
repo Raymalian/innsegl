@@ -107,7 +107,9 @@ mkdir -p "${outdir}"
 
 cleanup() {
   status=$?
-  docker rm -f "${PG}" "${S3:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
+  docker rm -f "${PG}" "${S3:-innsegl-backup-selftest-none}" "${GATE:-innsegl-backup-selftest-none}" \
+    "${GATE_S3:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
+  docker network rm "${GATE_IN:-innsegl-backup-selftest-none}" "${GATE_OUT:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
   docker rmi -f "${BACKUP_IMAGE:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
   rm -rf "${workdir}"
   exit "${status}"
@@ -695,41 +697,33 @@ out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database inns
 [ "${rc}" -eq 2 ]
 check "BAK-009 --keep that is not a number is a usage error" $? "rc=${rc} ${out}"
 
-printf '\n-- BAK-010: a verified backup is encrypted, then copied to a bucket outside the host --\n'
+printf '\n-- BAK-010: a verified backup is encrypted into an outbox, and the backup uploads nothing --\n'
 # The volume and the host folder are one machine. A verified dump is also
-# encrypted to a public key and put in an S3-compatible bucket somewhere
-# else; the private key is not on this host, so neither the bucket's keeper
-# nor a thief of this host's bucket credentials can read a dump.
+# encrypted to a public key and left in an outbox; a second service, which
+# has a route out and no ledger, puts it in an S3-compatible bucket (BAK-012,
+# BAK-013). The private key is not on this host, so neither the bucket's
+# keeper nor a thief of this host's bucket credentials can read a dump.
 #
-# The two tools are stand-ins here, on PATH before the image's own: `age`
-# writes a marked copy and records its recipient, `aws` keeps what it is given
-# in a folder and answers head-object from it. The real pair is driven against
-# a real S3 endpoint in the deployment rehearsal.
-remote_dir="${workdir}/remote"; remote_bin="${workdir}/remote-bin"; remote_bucket_dir="${workdir}/remote-bucket"
-mkdir -p "${remote_dir}" "${remote_bin}" "${remote_bucket_dir}"
+# The backup itself reaches nothing outside its networks (OPS-231), so it
+# must never call the bucket: `aws` here is a stand-in that records a call,
+# and `age` one that writes a marked copy and records its recipient.
+remote_dir="${workdir}/remote"; remote_bin="${workdir}/remote-bin"; outbox="${workdir}/outbox"
+mkdir -p "${remote_dir}" "${remote_bin}" "${outbox}"
 cat > "${remote_bin}/age" <<SH
 #!/bin/sh
 # age -r RECIPIENT -o OUT IN
 [ "\$1" = -r ] && [ "\$3" = -o ] || { echo "unexpected age \$*" >&2; exit 1; }
 echo "\$2" >> "${workdir}/remote-recipients"
+[ ! -e "${workdir}/age-fails" ] || { echo "age refused" >&2; exit 1; }
 { printf 'ENCRYPTED-TO %s\n' "\$2"; cat "\$5"; } > "\$4"
 SH
 cat > "${remote_bin}/aws" <<SH
 #!/bin/sh
 echo "\$*" >> "${workdir}/remote-calls"
-echo "creds=\${AWS_SHARED_CREDENTIALS_FILE:-}" >> "${workdir}/remote-calls"
-[ ! -e "${workdir}/remote-fails" ] || { echo "upload refused" >&2; exit 1; }
-case "\$*" in
-  *"s3 cp "*) for a in "\$@"; do last="\$a"; done
-     for a in "\$@"; do case "\$a" in /*) src="\$a" ;; esac; done
-     cp "\$src" "${remote_bucket_dir}/\${last##*/}" ;;
-  *"s3api head-object"*) for a in "\$@"; do last="\$a"; done
-     [ -f "${remote_bucket_dir}/\${last}" ] || exit 1
-     printf '%s\n' "\$(wc -c < "${remote_bucket_dir}/\${last}" | tr -d ' ')" ;;
-  *) echo "unexpected aws \$*" >&2; exit 1 ;;
-esac
+exit 1
 SH
 chmod +x "${remote_bin}/age" "${remote_bin}/aws"
+: > "${workdir}/remote-calls"
 printf '[default]\naws_access_key_id = id\naws_secret_access_key = secret\n' > "${workdir}/remote-credentials"
 run_backup_remote() {
   docker run --rm --network "container:${PG}" \
@@ -744,86 +738,114 @@ run_backup_remote() {
 }
 remote_args() {
   printf '%s\n' --remote-endpoint https://bucket.example.test --remote-bucket backups \
-    --remote-recipient age1examplerecipient --remote-credentials "${workdir}/remote-credentials"
+    --remote-recipient age1examplerecipient --remote-credentials "${workdir}/remote-credentials" \
+    --remote-outbox "${outbox}"
 }
 
 # shellcheck disable=SC2046 # the arguments are words
 out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
 name="$(cd "${remote_dir}" && ls innsegl-*.dump | tail -n 1)"
-[ "${rc}" -eq 0 ] && [ -f "${remote_bucket_dir}/${name}.age" ] && [ -f "${remote_bucket_dir}/${name}.verify.txt.age" ] &&
-  head -n 1 "${remote_bucket_dir}/${name}.age" | grep -q '^ENCRYPTED-TO age1examplerecipient$'
-check "BAK-010 the dump and its report reach the bucket, encrypted to the recipient" $? "rc=${rc} $(ls "${remote_bucket_dir}")
+[ "${rc}" -eq 0 ] && [ -f "${outbox}/${name}.age" ] && [ -f "${outbox}/${name}.verify.txt.age" ] &&
+  head -n 1 "${outbox}/${name}.age" | grep -q '^ENCRYPTED-TO age1examplerecipient$'
+check "BAK-010 the dump and its report are in the outbox, encrypted to the recipient" $? "rc=${rc} $(ls -A "${outbox}")
 ${out}"
-! ls "${remote_bucket_dir}" | grep -v '\.age$' | grep -q .
-check "BAK-010 nothing reaches the bucket that is not encrypted" $? "$(ls "${remote_bucket_dir}")"
-grep -q -- '--endpoint-url https://bucket.example.test' "${workdir}/remote-calls" &&
-  grep -q "^creds=${workdir}/remote-credentials$" "${workdir}/remote-calls" &&
-  ! grep -q 'secret' "${workdir}/remote-calls"
-check "BAK-010 the bucket is asked at the endpoint named, with the credentials file, and no secret on a command line" $? "$(cat "${workdir}/remote-calls")"
-grep -q " ok ${name}$" "${remote_dir}/.remote-copy"
-check "BAK-010 the copy is recorded for the readiness report" $? "$(cat "${remote_dir}/.remote-copy" 2>&1)"
+! ls "${outbox}" | grep -v '\.age$' | grep -q .
+check "BAK-010 nothing is in the outbox that is not encrypted" $? "$(ls "${outbox}")"
+[ ! -s "${workdir}/remote-calls" ]
+check "BAK-010 the backup itself never calls the bucket" $? "$(cat "${workdir}/remote-calls")"
+grep -q " queued ${name}$" "${outbox}/.remote-copy"
+check "BAK-010 the copy is recorded as queued for the readiness report" $? "$(cat "${outbox}/.remote-copy" 2>&1)"
+cmp -s "${outbox}/.credentials" "${workdir}/remote-credentials" &&
+  [ "$(ls -l "${outbox}/.credentials" | cut -c1-10)" = "-rw-------" ]
+check "BAK-010 the bucket's credentials are handed to the uploader, readable by its user only" $? "$(ls -la "${outbox}")"
 
-: > "${workdir}/remote-fails"
+: > "${workdir}/age-fails"
 # shellcheck disable=SC2046
 out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
-rm -f "${workdir}/remote-fails"
-[ "${rc}" -eq 0 ] && grep -q ' failed ' "${remote_dir}/.remote-copy" && printf '%s' "${out}" | grep -q 'REMOTE COPY FAILED'
-check "BAK-010 an upload that fails is said and recorded, and the backup is still verified" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1)
+rm -f "${workdir}/age-fails"
+[ "${rc}" -eq 0 ] && grep -q ' failed ' "${outbox}/.remote-copy" && printf '%s' "${out}" | grep -q 'REMOTE COPY FAILED' &&
+  [ "$(ls "${outbox}" | grep -c '\.dump\.age$')" -eq 1 ]
+check "BAK-010 an encryption that fails is said and recorded, leaves no part file, and the backup is still verified" $? "rc=${rc} $(cat "${outbox}/.remote-copy" 2>&1) $(ls -A "${outbox}")
 ${out}"
 
-out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" 2>&1)" && rc=0 || rc=$?
-[ "${rc}" -eq 0 ] && grep -q ' off ' "${remote_dir}/.remote-copy"
-check "BAK-010 with no bucket named there is no upload, and that is recorded" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1)"
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" --remote-outbox "${outbox}" 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && grep -q ' off ' "${outbox}/.remote-copy"
+check "BAK-010 with no bucket named nothing is queued, and that is recorded" $? "rc=${rc} $(cat "${outbox}/.remote-copy" 2>&1)"
 
+before="$(ls "${outbox}" | wc -l | tr -d ' ')"
 out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" \
   --remote-endpoint https://bucket.example.test --remote-bucket backups \
-  --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
-before="$(ls "${remote_bucket_dir}" | wc -l | tr -d ' ')"
-[ "${rc}" -eq 0 ] && grep -q ' failed .*recipient' "${remote_dir}/.remote-copy"
-check "BAK-010 a bucket with no recipient uploads nothing: a dump never leaves unencrypted" $? "rc=${rc} $(cat "${remote_dir}/.remote-copy" 2>&1) files=${before}"
+  --remote-credentials "${workdir}/remote-credentials" --remote-outbox "${outbox}" 2>&1)" && rc=0 || rc=$?
+after="$(ls "${outbox}" | wc -l | tr -d ' ')"
+[ "${rc}" -eq 0 ] && grep -q ' failed .*recipient' "${outbox}/.remote-copy" && [ "${before}" = "${after}" ]
+check "BAK-010 a bucket with no recipient queues nothing: a dump never leaves unencrypted" $? "rc=${rc} $(cat "${outbox}/.remote-copy" 2>&1) files ${before}->${after}"
 
-: > "${workdir}/remote-calls"
+before="$(ls "${outbox}" | wc -l | tr -d ' ')"
+# shellcheck disable=SC2046
 out="$(run_backup_remote --out "${remote_dir}" --segments "${empty_segments}" $(remote_args) 2>&1)" && rc=0 || rc=$?
-[ "${rc}" -eq 4 ] && [ ! -s "${workdir}/remote-calls" ]
-check "BAK-010 a backup that did not verify is not uploaded" $? "rc=${rc} $(cat "${workdir}/remote-calls")"
+after="$(ls "${outbox}" | wc -l | tr -d ' ')"
+[ "${rc}" -eq 4 ] && [ "${before}" = "${after}" ]
+check "BAK-010 a backup that did not verify is not queued" $? "rc=${rc} files ${before}->${after}"
+
+# The uploader only reads the outbox. What it has put is in its own list,
+# and the next run removes those files from the outbox.
+up_state="${workdir}/up-state-seen"; mkdir -p "${up_state}"
+rm -f "${outbox}"/innsegl-*.age
+for stamp in 20200101T000000Z 20200102T000000Z; do
+  : > "${outbox}/innsegl-${stamp}.dump.age"; : > "${outbox}/innsegl-${stamp}.dump.verify.txt.age"
+done
+printf 'innsegl-20200101T000000Z.dump.age\n../../etc/passwd\n' > "${up_state}/uploaded"
+# shellcheck disable=SC2046
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" --remote-state "${up_state}" $(remote_args) 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && [ ! -e "${outbox}/innsegl-20200101T000000Z.dump.age" ] &&
+  [ ! -e "${outbox}/innsegl-20200101T000000Z.dump.verify.txt.age" ] && [ -e "${outbox}/innsegl-20200102T000000Z.dump.age" ]
+check "BAK-010 what the uploader lists as put is removed from the outbox, and nothing else is" $? "rc=${rc} $(ls "${outbox}")"
+
+# An uploader that is down must not let the outbox fill the disk: the
+# outbox keeps as many backups as the volume does.
+rm -f "${outbox}"/innsegl-*.age
+for stamp in 20200101T000000Z 20200102T000000Z 20200103T000000Z; do
+  : > "${outbox}/innsegl-${stamp}.dump.age"; : > "${outbox}/innsegl-${stamp}.dump.verify.txt.age"
+done
+# shellcheck disable=SC2046
+out="$(run_backup_remote --out "${remote_dir}" --segments "${good_segments}" --keep 2 $(remote_args) 2>&1)" && rc=0 || rc=$?
+left="$(cd "${outbox}" && ls innsegl-*.dump.age | tr '\n' ' ')"
+name="$(cd "${remote_dir}" && ls innsegl-*.dump | tail -n 1)"
+[ "${rc}" -eq 0 ] && [ "${left}" = "innsegl-20200103T000000Z.dump.age ${name}.age " ] &&
+  [ ! -e "${outbox}/innsegl-20200101T000000Z.dump.verify.txt.age" ]
+check "BAK-010 the outbox keeps the newest --keep queued backups and their reports" $? "rc=${rc} left: ${left}"
 
 printf '\n-- BAK-011: the image encrypts with a real key, and only its private key reads the copy --\n'
-# BAK-010 stood in for both tools. Here the image's own age makes the key
-# pair and does the encryption; only the bucket is a stand-in.
-real_dir="${workdir}/real"; real_bin="${workdir}/real-bin"
-mkdir -p "${real_dir}" "${real_bin}"
-cp "${remote_bin}/aws" "${real_bin}/aws"
-rm -rf "${remote_bucket_dir}"; mkdir -p "${remote_bucket_dir}"
+# BAK-010 stood in for age. Here the image's own age makes the key pair and
+# does the encryption.
+real_dir="${workdir}/real"; real_outbox="${workdir}/real-outbox"
+mkdir -p "${real_dir}" "${real_outbox}"
 in_image() {
   docker run --rm --user "$(id -u):$(id -g)" -v "${workdir}:${workdir}" --entrypoint sh "${BACKUP_IMAGE}" -c "$1"
 }
 in_image "age-keygen -o '${workdir}/real.key' 2>/dev/null"
 recipient="$(in_image "age-keygen -y '${workdir}/real.key'")"
-out="$(docker run --rm --network "container:${PG}" --user "$(id -u):$(id -g)" \
-    -v "${selftest_passwd}:/etc/passwd:ro" -e INNSEGL_BACKUP_PASSWORD="${INNSEGL_BACKUP_PASSWORD}" \
-    -e PATH="${real_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    -v "${REPO_ROOT}:${REPO_ROOT}:ro" -v "${workdir}:${workdir}" \
-    --entrypoint "${REPO_ROOT}/scripts/backup-ledger.sh" "${BACKUP_IMAGE}" \
-    --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
     --out "${real_dir}" --segments "${good_segments}" \
     --remote-endpoint https://bucket.example.test --remote-bucket backups \
-    --remote-recipient "${recipient}" --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
+    --remote-recipient "${recipient}" --remote-credentials "${workdir}/remote-credentials" \
+    --remote-outbox "${real_outbox}" 2>&1)" && rc=0 || rc=$?
 name="$(cd "${real_dir}" && ls innsegl-*.dump | tail -n 1)"
-[ "${rc}" -eq 0 ] && [ -s "${remote_bucket_dir}/${name}.age" ] &&
-  head -c 21 "${remote_bucket_dir}/${name}.age" | grep -q '^age-encryption.org/v1' &&
-  ! cmp -s "${remote_bucket_dir}/${name}.age" "${real_dir}/${name}"
-check "BAK-011 what reaches the bucket is an age file, and is not the dump" $? "rc=${rc} ${recipient}
+[ "${rc}" -eq 0 ] && [ -s "${real_outbox}/${name}.age" ] &&
+  head -c 21 "${real_outbox}/${name}.age" | grep -q '^age-encryption.org/v1' &&
+  ! cmp -s "${real_outbox}/${name}.age" "${real_dir}/${name}"
+check "BAK-011 what is queued is an age file, and is not the dump" $? "rc=${rc} ${recipient}
 ${out}"
-in_image "age -d -i '${workdir}/real.key' -o '${workdir}/real.back' '${remote_bucket_dir}/${name}.age'" && cmp -s "${workdir}/real.back" "${real_dir}/${name}"
+in_image "age -d -i '${workdir}/real.key' -o '${workdir}/real.back' '${real_outbox}/${name}.age'" && cmp -s "${workdir}/real.back" "${real_dir}/${name}"
 check "BAK-011 the private key gives back the dump, byte for byte" $? "$(ls -l "${workdir}/real.back" "${real_dir}/${name}" 2>&1)"
 in_image "age-keygen -o '${workdir}/other.key' 2>/dev/null"
-! in_image "age -d -i '${workdir}/other.key' -o '${workdir}/other.back' '${remote_bucket_dir}/${name}.age'" 2>/dev/null
+! in_image "age -d -i '${workdir}/other.key' -o '${workdir}/other.back' '${real_outbox}/${name}.age'" 2>/dev/null
 check "BAK-011 another key reads nothing" $? "another key decrypted the copy"
 
-printf '\n-- BAK-012: the image puts the encrypted copy in a real S3 bucket and it comes back whole --\n'
-# No stand-in: the image's age and aws, and the object store the deployment
-# pins, started in the ledger container's network namespace so the backup
-# reaches it on loopback as it reaches the ledger.
+printf '\n-- BAK-012: the uploader puts what is queued in a real S3 bucket and it comes back whole --\n'
+# No stand-in: the image's aws, and the object store the deployment pins.
+# The uploader is given the outbox BAK-011 filled and nothing else of the
+# backup's: no dump, no ledger, no recipient.
 S3="innsegl-backup-selftest-s3-$$"
 s3_up=0
 if [ -n "${S3_IMAGE}" ] && docker run -d --name "${S3}" --network "container:${PG}" "${S3_IMAGE}" \
@@ -838,25 +860,191 @@ if [ -n "${S3_IMAGE}" ] && docker run -d --name "${S3}" --network "container:${P
     sleep 1
   done
 fi
+run_upload() {   # run_upload OUTBOX STATE [args...] -- one pass of the uploader, in the image
+  local box="$1" st="$2"; shift 2
+  docker run --rm --network "container:${PG}" --user "$(id -u):$(id -g)" \
+    -v "${selftest_passwd}:/etc/passwd:ro" -e HOME="${workdir}" \
+    -e PATH="${UPLOAD_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" \
+    -v "${REPO_ROOT}/scripts/backup-upload.sh:/innsegl/scripts/backup-upload.sh:ro" \
+    -v "${box}:/outbox:ro" -v "${st}:/upload-state" -v "${workdir}:${workdir}" \
+    --entrypoint /innsegl/scripts/backup-upload.sh "${BACKUP_IMAGE}" --outbox /outbox --state /upload-state "$@"
+}
 if [ "${s3_up}" -ne 1 ]; then
   check "BAK-012 the object store came up and took a bucket" 1 "$(docker logs "${S3}" 2>&1 | tail -n 5)"
 else
-  s3_dir="${workdir}/s3-run"; mkdir -p "${s3_dir}"
-  out="$(run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
-    --out "${s3_dir}" --segments "${good_segments}" \
-    --remote-endpoint http://127.0.0.1:8333 --remote-bucket backups \
-    --remote-recipient "${recipient}" --remote-credentials "${workdir}/remote-credentials" 2>&1)" && rc=0 || rc=$?
-  name="$(cd "${s3_dir}" && ls innsegl-*.dump | tail -n 1)"
-  [ "${rc}" -eq 0 ] && grep -q " ok ${name}$" "${s3_dir}/.remote-copy"
-  check "BAK-012 the run verifies and records the copy as put" $? "rc=${rc} $(cat "${s3_dir}/.remote-copy" 2>&1)
+  real_state="${workdir}/real-state"; mkdir -p "${real_state}"
+  before="$(cd "${real_outbox}" && ls -la | cksum)"
+  out="$(run_upload "${real_outbox}" "${real_state}" --endpoint http://127.0.0.1:8333 --bucket backups 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 0 ] && grep -q " ok ${name}$" "${real_state}/.remote-upload"
+  check "BAK-012 the pass succeeds and records the copy as put" $? "rc=${rc} $(cat "${real_state}/.remote-upload" 2>&1)
 ${out}"
   listed="$(s3_aws s3 ls s3://backups/ 2>&1 | awk '{print $NF}' | tr '\n' ' ')"
   [ "${listed}" = "${name}.age ${name}.verify.txt.age " ]
   check "BAK-012 the bucket holds the two encrypted files and nothing else" $? "listed: ${listed}"
+  [ "$(cd "${real_outbox}" && ls -la | cksum)" = "${before}" ] && grep -qx "${name}.age" "${real_state}/uploaded"
+  check "BAK-012 the outbox is untouched, and what was put is in the uploader's own list" $? "$(ls -la "${real_outbox}") $(cat "${real_state}/uploaded" 2>&1)"
   s3_aws s3 cp --only-show-errors "s3://backups/${name}.age" "${workdir}/s3.back.age" >/dev/null 2>&1 &&
+    cmp -s "${workdir}/s3.back.age" "${real_outbox}/${name}.age" &&
     in_image "age -d -i '${workdir}/real.key' -o '${workdir}/s3.back' '${workdir}/s3.back.age'" &&
-    cmp -s "${workdir}/s3.back" "${s3_dir}/${name}"
+    cmp -s "${workdir}/s3.back" "${real_dir}/${name}"
   check "BAK-012 fetched back and decrypted, it is the dump byte for byte" $? "$(ls -l "${workdir}"/s3.back* 2>&1)"
+fi
+
+printf '\n-- BAK-013: the uploader says what it could not put, keeps it, and puts it later --\n'
+# `aws` is a stand-in again: it keeps what it is given in a folder, answers
+# head-object from it, and can be told to refuse or to hold a short file.
+up_box="${workdir}/up-outbox"; up_st="${workdir}/up-st"; up_bin="${workdir}/up-bin"; up_bucket="${workdir}/up-bucket"
+mkdir -p "${up_box}" "${up_st}" "${up_bin}" "${up_bucket}"
+cat > "${up_bin}/aws" <<SH
+#!/bin/sh
+echo "\$*" >> "${workdir}/up-calls"
+echo "creds=\${AWS_SHARED_CREDENTIALS_FILE:-}" >> "${workdir}/up-calls"
+[ ! -e "${workdir}/up-fails" ] || { echo "upload refused" >&2; exit 1; }
+case "\$*" in
+  *"s3 cp "*) for a in "\$@"; do last="\$a"; done
+     for a in "\$@"; do case "\$a" in /*) src="\$a" ;; esac; done
+     if [ -e "${workdir}/up-short" ]; then : > "${up_bucket}/\${last##*/}"; else cp "\$src" "${up_bucket}/\${last##*/}"; fi ;;
+  *"s3api head-object"*) for a in "\$@"; do last="\$a"; done
+     [ -f "${up_bucket}/\${last}" ] || exit 1
+     printf '%s\n' "\$(wc -c < "${up_bucket}/\${last}" | tr -d ' ')" ;;
+  *) echo "unexpected aws \$*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "${up_bin}/aws"
+UPLOAD_PATH="${up_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+queue() {   # queue STAMP
+  printf 'dump %s\n' "$1" > "${up_box}/innsegl-$1.dump.age"
+  printf 'report %s\n' "$1" > "${up_box}/innsegl-$1.dump.verify.txt.age"
+}
+cp "${workdir}/remote-credentials" "${up_box}/.credentials"
+up_args="--endpoint https://bucket.example.test --bucket backups"
+
+: > "${workdir}/up-calls"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && [ ! -s "${workdir}/up-calls" ] && [ ! -e "${up_st}/.remote-upload" ]
+check "BAK-013 with nothing queued the bucket is not called and nothing is recorded" $? "rc=${rc} ${out}"
+
+queue 20300101T000000Z; queue 20300102T000000Z
+: > "${workdir}/up-fails"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+rm -f "${workdir}/up-fails"
+[ "${rc}" -eq 1 ] && grep -q ' failed .*upload refused' "${up_st}/.remote-upload" &&
+  [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ]
+check "BAK-013 a refused upload is recorded with the bucket's own words, and everything stays queued" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1)
+${out}"
+
+: > "${workdir}/up-short"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+rm -f "${workdir}/up-short"; rm -f "${up_bucket}"/*
+[ "${rc}" -eq 1 ] && grep -q ' failed ' "${up_st}/.remote-upload" && [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ]
+check "BAK-013 a bucket that holds less than was sent is a failed copy, and the file stays queued" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1)"
+
+: > "${workdir}/up-calls"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && grep -q ' ok innsegl-20300102T000000Z.dump$' "${up_st}/.remote-upload" &&
+  [ "$(ls "${up_bucket}" | wc -l | tr -d ' ')" -eq 4 ] && [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ] &&
+  [ "$(tr '\n' ' ' < "${up_st}/uploaded")" = "innsegl-20300101T000000Z.dump.age innsegl-20300102T000000Z.dump.age " ]
+check "BAK-013 the next pass puts everything waiting, oldest first, and records the newest" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1) $(ls "${up_bucket}") $(cat "${up_st}/uploaded" 2>&1)
+${out}"
+grep -q -- '--endpoint-url https://bucket.example.test' "${workdir}/up-calls" &&
+  grep -q '^creds=/outbox/.credentials$' "${workdir}/up-calls" && ! grep -q 'secret' "${workdir}/up-calls"
+check "BAK-013 the bucket is asked at the endpoint named, with the credentials file, and no secret on a command line" $? "$(cat "${workdir}/up-calls")"
+
+: > "${workdir}/up-calls"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && [ ! -s "${workdir}/up-calls" ]
+check "BAK-013 what was put is not put again while it waits in the outbox" $? "rc=${rc} $(cat "${workdir}/up-calls")"
+
+rm -f "${up_box}"/innsegl-20300101T000000Z.*
+queue 20300103T000000Z
+out="$(run_upload "${up_box}" "${up_st}" 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 1 ] && grep -q ' failed .*not set' "${up_st}/.remote-upload" && [ -f "${up_box}/innsegl-20300103T000000Z.dump.age" ]
+check "BAK-013 something queued and no bucket named is a failed copy" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1)"
+
+rm -f "${up_box}/.credentials"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 1 ] && grep -q ' failed .*credentials' "${up_st}/.remote-upload"
+check "BAK-013 something queued and no credentials is a failed copy" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1)"
+cp "${workdir}/remote-credentials" "${up_box}/.credentials"
+# shellcheck disable=SC2086
+out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
+[ "${rc}" -eq 0 ] && [ "$(tr '\n' ' ' < "${up_st}/uploaded")" = "innsegl-20300102T000000Z.dump.age innsegl-20300103T000000Z.dump.age " ]
+check "BAK-013 the list forgets what the backup has removed from the outbox" $? "rc=${rc} $(cat "${up_st}/uploaded" 2>&1)"
+unset UPLOAD_PATH
+
+printf '\n-- BAK-014: the uploader has no route out but the gate, and the gate passes one host --\n'
+# No stand-in. The uploader's network is internal; the gate is on it and on
+# one that reaches the object store, which answers to two names. The gate is
+# given one of them.
+GATE_IN="innsegl-backup-selftest-in-$$"; GATE_OUT="innsegl-backup-selftest-out-$$"
+GATE="innsegl-backup-selftest-gate-$$"; GATE_S3="innsegl-backup-selftest-gs3-$$"
+gate_up=0
+if [ -n "${S3_IMAGE}" ] && docker network create --internal "${GATE_IN}" >/dev/null 2>&1 &&
+   docker network create "${GATE_OUT}" >/dev/null 2>&1 &&
+   docker run -d --name "${GATE_S3}" --network "${GATE_OUT}" --network-alias bucket.test --network-alias elsewhere.test \
+     "${S3_IMAGE}" server -dir=/data -master.telemetry=false -s3 -s3.port=8333 >/dev/null 2>&1 &&
+   docker run -d --name "${GATE}" --network "${GATE_OUT}" --user 1000:1000 --read-only --cap-drop ALL --tmpfs /tmp \
+     -v "${REPO_ROOT}/scripts/backup-egress.sh:/innsegl/scripts/backup-egress.sh:ro" \
+     --entrypoint /innsegl/scripts/backup-egress.sh "${BACKUP_IMAGE}" --endpoint http://bucket.test:8333 >/dev/null 2>&1 &&
+   docker network connect "${GATE_IN}" "${GATE}" >/dev/null 2>&1; then
+  for _ in $(seq 1 60); do
+    if docker run --rm --network "${GATE_OUT}" --user "$(id -u):$(id -g)" -v "${workdir}:${workdir}" \
+         -e AWS_SHARED_CREDENTIALS_FILE="${workdir}/remote-credentials" -e AWS_DEFAULT_REGION=auto -e HOME="${workdir}" \
+         --entrypoint aws "${BACKUP_IMAGE}" --endpoint-url http://bucket.test:8333 s3 mb s3://backups >/dev/null 2>&1; then
+      gate_up=1; break
+    fi
+    sleep 1
+  done
+fi
+gated_upload() {   # gated_upload OUTBOX STATE PROXY-OR-EMPTY ENDPOINT -- as the service runs it
+  local box="$1" st="$2" proxy="$3" url="$4"
+  docker run --rm --network "${GATE_IN}" --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --tmpfs /tmp \
+    -v "${selftest_passwd}:/etc/passwd:ro" -e HOME=/tmp \
+    ${proxy:+-e HTTP_PROXY="${proxy}" -e HTTPS_PROXY="${proxy}"} \
+    -v "${REPO_ROOT}/scripts/backup-upload.sh:/innsegl/scripts/backup-upload.sh:ro" \
+    -v "${box}:/outbox:ro" -v "${st}:/upload-state" \
+    --entrypoint /innsegl/scripts/backup-upload.sh "${BACKUP_IMAGE}" \
+    --outbox /outbox --state /upload-state --endpoint "${url}" --bucket backups
+}
+if [ "${gate_up}" -ne 1 ]; then
+  check "BAK-014 the gate and the object store came up" 1 "$(docker logs "${GATE}" 2>&1 | tail -n 5) $(docker logs "${GATE_S3}" 2>&1 | tail -n 3)"
+else
+  gate_box="${workdir}/gate-outbox"; mkdir -p "${gate_box}"
+  printf 'dump\n' > "${gate_box}/innsegl-20300101T000000Z.dump.age"
+  printf 'report\n' > "${gate_box}/innsegl-20300101T000000Z.dump.verify.txt.age"
+  cp "${workdir}/remote-credentials" "${gate_box}/.credentials"
+  st="${workdir}/gate-st-direct"; mkdir -p "${st}"
+  out="$(gated_upload "${gate_box}" "${st}" "" http://bucket.test:8333 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 1 ] && grep -q ' failed ' "${st}/.remote-upload"
+  check "BAK-014 without the gate the uploader reaches nothing" $? "rc=${rc} $(cat "${st}/.remote-upload" 2>&1)
+${out}"
+  st="${workdir}/gate-st-other"; mkdir -p "${st}"
+  out="$(gated_upload "${gate_box}" "${st}" "http://${GATE}:8888" http://elsewhere.test:8333 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 1 ] && grep -q ' failed ' "${st}/.remote-upload" && docker logs "${GATE}" 2>&1 | grep -qi 'elsewhere.test'
+  check "BAK-014 through the gate, a host it was not given is refused and logged" $? "rc=${rc} $(cat "${st}/.remote-upload" 2>&1)
+$(docker logs "${GATE}" 2>&1 | tail -n 6)"
+  st="${workdir}/gate-st-ok"; mkdir -p "${st}"
+  out="$(gated_upload "${gate_box}" "${st}" "http://${GATE}:8888" http://bucket.test:8333 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 0 ] && grep -q ' ok innsegl-20300101T000000Z.dump$' "${st}/.remote-upload"
+  check "BAK-014 through the gate, the bucket's own host takes the upload" $? "rc=${rc} $(cat "${st}/.remote-upload" 2>&1)
+${out}
+$(docker logs "${GATE}" 2>&1 | tail -n 6)"
+  out="$(docker run --rm --entrypoint /innsegl/scripts/backup-egress.sh \
+    -v "${REPO_ROOT}/scripts/backup-egress.sh:/innsegl/scripts/backup-egress.sh:ro" "${BACKUP_IMAGE}" \
+    --endpoint https://account.eu.storage.example --print 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -qx 'rule: ^account\\.eu\\.storage\\.example\$' &&
+    printf '%s' "${out}" | grep -qx 'ConnectPort 443' && printf '%s' "${out}" | grep -qx 'FilterDefaultDeny Yes'
+  check "BAK-014 an https endpoint's rule is its whole host name and port 443, and the default is to refuse" $? "rc=${rc} ${out}"
+  out="$(docker run --rm --entrypoint /innsegl/scripts/backup-egress.sh \
+    -v "${REPO_ROOT}/scripts/backup-egress.sh:/innsegl/scripts/backup-egress.sh:ro" "${BACKUP_IMAGE}" --endpoint '' --print 2>&1)" && rc=0 || rc=$?
+  [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -qx 'rule: ^\$'
+  check "BAK-014 with no endpoint the gate allows no host" $? "rc=${rc} ${out}"
 fi
 
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
