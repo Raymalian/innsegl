@@ -47,6 +47,7 @@ state_dir=""
 host_dir="${INNSEGL_BACKUP_HOST_DIR:-${HOME}/innsegl-backups}"
 stale_after="${INNSEGL_BACKUP_STALE_AFTER:-${INNSEGL_BACKUP_WINDOW:-172800}}"
 now=""
+queued_after="${INNSEGL_BACKUP_UPLOAD_RETRY_MAX:-900}"
 container="${INNSEGL_BACKUP_CONTAINER:-${INNSEGL_STACK_PREFIX:-innsegl}-backup}"
 
 usage() { sed -n '/^# USAGE/,/^# Portability/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
@@ -99,10 +100,16 @@ else
   state_dir="${tmp}"
   if docker exec "${container}" true >/dev/null 2>&1; then
     vol_readable=1
-    for f in .last-verified .host-copy .remote-copy; do
+    for f in .last-verified .host-copy; do
       docker exec "${container}" cat "/backups/${f}" >"${tmp}/${f}" 2>/dev/null \
         || rm -f "${tmp}/${f}"
     done
+    # The remote copy's verdict is in the outbox, which the backup and the
+    # uploader both write (ADR-0095).
+    docker exec "${container}" cat /outbox/.remote-copy >"${tmp}/.remote-copy" 2>/dev/null \
+      || rm -f "${tmp}/.remote-copy"
+    docker exec "${container}" cat /upload-state/.remote-upload >"${tmp}/.remote-upload" 2>/dev/null \
+      || rm -f "${tmp}/.remote-upload"
   fi
 fi
 
@@ -177,11 +184,22 @@ case "${copy_verdict}" in
     fi ;;
 esac
 
-# --- 3. the encrypted copy outside the host (ADR-0094) -------------------------
+# --- 3. the encrypted copy outside the host (ADR-0094, ADR-0095) ---------------
 # Optional: a deployment that names no bucket has none, and that is said and
 # is not a fault. One that names a bucket and could not put the newest
-# verified backup in it is.
-if [ "${vol_readable}" -eq 1 ] && read_marker "${state_dir}/.remote-copy"; then
+# verified backup in it is, and so is one whose copy stays queued.
+# Two files, one per writer: the backup's (.remote-copy: off, failed, queued)
+# and the uploader's (.remote-upload: ok, failed). The newer one is the
+# state; at the same second the uploader's is, since it answers a queueing.
+remote_file=""
+if [ "${vol_readable}" -eq 1 ]; then
+  q_when=""
+  if read_marker "${state_dir}/.remote-copy"; then remote_file="${state_dir}/.remote-copy"; q_when="${m_when}"; fi
+  if read_marker "${state_dir}/.remote-upload" && { [ -z "${q_when}" ] || [ "${m_when}" -ge "${q_when}" ]; }; then
+    remote_file="${state_dir}/.remote-upload"
+  fi
+fi
+if [ -n "${remote_file}" ] && read_marker "${remote_file}"; then
   remote_verdict="${m_rest%% *}"
   remote_why="${m_rest#* }"; [ "${remote_why}" != "${m_rest}" ] || remote_why=""
   case "${remote_verdict}" in
@@ -190,6 +208,16 @@ if [ "${vol_readable}" -eq 1 ] && read_marker "${state_dir}/.remote-copy"; then
       bad=1 ;;
     off)
       line "remote copy" "not configured -- no copy outside this host" ;;
+    queued)
+      # Queued by the backup, put by innsegl-backup-upload within a minute.
+      # Past the uploader's longest wait between attempts, nothing is
+      # carrying it.
+      if [ $((now - m_when)) -gt "${queued_after}" ]; then
+        line "remote copy" "NOT UPLOADED -- ${remote_why} has been queued for $(human_age $((now - m_when))); is ${container}-upload running?"
+        bad=1
+      else
+        line "remote copy" "queued -- ${remote_why} is waiting for the uploader"
+      fi ;;
     ok)
       if [ -n "${vol_name}" ] && [ "${vol_name}" != "${remote_why}" ]; then
         line "remote copy" "BEHIND -- the bucket holds ${remote_why}, the newest verified is ${vol_name}"

@@ -140,20 +140,36 @@ is removed too. A backup that mismatched is never removed, and neither is
 one whose report records no verdict (taken before the verdict was recorded).
 `0` removes nothing. A run that does not verify removes nothing.
 
-An encrypted copy outside the host (ADR-0094), off unless set in
+An encrypted copy outside the host (ADR-0094, ADR-0095), off unless set in
 `deploy/compose/.env`:
 
 | Setting | What |
 |---|---|
-| `INNSEGL_BACKUP_REMOTE_ENDPOINT` | the S3 endpoint URL of the bucket |
+| `INNSEGL_BACKUP_REMOTE_ENDPOINT` | the S3 endpoint URL of the bucket. Its host and port are the one address the egress gate allows |
 | `INNSEGL_BACKUP_REMOTE_BUCKET` | the bucket |
 | `INNSEGL_BACKUP_REMOTE_RECIPIENT` | the age public key each copy is encrypted to. Its private key is kept off the host |
+| `INNSEGL_BACKUP_REMOTE_REGION` | the region the client signs for [`auto`] |
 | `<INNSEGL_BACKUP_HOST_DIR>/.remote-credentials` | an AWS shared-credentials file for the bucket, mode 0600 |
 
-Each verified dump and its report are put as `<name>.age`. Nothing is
-uploaded unencrypted, and the host removes nothing from the bucket: how long
-a copy stays is the bucket's own rule. `innsegl status` reports a copy that
-failed or is behind.
+Three services carry it:
+
+| Service | Does | Reaches |
+|---|---|---|
+| `innsegl-backup` | encrypts each verified dump and its report into the outbox as `<name>.age` | the ledger and the object store; nothing outside the host |
+| `innsegl-backup-upload` | reads the outbox, read-only, and puts each file in the bucket; a pass a minute | the egress gate only |
+| `innsegl-backup-egress` | a proxy that passes a connection to the endpoint's host and port and refuses and logs every other | outside the host |
+
+Nothing is queued or uploaded unencrypted, and the host removes nothing from
+the bucket: how long a copy stays is the bucket's own rule. A file that is in
+the bucket leaves the outbox on the next backup run. `make backup-freshness`
+reports a copy that is queued, failed, not uploaded or behind.
+
+```
+scripts/backup-upload.sh --outbox DIR --state DIR [--endpoint URL]
+                         [--bucket NAME] [--credentials FILE]
+                         [--every SECONDS]
+scripts/backup-egress.sh [--endpoint URL] [--port N] [--print]
+```
 
 ## Files, volumes, containers
 
@@ -169,6 +185,10 @@ failed or is behind.
 | `innsegl-canary` | the canary on demand (profile `canary`) |
 | volume `innsegl-canary-status` | the scheduled canary's last result; written by whichever container runs the sealer, read by `innsegl-core` |
 | `innsegl-backup`, volume `innsegl-backups` | scheduled ledger backup |
+| `innsegl-backup-upload`, `innsegl-backup-egress` | the uploader of the encrypted copy and its egress gate (ADR-0095) |
+| volume `innsegl-backup-outbox` | encrypted dumps waiting for the bucket; written by `innsegl-backup`, read by `innsegl-backup-upload` |
+| volume `innsegl-backup-upload-state` | what the uploader has put, and its verdict; written by `innsegl-backup-upload`, read by `innsegl-backup` |
+| networks `innsegl-backup-upload` (internal), `innsegl-backup-egress` | the uploader's only network, and the gate's way out |
 | `migrations/` | SQL migrations, embedded by `migrations/migrations.go` |
 
 ## Exit codes and error classes
@@ -190,7 +210,9 @@ means no run in twice the interval.
 | `ledger` | 2 | usage: no subcommand, no `-dsn`, `freeze` without `-reason` |
 | `ledger` | 32 | the ledger could not be reached or read |
 | `serve` | 8 | the writer lease was lost; the core starts again and waits |
-| `backup-freshness.sh` | 1 | stale, missing or no host copy |
+| `backup-freshness.sh` | 1 | stale, missing or no host copy; a remote copy that failed, is behind, or stayed queued |
+| `backup-upload.sh` | 1 | something queued could not be put; it is tried again |
+| `backup-upload.sh`, `backup-egress.sh` | 2 | usage; for the gate, an endpoint that is not `http(s)://host[:port]` |
 
 ## Tests
 

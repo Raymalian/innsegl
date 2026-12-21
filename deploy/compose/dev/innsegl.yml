@@ -41,6 +41,13 @@ services:
     container_name: innsegl-dev-reconciler
   innsegl-backup:
     container_name: innsegl-dev-backup
+  innsegl-backup-upload:
+    container_name: innsegl-dev-backup-upload
+    environment:
+      HTTPS_PROXY: http://innsegl-dev-backup-egress:8888
+      HTTP_PROXY: http://innsegl-dev-backup-egress:8888
+  innsegl-backup-egress:
+    container_name: innsegl-dev-backup-egress
   innsegl-sealer:
     container_name: innsegl-dev-sealer
   innsegl-api:
@@ -57,6 +64,10 @@ networks:
     name: innsegl-dev-ledger-readonly
   innsegl-objects:
     name: innsegl-dev-objects
+  innsegl-backup-upload:
+    name: innsegl-dev-backup-upload
+  innsegl-backup-egress:
+    name: innsegl-dev-backup-egress
   innsegl-mcp-clients:
     name: innsegl-dev-mcp-clients
   innsegl-dashboard-frontend:

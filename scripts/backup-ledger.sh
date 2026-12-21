@@ -172,20 +172,30 @@ Options:
                           from outside the container runtime (RM-190). A copy
                           that fails is logged and recorded in .host-copy
                           under --out; it does not un-verify the backup
-  --remote-endpoint URL   after a backup VERIFIES, also encrypt the dump and its
-                          report and put them in an S3-compatible bucket at
-                          this endpoint (default: $INNSEGL_BACKUP_REMOTE_ENDPOINT).
-                          Needs the three settings below. A dump is never
-                          uploaded unencrypted, and an upload that fails is
-                          logged and recorded in .remote-copy under --out; it
-                          does not un-verify the backup
+  --remote-outbox DIR     after a backup VERIFIES, also encrypt the dump and its
+                          report into this folder (default:
+                          $INNSEGL_BACKUP_REMOTE_OUTBOX), where
+                          scripts/backup-upload.sh finds them and puts them
+                          in an S3-compatible bucket. This script reaches no
+                          bucket itself. Needs the settings below. A dump is
+                          never queued unencrypted, and a failure is logged
+                          and recorded in .remote-copy in the outbox; it does
+                          not un-verify the backup. The outbox keeps the
+                          newest --keep queued backups
+  --remote-state DIR      the uploader's own folder, only read here (default:
+                          $INNSEGL_BACKUP_UPLOAD_STATE). What its `uploaded`
+                          list names is removed from the outbox
+  --remote-endpoint URL   the bucket's endpoint
+                          (default: $INNSEGL_BACKUP_REMOTE_ENDPOINT)
   --remote-bucket NAME    the bucket (default: $INNSEGL_BACKUP_REMOTE_BUCKET)
   --remote-recipient KEY  the age public key the copy is encrypted to
                           (default: $INNSEGL_BACKUP_REMOTE_RECIPIENT). Its
                           private key is what a restore needs and is kept off
                           this host
   --remote-credentials F  an AWS shared-credentials file for the bucket
-                          (default: $INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE)
+                          (default: $INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE).
+                          It is handed to the uploader as .credentials in the
+                          outbox, mode 0600
   --keep N                after a backup VERIFIES, keep the newest N verified
                           backups under --out and under --copy-to and remove
                           the older ones (default: $INNSEGL_BACKUP_KEEP, or
@@ -223,7 +233,8 @@ remote_endpoint="${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}"
 remote_bucket="${INNSEGL_BACKUP_REMOTE_BUCKET:-}"
 remote_recipient="${INNSEGL_BACKUP_REMOTE_RECIPIENT:-}"
 remote_credentials="${INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE:-}"
-remote_region="${INNSEGL_BACKUP_REMOTE_REGION:-auto}"
+remote_outbox="${INNSEGL_BACKUP_REMOTE_OUTBOX:-}"
+remote_state="${INNSEGL_BACKUP_UPLOAD_STATE:-}"
 quiet=0
 
 while [ $# -gt 0 ]; do
@@ -246,6 +257,8 @@ while [ $# -gt 0 ]; do
     --remote-bucket)           remote_bucket="${2-}"; shift 2 || true ;;
     --remote-recipient)        remote_recipient="${2-}"; shift 2 || true ;;
     --remote-credentials)      remote_credentials="${2-}"; shift 2 || true ;;
+    --remote-outbox)           remote_outbox="${2-}"; shift 2 || true ;;
+    --remote-state)            remote_state="${2-}"; shift 2 || true ;;
     --quiet)                   quiet=1; shift ;;
     -h|--help)                 usage; exit "${EXIT_OK}" ;;
     *)
@@ -779,10 +792,23 @@ copy_to_host() {
 #
 # Like the host copy, a failure is logged and recorded and does not un-verify
 # the backup, which is on this host and good.
+#
+# THIS SCRIPT REACHES NO BUCKET (ADR-0095). The service that runs it reads
+# the ledger and is on internal networks only, so it has no route out, and it
+# is not given one. It leaves the encrypted files in an outbox; a second
+# service, scripts/backup-upload.sh, reads the outbox and puts them in the
+# bucket, through a gate that allows the bucket's host only. Each side writes
+# its own folder and only reads the other's: this run writes the outbox and
+# reads the uploader's list of what it has put, to remove those files. The
+# verdict here is .remote-copy in the outbox: `off`, `failed` or `queued`.
+# The uploader's is its own file, and the readiness report takes the newer
+# of the two. `queued` is written BEFORE the files appear, so an upload can
+# never be older than the queueing it answers.
 # ---------------------------------------------------------------------------
-remote_copy_file="${out_dir}/.remote-copy"
+remote_copy_file="${remote_outbox}/.remote-copy"
 
 record_remote() {
+  [ -n "${remote_outbox}" ] && [ -d "${remote_outbox}" ] || return 0
   write_whole "${remote_copy_file}" "$(date -u +%s) $*" || \
     warn "backup-ledger: could not record the remote copy's verdict in ${remote_copy_file}"
 }
@@ -793,27 +819,40 @@ remote_failed() {
   record_remote "failed $*"
 }
 
-remote_aws() {
-  AWS_SHARED_CREDENTIALS_FILE="${remote_credentials}" AWS_DEFAULT_REGION="${remote_region}" \
-  AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
-    aws --endpoint-url "${remote_endpoint}" "$@"
+remote_encrypt() {  # remote_encrypt FILE -- into the outbox, whole or not at all
+  local src="$1" name="${1##*/}.age"
+  if age -r "${remote_recipient}" -o "${remote_outbox}/.${name}.part" "${src}" >"${work}/remote.log" 2>&1; then
+    return 0
+  fi
+  rm -f -- "${remote_outbox}/.${name}.part"
+  return 1
 }
 
-remote_put() {  # remote_put FILE -- encrypt it and put it; fails if the bucket does not then hold it whole
-  local src="$1" name="${1##*/}.age" enc size held
-  enc="${work}/${name}"
-  age -r "${remote_recipient}" -o "${enc}" "${src}" >"${work}/remote.log" 2>&1 || return 1
-  remote_aws s3 cp --only-show-errors "${enc}" "s3://${remote_bucket}/${name}" >>"${work}/remote.log" 2>&1 || return 1
-  size="$(wc -c < "${enc}" | tr -d ' ')"
-  held="$(remote_aws s3api head-object --bucket "${remote_bucket}" --query ContentLength --output text \
-    --key "${name}" 2>>"${work}/remote.log")" || return 1
-  rm -f -- "${enc}"
-  [ "${held}" = "${size}" ]
+# The uploader only reads the outbox, so what it has put is removed here,
+# from the list it keeps. Then the bound: an uploader that is down must not
+# fill the disk.
+prune_outbox() {
+  local f n=0 i=0 name
+  if [ -n "${remote_state}" ] && [ -r "${remote_state}/uploaded" ]; then
+    while IFS= read -r name; do
+      case "${name}" in
+        innsegl-*.dump.age) rm -f -- "${remote_outbox}/${name}" "${remote_outbox}/${name%.age}.verify.txt.age" ;;
+      esac
+    done <"${remote_state}/uploaded"
+  fi
+  [ "${keep}" -gt 0 ] || return 0
+  for f in "${remote_outbox}"/innsegl-*.dump.age; do [ -f "${f}" ] && n=$((n + 1)); done
+  for f in "${remote_outbox}"/innsegl-*.dump.age; do
+    [ -f "${f}" ] || continue
+    i=$((i + 1))
+    [ "${i}" -le $((n - keep)) ] || break
+    rm -f -- "${f}" "${f%.age}.verify.txt.age"
+  done
 }
 
 copy_to_remote() {
-  # The deployment always names the credentials file's place; a bucket is
-  # configured when one of the three settings that describe it is.
+  local dump_name="${dumpfile##*/}" report_name="${report_file##*/}"
+  # A bucket is configured when one of the three settings that describe it is.
   if [ -z "${remote_endpoint}${remote_bucket}${remote_recipient}" ]; then
     record_remote "off no bucket is configured (INNSEGL_BACKUP_REMOTE_ENDPOINT)"
     return 0
@@ -826,6 +865,10 @@ copy_to_remote() {
     remote_failed "the endpoint or the bucket is not set (INNSEGL_BACKUP_REMOTE_ENDPOINT, INNSEGL_BACKUP_REMOTE_BUCKET)"
     return 0
   fi
+  if [ -z "${remote_outbox}" ] || [ ! -d "${remote_outbox}" ] || [ ! -w "${remote_outbox}" ]; then
+    remote_failed "the outbox ${remote_outbox:-(none named)} is not a folder this run can write"
+    return 0
+  fi
   if [ ! -r "${remote_credentials}" ]; then
     remote_failed "the credentials file ${remote_credentials:-(none named)} cannot be read"
     return 0
@@ -834,12 +877,25 @@ copy_to_remote() {
     remote_failed "this image has no age to encrypt with"
     return 0
   fi
-  if ! remote_put "${dumpfile}" || ! remote_put "${report_file}"; then
-    remote_failed "could not encrypt and put ${dumpfile##*/}: $(tail -n 1 "${work}/remote.log" 2>/dev/null || true)"
+  if ! ( umask 077 && cp -- "${remote_credentials}" "${remote_outbox}/.credentials.part" ) 2>"${work}/remote.log" ||
+     ! mv -f -- "${remote_outbox}/.credentials.part" "${remote_outbox}/.credentials" 2>>"${work}/remote.log"; then
+    remote_failed "could not hand the credentials to the uploader: $(tail -n 1 "${work}/remote.log" 2>/dev/null || true)"
     return 0
   fi
-  say "backup-ledger: an encrypted copy is in the bucket ${remote_bucket}, outside this host"
-  record_remote "ok ${dumpfile##*/}"
+  if ! remote_encrypt "${report_file}" || ! remote_encrypt "${dumpfile}"; then
+    rm -f -- "${remote_outbox}/.${report_name}.age.part" "${remote_outbox}/.${dump_name}.age.part"
+    remote_failed "could not encrypt ${dump_name}: $(tail -n 1 "${work}/remote.log" 2>/dev/null || true)"
+    return 0
+  fi
+  record_remote "queued ${dump_name}"
+  # The report first: the uploader takes a dump only with its report.
+  if ! mv -f -- "${remote_outbox}/.${report_name}.age.part" "${remote_outbox}/${report_name}.age" ||
+     ! mv -f -- "${remote_outbox}/.${dump_name}.age.part" "${remote_outbox}/${dump_name}.age"; then
+    remote_failed "could not queue ${dump_name} in ${remote_outbox}"
+    return 0
+  fi
+  prune_outbox
+  say "backup-ledger: an encrypted copy is queued in ${remote_outbox} for the bucket ${remote_bucket}"
 }
 
 # ---------------------------------------------------------------------------

@@ -1551,12 +1551,17 @@ services:
       # removed. Nothing used to be, and a daily dump filled a host's disk.
       # A backup that mismatched is never removed. 0 removes nothing.
       INNSEGL_BACKUP_KEEP: ${INNSEGL_BACKUP_KEEP:-14}
-      # A THIRD COPY, OUTSIDE THE HOST (ADR-0094). The volume and the host
-      # folder are one machine. With these three set in .env, each verified
-      # dump is encrypted to the recipient's public key and put in an
-      # S3-compatible bucket; with none set there is no upload. The private
-      # key is not on this host. The bucket's credentials are a file in the
-      # host folder, mode 0600, never a setting here.
+      # A THIRD COPY, OUTSIDE THE HOST (ADR-0094, ADR-0095). The volume and
+      # the host folder are one machine. With these three set in .env, each
+      # verified dump is encrypted to the recipient's public key and left in
+      # the outbox, and innsegl-backup-upload below puts it in an
+      # S3-compatible bucket; with none set nothing is queued. THIS SERVICE
+      # REACHES NO BUCKET: both its networks are internal, and it is given
+      # no other (OPS-231). The private key is not on this host. The bucket's
+      # credentials are a file in the host folder, mode 0600, never a
+      # setting here; each run hands them to the uploader in the outbox.
+      INNSEGL_BACKUP_REMOTE_OUTBOX: /outbox
+      INNSEGL_BACKUP_UPLOAD_STATE: /upload-state
       INNSEGL_BACKUP_REMOTE_ENDPOINT: ${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}
       INNSEGL_BACKUP_REMOTE_BUCKET: ${INNSEGL_BACKUP_REMOTE_BUCKET:-}
       INNSEGL_BACKUP_REMOTE_RECIPIENT: ${INNSEGL_BACKUP_REMOTE_RECIPIENT:-}
@@ -1623,6 +1628,105 @@ services:
       # otherwise. It must be writable by uid 1000 (the user above); when it is
       # not, every copy fails and the readiness report says so.
       - ${INNSEGL_BACKUP_HOST_DIR:-${HOME}/innsegl-backups}:/host-backups
+      - innsegl-backup-outbox:/outbox
+      # The uploader's own folder, read here for the list of what it has put.
+      - innsegl-backup-upload-state:/upload-state:ro
+
+  # --------------------------------------------------------------------------
+  # innsegl-backup-upload — reads the outbox and puts it in the bucket
+  # (ADR-0095).
+  #
+  # MEASURED on a deployment host 2026-12-21: innsegl-backup, told to put its
+  # encrypted copy in a bucket, could not connect to it. Both of its networks
+  # are internal, so it has no route outside the host. That is right for the
+  # one service that holds a whole plaintext dump, and it stays so.
+  #
+  # THIS SERVICE UPLOADS AND DOES NOTHING ELSE. It mounts the outbox
+  # READ-ONLY, its own state folder, and its script. No ledger network, no
+  # object-store network, no credential volume, no dump, no host folder: what
+  # it can read is ciphertext it cannot decrypt, and the bucket's
+  # credentials. Its root filesystem is read-only and it holds no capability.
+  #
+  # IT HAS NO ROUTE OUT OF ITS OWN. Its one network is internal and has one
+  # other member, innsegl-backup-egress, which lets a connection through to
+  # the bucket's host and to nothing else. It cannot reach or resolve any
+  # other service of this deployment, or anything outside.
+  #
+  # ALWAYS RUNNING, IDLE WHEN NOTHING IS QUEUED. With no bucket configured the
+  # backup queues nothing and a pass calls nothing. A pass every minute; a
+  # failed one backs off and is said in .remote-upload, which the readiness
+  # report reads.
+  # --------------------------------------------------------------------------
+  innsegl-backup-upload:
+    image: ${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}
+    container_name: innsegl-backup-upload
+    restart: unless-stopped
+    depends_on:
+      - innsegl-backup-egress
+    networks:
+      - innsegl-backup-upload
+    labels:
+      # The hash of what it reads at start, set by scripts/compose-up.py:
+      # a changed input recreates it (OPS-165).
+      dev.innsegl.inputs: ${INNSEGL_INPUTS_INNSEGL_BACKUP_UPLOAD:-}
+      dev.innsegl.component: backup
+    user: "1000:1000"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp
+    entrypoint: ["/innsegl/scripts/backup-upload.sh"]
+    command: ["--every", "60"]
+    environment:
+      HOME: /tmp
+      INNSEGL_BACKUP_REMOTE_OUTBOX: /outbox
+      INNSEGL_BACKUP_UPLOAD_STATE: /upload-state
+      INNSEGL_BACKUP_REMOTE_ENDPOINT: ${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}
+      INNSEGL_BACKUP_REMOTE_BUCKET: ${INNSEGL_BACKUP_REMOTE_BUCKET:-}
+      INNSEGL_BACKUP_REMOTE_REGION: ${INNSEGL_BACKUP_REMOTE_REGION:-auto}
+      # The only way out. The client reads these itself.
+      HTTPS_PROXY: http://innsegl-backup-egress:8888
+      HTTP_PROXY: http://innsegl-backup-egress:8888
+    volumes:
+      - ../../scripts/backup-upload.sh:/innsegl/scripts/backup-upload.sh:ro
+      - innsegl-backup-outbox:/outbox:ro
+      - innsegl-backup-upload-state:/upload-state
+
+  # --------------------------------------------------------------------------
+  # innsegl-backup-egress — the gate the uploader goes out through (ADR-0095).
+  #
+  # A container network reaches everywhere or nowhere. This proxy is what
+  # makes "the bucket and nothing else" true: it allows the host of
+  # INNSEGL_BACKUP_REMOTE_ENDPOINT, on that endpoint's port, and refuses and
+  # logs every other request. With no endpoint set it allows nothing. The
+  # rule is the same setting the uploader is given, and a change to it
+  # recreates this service.
+  #
+  # IT HOLDS NOTHING. No volume but its script, no credentials, no outbox: it
+  # passes a TLS tunnel it cannot read. Read-only root, no capability.
+  # --------------------------------------------------------------------------
+  innsegl-backup-egress:
+    image: ${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}
+    container_name: innsegl-backup-egress
+    restart: unless-stopped
+    networks:
+      - innsegl-backup-upload
+      - innsegl-backup-egress
+    labels:
+      dev.innsegl.inputs: ${INNSEGL_INPUTS_INNSEGL_BACKUP_EGRESS:-}
+      dev.innsegl.component: backup
+    user: "1000:1000"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp
+    entrypoint: ["/innsegl/scripts/backup-egress.sh"]
+    environment:
+      INNSEGL_BACKUP_REMOTE_ENDPOINT: ${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}
+    volumes:
+      - ../../scripts/backup-egress.sh:/innsegl/scripts/backup-egress.sh:ro
 
   # --------------------------------------------------------------------------
   # innsegl-trust-backup — the encrypted trust-key backup (ADR-0074).
@@ -2087,6 +2191,20 @@ networks:
     name: innsegl-objects
     internal: true
 
+  # THE UPLOADER'S ONLY NETWORK (ADR-0095). Internal: nothing on it reaches
+  # outside the host or any other service.
+  # MEMBERS: innsegl-backup-upload, innsegl-backup-egress. Nothing else, ever.
+  innsegl-backup-upload:
+    name: innsegl-backup-upload
+    internal: true
+
+  # THE ONE ROUTE OUT FOR A BACKUP (ADR-0095). Not internal, because its one
+  # member has to reach a bucket outside the host, and it publishes no port.
+  # MEMBERS: innsegl-backup-egress, which passes only what is addressed to
+  # the bucket's host. Nothing else, ever (OPS-231).
+  innsegl-backup-egress:
+    name: innsegl-backup-egress
+
   # The agents' network, and the MCP's only non-internal one — a container on
   # internal networks alone CANNOT have a port published (measured, see
   # sigstore.yml), and the MCP is the service agents have to reach.
@@ -2142,6 +2260,19 @@ volumes:
   # configuration.
   # MOUNTED BY: innsegl-backup.
   innsegl-backups:
+
+  # The outbox (ADR-0095): encrypted dumps waiting for the bucket, the
+  # bucket's credentials, and the backup's side of the remote copy's
+  # verdict. Emptied by the backup of what the uploader has put, and bounded
+  # by INNSEGL_BACKUP_KEEP when nothing is.
+  # Losing it costs nothing a next backup does not queue again.
+  # MOUNTED BY: innsegl-backup (rw), innsegl-backup-upload (ro).
+  innsegl-backup-outbox:
+
+  # The uploader's own (ADR-0095): the list of what it has put, and its
+  # verdict. Losing it costs one repeated upload of what is still queued.
+  # MOUNTED BY: innsegl-backup-upload (rw), innsegl-backup (ro).
+  innsegl-backup-upload-state:
 
   # THE FOURTH OF THE IRREPLACEABLE FOUR (doc 05 §2; OPS-032).
   #
