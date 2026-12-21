@@ -62,6 +62,10 @@ short version:
    merely that `pg_dump` exited `0`. The backup role needs no `CREATEDB`
    (RM-356, #604); the server tools (`initdb`, `pg_ctl`) must be on `PATH`.
 3. Extract the restored `event_hash` column, in `chain_position` order.
+   Before the dump, the ledger's highest position is read. The dump must reach
+   it. A segment that ends above the dump was sealed after the dump was taken:
+   it is compared over the positions the dump holds, and the report says so.
+   It is not a mismatch (#777).
 4. Fetch the sealed segments from object storage (or use `--segments DIR` for
    a directory already staged) and adjudicate the restored chain against them
    with `runbooks/verify-rebuilt-index.sh` — reused, not reimplemented, for
@@ -137,6 +141,8 @@ against it four ways:
 - **BAK-002** — one event's stored hash does not match what was sealed; the
   backup is refused, and the message names the position (red — the
   acceptance criterion issue #160 asks for).
+- **BAK-038** — a segment sealed after the dump was taken is compared over
+  what the dump holds; the backup verifies.
 - **BAK-003** — no sealed segments are available; the dump is kept but
   reported unverified, not silently passed.
 - **BAK-004** — the container does not exist; the script fails closed rather

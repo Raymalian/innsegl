@@ -83,6 +83,12 @@ Options:
                        Omit to check the segment objects alone.
   --index-first N      chain_position of the first line of --index-hashes
                        (default 1)
+  --index-reaches N    the chain position the ledger had reached BEFORE the
+                       index was taken from it (a backup's dump). The index
+                       must end at or above N. A segment that ends above the
+                       index was sealed after it was taken: it is compared
+                       over the positions the index holds, and said so.
+                       Omit for a rebuild, which must hold every sealed event.
   --quiet              print nothing on success; failures are always reported
   -h, --help           this text
 
@@ -135,6 +141,7 @@ is_digest() { printf '%s' "$1" | grep -Eq '^sha256:[0-9a-f]{64}$'; }
 segments_dir=""
 index_file=""
 index_first=1
+index_reaches=""
 quiet=0
 
 while [ $# -gt 0 ]; do
@@ -142,6 +149,7 @@ while [ $# -gt 0 ]; do
     --segments)      segments_dir="${2-}"; shift 2 || true ;;
     --index-hashes)  index_file="${2-}";   shift 2 || true ;;
     --index-first)   index_first="${2-}";  shift 2 || true ;;
+    --index-reaches) index_reaches="${2-}"; [ $# -ge 2 ] || index_reaches="-"; shift 2 || true ;;
     --quiet)         quiet=1; shift ;;
     -h|--help)       usage; exit "${EXIT_OK}" ;;
     *)
@@ -159,6 +167,10 @@ if [ -z "${segments_dir}" ]; then
 fi
 if ! printf '%s' "${index_first}" | grep -Eq '^[0-9]+$' || [ "${index_first}" -lt 1 ]; then
   printf 'verify-rebuilt-index: --index-first must be a chain position (>= 1)\n' >&2
+  exit "${EXIT_USAGE}"
+fi
+if [ -n "${index_reaches}" ] && ! printf '%s' "${index_reaches}" | grep -Eq '^[0-9]+$'; then
+  printf 'verify-rebuilt-index: --index-reaches must be a chain position\n' >&2
   exit "${EXIT_USAGE}"
 fi
 if [ -n "${index_file}" ] && [ ! -r "${index_file}" ]; then
@@ -373,11 +385,52 @@ if [ -n "${index_file}" ]; then
       positions ${covered_from}..$((index_first - 1)) were sealed and are not in this index"
   fi
 
+  # A SEGMENT SEALED AFTER THE INDEX WAS TAKEN (#777). A backup dumps the
+  # ledger, then checks the dump tens of minutes later against the segments
+  # that exist by then; appends go on meanwhile. MEASURED on a running core:
+  # a dump that ended at 130509 was reported as an integrity mismatch because
+  # a segment sealed during the check covered 130388..130565.
+  #
+  # The index alone cannot tell "taken before that segment" from "lost
+  # events". --index-reaches is the caller's own measurement of how far the
+  # ledger went before the index was taken. The index must get there. Then a
+  # segment that ends above the index is newer than it, and only the
+  # positions the index holds are compared.
+  if [ -n "${index_reaches}" ] && [ "${index_last}" -lt "${index_reaches}" ]; then
+    bad "the index stops at position ${index_last}, and the ledger it was taken from
+      held ${index_reaches} before it was taken: positions $((index_last + 1))..${index_reaches} are missing.
+      A partial restore is not a rebuilt index"
+  fi
+
   while read -r first last count root leaffile name; do
     lo="$((first - index_first + 1))"
     hi="$((last - index_first + 1))"
     if [ "${lo}" -lt 1 ]; then
       continue  # already reported above
+    fi
+    if [ -n "${index_reaches}" ] && [ "${last}" -gt "${index_last}" ]; then
+      if [ "${first}" -gt "${index_last}" ]; then
+        say "    segment ${name} (${first}..${last}) was sealed after this index was taken;"
+        say "    the index holds none of it, and nothing of it was compared."
+        continue
+      fi
+      held="$((index_last - first + 1))"
+      sed -n "${lo},\$p" "${index_file}" | grep . >"${work}/slice" || true
+      head -n "${held}" "${leaffile}" >"${work}/sealed-part"
+      off="$(awk 'NR==FNR{a[FNR]=$0;next} {if($0!=a[FNR]){print FNR; exit}}' \
+        "${work}/sealed-part" "${work}/slice")"
+      if [ -n "${off}" ] || [ "$(grep -c . "${work}/slice" || true)" -ne "${held}" ]; then
+        p="$((first + ${off:-1} - 1))"
+        bad "the index disagrees with a sealed segment at chain position ${p}
+      sealed  $(sed -n "${off:-1}p" "${leaffile}")
+      index   $(sed -n "${off:-1}p" "${work}/slice")
+      segment ${name}
+      This index is not a rebuild of that ledger. Do not put it into service (I4)"
+      else
+        say "    segment ${name} (${first}..${last}) was sealed after this index was taken:"
+        say "    positions ${first}..${index_last} agree; $((index_last + 1))..${last} are newer than the index."
+      fi
+      continue
     fi
     sed -n "${lo},${hi}p" "${index_file}" | grep . >"${work}/slice" || true
     have="$(grep -c . "${work}/slice" || true)"

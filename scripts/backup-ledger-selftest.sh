@@ -334,6 +334,22 @@ expect 0 "BAK-001 recovers once the chain matches again" -- \
   run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
   --out "${outdir}" --segments "${good_segments}" --quiet
 
+printf '\n-- BAK-038: a segment sealed after the dump was taken is not a mismatch (#777) --\n'
+# The ledger holds ten events when the dump is taken; the sealed segment
+# covers fourteen, as it does when it is sealed while the dump is checked.
+# MEASURED on a running core: this ended a backup as "MISMATCH ... an
+# integrity incident", unhealthy, with nothing verified and nothing queued.
+load_fixtures 0 10
+expect 0 "BAK-038 a dump older than the newest segment verifies" -- \
+  run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${outdir}" --segments "${good_segments}" --quiet
+expect_says "sealed after this index was taken" "BAK-038 says the segment is newer than the dump" -- \
+  run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
+  --out "${outdir}" --segments "${good_segments}"
+expect_says "verdict    verified" "BAK-038 the report's verdict is verified" -- \
+  sh -c 'cat "$(ls -t "$1"/*.verify.txt | head -n 1)"' _ "${outdir}"
+load_fixtures 0
+
 printf '\n-- BAK-003: no sealed segments -> kept, but unverified, not silently green --\n'
 expect 4 "BAK-003 no segments available" -- \
   run_backup --postgres-host 127.0.0.1 --postgres-port 5432 --database innsegl --role innsegl \
