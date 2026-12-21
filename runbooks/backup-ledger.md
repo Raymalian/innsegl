@@ -153,7 +153,31 @@ changing either script.
 
 - Does not schedule itself. `make innsegl-backup` is a manual or
   cron-invoked command; nothing here adds a scheduled job.
-- Does not upload anywhere. See "where the dump goes" above.
+- Uploads only when a bucket is configured, and only encrypted (below).
+
+## What is kept
+
+A run that verifies keeps the newest 14 verified backups (`--keep N`,
+`INNSEGL_BACKUP_KEEP`) and removes older ones, under `--out` and under
+`--copy-to`. A backup that mismatched stays until a person removes it: it
+is the evidence of an integrity incident. `--keep 0` removes nothing.
+
+## The copy outside the host
+
+Set up once (ADR-0094; settings in `reference/ledger-and-segments.md`):
+
+1. Away from the host, make the key pair: `age-keygen -o innsegl-backup.key`.
+   Keep that file in two places, neither of them the host. The line it
+   prints, `age1...`, is the recipient.
+2. On the host, put the endpoint, the bucket and the recipient in
+   `deploy/compose/.env`, and the bucket's credentials in
+   `.remote-credentials` in the backup host folder, mode 0600.
+3. Update the stack. The next verified backup is put in the bucket;
+   `innsegl status` shows `remote copy`.
+
+To restore from the bucket: fetch `innsegl-<stamp>.dump.age`, then
+`age -d -i innsegl-backup.key -o innsegl-<stamp>.dump innsegl-<stamp>.dump.age`,
+then restore the dump as any other (`runbooks/index-rebuild.md` §4).
 - Does not touch the sealed segments. Fetching them is read-only, the same
   `aws s3 cp` `index-rebuild.md` §6.1 documents by hand.
 - Does not replace `index-rebuild.md`. That runbook is still what an operator

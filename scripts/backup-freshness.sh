@@ -99,7 +99,7 @@ else
   state_dir="${tmp}"
   if docker exec "${container}" true >/dev/null 2>&1; then
     vol_readable=1
-    for f in .last-verified .host-copy; do
+    for f in .last-verified .host-copy .remote-copy; do
       docker exec "${container}" cat "/backups/${f}" >"${tmp}/${f}" 2>/dev/null \
         || rm -f "${tmp}/${f}"
     done
@@ -176,5 +176,28 @@ case "${copy_verdict}" in
       line "host copy" "${host_dir} holds ${host_name}   ok"
     fi ;;
 esac
+
+# --- 3. the encrypted copy outside the host (ADR-0094) -------------------------
+# Optional: a deployment that names no bucket has none, and that is said and
+# is not a fault. One that names a bucket and could not put the newest
+# verified backup in it is.
+if [ "${vol_readable}" -eq 1 ] && read_marker "${state_dir}/.remote-copy"; then
+  remote_verdict="${m_rest%% *}"
+  remote_why="${m_rest#* }"; [ "${remote_why}" != "${m_rest}" ] || remote_why=""
+  case "${remote_verdict}" in
+    failed)
+      line "remote copy" "COPY FAILED at $(iso "${m_when}") -- ${remote_why}"
+      bad=1 ;;
+    off)
+      line "remote copy" "not configured -- no copy outside this host" ;;
+    ok)
+      if [ -n "${vol_name}" ] && [ "${vol_name}" != "${remote_why}" ]; then
+        line "remote copy" "BEHIND -- the bucket holds ${remote_why}, the newest verified is ${vol_name}"
+        bad=1
+      else
+        line "remote copy" "the bucket holds ${remote_why}, encrypted   ok"
+      fi ;;
+  esac
+fi
 
 exit "${bad}"

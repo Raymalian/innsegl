@@ -289,7 +289,11 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 # in its own work directory, so its ledger role needs no CREATEDB. The major
 # matches the ledger's postgres:16, because a server restores dumps of its own
 # major or older.
-RUN apk add --no-cache bash postgresql16 postgresql16-client aws-cli ca-certificates
+#
+# age, to encrypt a verified dump to a public key before it is put in a
+# bucket outside the host (ADR-0094). The private key is never in this image
+# or on the host that runs it.
+RUN apk add --no-cache bash postgresql16 postgresql16-client aws-cli age ca-certificates
 
 RUN addgroup -g 1000 innsegl \
  && adduser -D -u 1000 -G innsegl -h /home/innsegl innsegl

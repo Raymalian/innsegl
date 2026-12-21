@@ -172,6 +172,25 @@ Options:
                           from outside the container runtime (RM-190). A copy
                           that fails is logged and recorded in .host-copy
                           under --out; it does not un-verify the backup
+  --remote-endpoint URL   after a backup VERIFIES, also encrypt the dump and its
+                          report and put them in an S3-compatible bucket at
+                          this endpoint (default: $INNSEGL_BACKUP_REMOTE_ENDPOINT).
+                          Needs the three settings below. A dump is never
+                          uploaded unencrypted, and an upload that fails is
+                          logged and recorded in .remote-copy under --out; it
+                          does not un-verify the backup
+  --remote-bucket NAME    the bucket (default: $INNSEGL_BACKUP_REMOTE_BUCKET)
+  --remote-recipient KEY  the age public key the copy is encrypted to
+                          (default: $INNSEGL_BACKUP_REMOTE_RECIPIENT). Its
+                          private key is what a restore needs and is kept off
+                          this host
+  --remote-credentials F  an AWS shared-credentials file for the bucket
+                          (default: $INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE)
+  --keep N                after a backup VERIFIES, keep the newest N verified
+                          backups under --out and under --copy-to and remove
+                          the older ones (default: $INNSEGL_BACKUP_KEEP, or
+                          14). 0 removes nothing. A backup that mismatched is
+                          never removed
   --quiet                 print less on success; failures are always reported
   -h, --help              this text
 
@@ -199,6 +218,12 @@ object_store_secret_key="${INNSEGL_OBJECT_STORE_SECRET_KEY:-}"
 object_store_secret_key_file="${INNSEGL_OBJECT_STORE_SECRET_KEY_FILE:-}"
 object_store_region="${INNSEGL_OBJECT_STORE_REGION:-us-east-1}"
 copy_dir="${INNSEGL_BACKUP_COPY_DIR:-}"
+keep="${INNSEGL_BACKUP_KEEP:-14}"
+remote_endpoint="${INNSEGL_BACKUP_REMOTE_ENDPOINT:-}"
+remote_bucket="${INNSEGL_BACKUP_REMOTE_BUCKET:-}"
+remote_recipient="${INNSEGL_BACKUP_REMOTE_RECIPIENT:-}"
+remote_credentials="${INNSEGL_BACKUP_REMOTE_CREDENTIALS_FILE:-}"
+remote_region="${INNSEGL_BACKUP_REMOTE_REGION:-auto}"
 quiet=0
 
 while [ $# -gt 0 ]; do
@@ -216,6 +241,11 @@ while [ $# -gt 0 ]; do
     --object-store-secret-key) object_store_secret_key="${2-}"; object_store_secret_key_file=""; shift 2 || true ;;
     --object-store-secret-key-file) object_store_secret_key_file="${2-}"; object_store_secret_key=""; shift 2 || true ;;
     --copy-to)                 copy_dir="${2-}"; shift 2 || true ;;
+    --keep)                    keep="${2-}"; shift 2 || true ;;
+    --remote-endpoint)         remote_endpoint="${2-}"; shift 2 || true ;;
+    --remote-bucket)           remote_bucket="${2-}"; shift 2 || true ;;
+    --remote-recipient)        remote_recipient="${2-}"; shift 2 || true ;;
+    --remote-credentials)      remote_credentials="${2-}"; shift 2 || true ;;
     --quiet)                   quiet=1; shift ;;
     -h|--help)                 usage; exit "${EXIT_OK}" ;;
     *)
@@ -225,6 +255,14 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+case "${keep}" in
+  ''|*[!0-9]*)
+    printf 'backup-ledger: --keep takes a whole number of backups, not "%s"\n\n' "${keep}" >&2
+    usage >&2
+    exit "${EXIT_USAGE}"
+    ;;
+esac
 
 if [ ! -x "${GATE}" ]; then
   printf 'backup-ledger: %s is missing or not executable\n' "${GATE}" >&2
@@ -623,6 +661,13 @@ gate_status=0
   printf 'dump       %s\n' "${dumpfile}"
   printf 'database   %s (%s:%s as %s)\n' "${database}" "${pg_host}" "${pg_port}" "${role}"
   printf 'events     %s\n' "${event_count}"
+  # What the gate said of this dump, so that a later run can tell which
+  # backups verified without reading the gate's prose (see prune_backups).
+  case "${gate_status}" in
+    0) printf 'verdict    verified\n' ;;
+    3) printf 'verdict    mismatch\n' ;;
+    *) printf 'verdict    unverified\n' ;;
+  esac
   printf 'segments   %s%s\n' "${segments_dir}" "$( [ -n "${fetched_segments}" ] && printf ' (fetched)' || printf ' (staged)')"
   printf '\n'
   cat "${report_file}"
@@ -715,11 +760,160 @@ copy_to_host() {
   record_copy "ok ${dumpfile##*/}"
 }
 
+# ---------------------------------------------------------------------------
+# The copy outside the host. The volume and the host folder are one machine:
+# a disk that dies, or a host that is lost, takes both. A verified dump is
+# also put in an S3-compatible bucket somewhere else.
+#
+# IT IS ENCRYPTED HERE, BEFORE IT LEAVES, to a public key. A dump holds
+# everything the ledger holds. The bucket's keeper sees ciphertext; so does
+# anyone who takes this host's bucket credentials; and this host cannot read
+# its own uploads back, because the private key is not on it. There is no
+# setting that uploads a dump as it is: a bucket named with no recipient is a
+# failed copy, not a plain one.
+#
+# The secret is read by the client from a credentials file and is on no
+# command line. Nothing is removed from the bucket from here: how long a copy
+# stays is the bucket's own rule, so credentials taken from this host cannot
+# shorten it.
+#
+# Like the host copy, a failure is logged and recorded and does not un-verify
+# the backup, which is on this host and good.
+# ---------------------------------------------------------------------------
+remote_copy_file="${out_dir}/.remote-copy"
+
+record_remote() {
+  write_whole "${remote_copy_file}" "$(date -u +%s) $*" || \
+    warn "backup-ledger: could not record the remote copy's verdict in ${remote_copy_file}"
+}
+
+remote_failed() {
+  warn "backup-ledger: REMOTE COPY FAILED -- $*"
+  warn "  The backup itself verified and is kept in ${out_dir}, but it has NO copy outside this host."
+  record_remote "failed $*"
+}
+
+remote_aws() {
+  AWS_SHARED_CREDENTIALS_FILE="${remote_credentials}" AWS_DEFAULT_REGION="${remote_region}" \
+  AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+    aws --endpoint-url "${remote_endpoint}" "$@"
+}
+
+remote_put() {  # remote_put FILE -- encrypt it and put it; fails if the bucket does not then hold it whole
+  local src="$1" name="${1##*/}.age" enc size held
+  enc="${work}/${name}"
+  age -r "${remote_recipient}" -o "${enc}" "${src}" >"${work}/remote.log" 2>&1 || return 1
+  remote_aws s3 cp --only-show-errors "${enc}" "s3://${remote_bucket}/${name}" >>"${work}/remote.log" 2>&1 || return 1
+  size="$(wc -c < "${enc}" | tr -d ' ')"
+  held="$(remote_aws s3api head-object --bucket "${remote_bucket}" --query ContentLength --output text \
+    --key "${name}" 2>>"${work}/remote.log")" || return 1
+  rm -f -- "${enc}"
+  [ "${held}" = "${size}" ]
+}
+
+copy_to_remote() {
+  # The deployment always names the credentials file's place; a bucket is
+  # configured when one of the three settings that describe it is.
+  if [ -z "${remote_endpoint}${remote_bucket}${remote_recipient}" ]; then
+    record_remote "off no bucket is configured (INNSEGL_BACKUP_REMOTE_ENDPOINT)"
+    return 0
+  fi
+  if [ -z "${remote_recipient}" ]; then
+    remote_failed "no recipient key is set (INNSEGL_BACKUP_REMOTE_RECIPIENT), and a dump is never uploaded unencrypted"
+    return 0
+  fi
+  if [ -z "${remote_endpoint}" ] || [ -z "${remote_bucket}" ]; then
+    remote_failed "the endpoint or the bucket is not set (INNSEGL_BACKUP_REMOTE_ENDPOINT, INNSEGL_BACKUP_REMOTE_BUCKET)"
+    return 0
+  fi
+  if [ ! -r "${remote_credentials}" ]; then
+    remote_failed "the credentials file ${remote_credentials:-(none named)} cannot be read"
+    return 0
+  fi
+  if ! command -v age >/dev/null 2>&1; then
+    remote_failed "this image has no age to encrypt with"
+    return 0
+  fi
+  if ! remote_put "${dumpfile}" || ! remote_put "${report_file}"; then
+    remote_failed "could not encrypt and put ${dumpfile##*/}: $(tail -n 1 "${work}/remote.log" 2>/dev/null || true)"
+    return 0
+  fi
+  say "backup-ledger: an encrypted copy is in the bucket ${remote_bucket}, outside this host"
+  record_remote "ok ${dumpfile##*/}"
+}
+
+# ---------------------------------------------------------------------------
+# What is kept. Nothing was ever removed, and a deployment's disk filled with
+# one dump a day. Only a run that VERIFIES removes anything, so there is
+# always a newer verified backup than any removed one:
+#
+#   - the newest $keep backups whose report says `verdict verified` stay;
+#   - an older verified one goes, with its report;
+#   - an unverified one older than every backup kept goes: a kept one
+#     supersedes it;
+#   - a backup that MISMATCHED never goes. It is the evidence of an integrity
+#     incident (I4), and a person decides what happens to it;
+#   - a backup whose report records no verdict never goes. It was taken before
+#     the verdict was recorded, and what it was cannot be told from here.
+#
+# The names are fixed-width UTC stamps, so the glob's order is their age.
+# ---------------------------------------------------------------------------
+verdict_of() {
+  awk '$1 == "verdict" { print $2; exit }' "$1.verify.txt" 2>/dev/null || true
+}
+
+prune_dir() {  # prune_dir DIR -- prints how many backups it removed
+  local dir="$1" f verified="" n=0 oldest_kept="" removed=0 i=0
+  for f in "${dir}"/innsegl-*.dump; do
+    [ -f "${f}" ] || continue
+    if [ "$(verdict_of "${f}")" = verified ]; then
+      verified="${verified}${f}
+"
+      n=$((n + 1))
+    fi
+  done
+  [ "${n}" -gt "${keep}" ] || { printf '0'; return 0; }
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    i=$((i + 1))
+    if [ "${i}" -le $((n - keep)) ]; then
+      rm -f -- "${f}" "${f}.verify.txt" && removed=$((removed + 1))
+    elif [ -z "${oldest_kept}" ]; then
+      oldest_kept="${f}"
+    fi
+  done <<EOF_VERIFIED
+${verified}
+EOF_VERIFIED
+  for f in "${dir}"/innsegl-*.dump; do
+    [ -f "${f}" ] || continue
+    [ "$(verdict_of "${f}")" = unverified ] || continue
+    if [ "${f}" \< "${oldest_kept}" ]; then
+      rm -f -- "${f}" "${f}.verify.txt" && removed=$((removed + 1))
+    fi
+  done
+  printf '%s' "${removed}"
+}
+
+prune_backups() {
+  local removed
+  [ "${keep}" -gt 0 ] || return 0
+  removed="$(prune_dir "${out_dir}")"
+  if [ -n "${copy_dir}" ] && [ -d "${copy_dir}" ]; then
+    removed=$((removed + $(prune_dir "${copy_dir}")))
+  fi
+  if [ "${removed}" -gt 0 ]; then
+    say "backup-ledger: removed ${removed} backup(s) older than the newest ${keep} verified"
+  fi
+  return 0
+}
+
 case "${gate_status}" in
   0)
     say "backup-ledger: OK -- ${dumpfile} restores and matches every sealed segment it covers"
     record_last_verified "${out_dir}"
     copy_to_host
+    copy_to_remote
+    prune_backups
     exit "${EXIT_OK}"
     ;;
   3)

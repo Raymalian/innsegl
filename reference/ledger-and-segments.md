@@ -131,7 +131,29 @@ Compose defaults: bucket `innsegl-segments`, prefix `segments/`. Backup
 service: `INNSEGL_BACKUP_INTERVAL` [`86400` s], `INNSEGL_BACKUP_WINDOW`
 [`172800` s], `INNSEGL_BACKUP_RETRY` [`60`], `INNSEGL_BACKUP_RETRY_MAX`
 [`900`], `INNSEGL_BACKUP_HOST_DIR` [`~/innsegl-backups`], `INNSEGL_BACKUP_DIR`
-for `make innsegl-backup` [`backups`].
+for `make innsegl-backup` [`backups`], `INNSEGL_BACKUP_KEEP` [`14`].
+
+After a backup that verifies, the newest `INNSEGL_BACKUP_KEEP` verified
+backups stay, in the volume and in the host folder, and older ones are
+removed with their reports. An unverified backup older than every one kept
+is removed too. A backup that mismatched is never removed, and neither is
+one whose report records no verdict (taken before the verdict was recorded).
+`0` removes nothing. A run that does not verify removes nothing.
+
+An encrypted copy outside the host (ADR-0094), off unless set in
+`deploy/compose/.env`:
+
+| Setting | What |
+|---|---|
+| `INNSEGL_BACKUP_REMOTE_ENDPOINT` | the S3 endpoint URL of the bucket |
+| `INNSEGL_BACKUP_REMOTE_BUCKET` | the bucket |
+| `INNSEGL_BACKUP_REMOTE_RECIPIENT` | the age public key each copy is encrypted to. Its private key is kept off the host |
+| `<INNSEGL_BACKUP_HOST_DIR>/.remote-credentials` | an AWS shared-credentials file for the bucket, mode 0600 |
+
+Each verified dump and its report are put as `<name>.age`. Nothing is
+uploaded unencrypted, and the host removes nothing from the bucket: how long
+a copy stays is the bucket's own rule. `innsegl status` reports a copy that
+failed or is behind.
 
 ## Files, volumes, containers
 
