@@ -3,9 +3,13 @@
 package dockertest
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -176,5 +180,129 @@ func TestDockertestIsNotLinkedIntoAnyBinary(t *testing.T) {
 		if strings.HasSuffix(pkg, "/internal/dockertest") {
 			t.Fatalf("%s is linked into a cmd/ binary", pkg)
 		}
+	}
+}
+
+// Port reservation (#775). MEASURED in CI, five runs between 2026-12-07 and
+// 2026-12-21, in five different tests: a stack failed to start with "Bind
+// for 127.0.0.1:26659 failed: port is already allocated", every port inside
+// FreePortLow..FreePortHigh. FreeHostPort released a port as it handed it
+// out, so nothing stopped the next call, in this process or in another
+// package's, from handing out the same one before Docker bound it, or while
+// its container was stopped for a restart.
+
+func TestFreeHostPortNeverHandsOutAPortTwiceInOneProcess(t *testing.T) {
+	seen := map[string]bool{}
+	for range 1000 {
+		port, err := FreeHostPort(t.Context())
+		if err != nil {
+			t.Fatalf("FreeHostPort: %v", err)
+		}
+		if seen[port] {
+			t.Fatalf("FreeHostPort handed out %s twice in one process, after %d ports", port, len(seen))
+		}
+		seen[port] = true
+	}
+}
+
+// portHolderDraws leaves room in the band for both processes of the test.
+const portHolderDraws = 800
+
+// TestMain runs the other process of the two-process test below when it is
+// asked to; otherwise it runs the tests. Not a test of its own: a test that
+// skipped itself would read as a missing dependency.
+func TestMain(m *testing.M) {
+	if os.Getenv("INNSEGL_TEST_PORT_HOLDER") != "" {
+		os.Exit(holdPorts())
+	}
+	os.Exit(m.Run())
+}
+
+// holdPorts draws ports, prints them, and holds them until stdin closes.
+func holdPorts() int {
+	var ports []string
+	for range portHolderDraws {
+		port, err := FreeHostPort(context.Background())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FreeHostPort: %v\n", err)
+			return 1
+		}
+		ports = append(ports, port)
+	}
+	fmt.Printf("HELD %s\n", strings.Join(ports, ","))
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestFreeHostPortNeverHandsOutAPortAnotherProcessHolds(t *testing.T) {
+	holder := exec.CommandContext(t.Context(), os.Args[0])
+	holder.Env = append(os.Environ(), "INNSEGL_TEST_PORT_HOLDER=1")
+	stdin, err := holder.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			if err := errors.Join(stdin.Close(), holder.Wait()); err != nil {
+				t.Errorf("the other process: %v", err)
+			}
+		}
+	}
+	t.Cleanup(release)
+
+	theirs := map[string]bool{}
+	scan := bufio.NewScanner(stdout)
+	scan.Buffer(make([]byte, 1<<20), 1<<20)
+	for scan.Scan() {
+		if list, ok := strings.CutPrefix(scan.Text(), "HELD "); ok {
+			for _, p := range strings.Split(list, ",") {
+				theirs[p] = true
+			}
+			break
+		}
+	}
+	if len(theirs) != portHolderDraws {
+		t.Fatalf("the other process reported %d ports, want %d", len(theirs), portHolderDraws)
+	}
+
+	for range 800 {
+		port, err := FreeHostPort(t.Context())
+		if err != nil {
+			t.Fatalf("FreeHostPort: %v", err)
+		}
+		if theirs[port] {
+			t.Fatalf("FreeHostPort handed out %s, which another process holds", port)
+		}
+	}
+
+	// A reservation ends with its process, and with nothing else: a holder
+	// that was killed leaves no port behind.
+	var one int
+	for p := range theirs {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			t.Fatalf("the other process reported %q as a port", p)
+		}
+		one = n
+		break
+	}
+	if ok, err := reservePort(one); err != nil || ok {
+		t.Fatalf("reservePort(%d) = (%v, %v) while its holder runs; want refused", one, ok, err)
+	}
+	release()
+	if ok, err := reservePort(one); err != nil || !ok {
+		t.Fatalf("reservePort(%d) = (%v, %v) after its holder exited; want it free again", one, ok, err)
 	}
 }

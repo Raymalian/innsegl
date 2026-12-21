@@ -10,13 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +26,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	"innsegl.dev/innsegl/internal/dockertest"
 	"innsegl.dev/innsegl/internal/ledger"
 	"innsegl.dev/innsegl/internal/reconciler"
 	"innsegl.dev/innsegl/internal/rundir"
@@ -295,77 +294,13 @@ func prtDockerUsable(ctx context.Context) error {
 // the summary never shows.
 func prtOneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// prtEphemeralAvoidLow and prtEphemeralAvoidHigh bound a fixed band this
-// harness tries FIRST, before falling back to a kernel-assigned ephemeral
-// port. #143's root cause names why this helps: Linux's default ephemeral
-// range (net.ipv4.ip_local_port_range, typically 32768-60999) and macOS/
-// BSD's (typically 49152-65535) both overlap what net.Listen(":0") hands
-// out, so a port this harness "frees" by closing its own probe listener can
-// be handed straight back out by the SAME kernel allocator to an unrelated
-// process before Docker gets to it -- which is what put 33971 back in play
-// in the CI log. 20000-29999 sits below both defaults, so a port drawn from
-// here is no longer competing with the kernel's own dynamic allocations.
-//
-// This narrows the probe-then-release-then-bind window; it cannot close it
-// -- a fixed, deliberate user of a port in this band, or the band being
-// exhausted under enough concurrent packages, both fall back to a true
-// ephemeral pick below. prtRetryPortRace is what actually survives whatever
-// window is left.
-const (
-	prtEphemeralAvoidLow   = 20000
-	prtEphemeralAvoidHigh  = 29999
-	prtEphemeralAvoidTries = 25
-)
-
-// prtFreePort reserves one loopback port. It prefers
-// prtEphemeralAvoidLow..prtEphemeralAvoidHigh (see above) and falls back to
-// a kernel-assigned ephemeral port if that band is exhausted. Either way the
-// port is released before this returns -- Docker, or this process's own
-// re-listen, binds it afterwards, and that gap is the race #143 is about.
+// prtFreePort reserves one loopback port for this process, below the
+// kernel's ephemeral ranges (#143). One mechanism for every harness: see
+// dockertest.FreeHostPort, which also keeps two harnesses, or two calls,
+// from being handed the same port (#775). prtRetryPortRace stays for a
+// holder that is not a test harness.
 func prtFreePort(ctx context.Context) (string, error) {
-	if port, err := prtFreePortInBand(ctx, prtEphemeralAvoidLow, prtEphemeralAvoidHigh); err == nil {
-		return port, nil
-	}
-	return prtFreeEphemeralPort(ctx)
-}
-
-// prtFreePortInBand tries a bounded number of random ports in [low, high]
-// and returns the first one this process could bind and release. A scan of
-// every port in a ten-thousand-wide band would be slower than simply
-// falling back, so this is a handful of tries, not a guarantee.
-func prtFreePortInBand(ctx context.Context, low, high int) (string, error) {
-	span := high - low + 1
-	for range prtEphemeralAvoidTries {
-		candidate := low + rand.IntN(span)
-		var lc net.ListenConfig
-		l, err := lc.Listen(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(candidate))
-		if err != nil {
-			continue
-		}
-		if cerr := l.Close(); cerr != nil {
-			continue
-		}
-		return strconv.Itoa(candidate), nil
-	}
-	return "", fmt.Errorf("no free port in %d-%d after %d tries", low, high, prtEphemeralAvoidTries)
-}
-
-// prtFreeEphemeralPort is the original probe: ask the kernel for a free
-// port, read it back, and release it. prtFreePort falls back to this when
-// the avoided band is exhausted, and it carries the SAME race prtFreePort as
-// a whole exists to narrow, because a kernel-assigned ephemeral port is, by
-// definition, drawn from the pool #143 is about.
-func prtFreeEphemeralPort(ctx context.Context) (string, error) {
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if cerr := l.Close(); cerr != nil && err == nil {
-		err = cerr
-	}
-	return port, err
+	return dockertest.FreeHostPort(ctx)
 }
 
 // prtPortAllocated reports whether err is the docker daemon's own,

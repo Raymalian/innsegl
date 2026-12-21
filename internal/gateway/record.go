@@ -217,6 +217,12 @@ type ToolCallRecorderConfig struct {
 // (HandleResults, fed from ToolCallRecordGuard.Check), recording one
 // `tool_call` per NEW pair. Safe for concurrent use.
 type ToolCallRecorder struct {
+	// work counts the detached recordings and baseline snapshots still
+	// running, for Drain. Guarded by workMu; idle is closed when it is 0.
+	workMu sync.Mutex
+	work   int
+	idle   chan struct{}
+
 	mu      sync.Mutex
 	pending map[pendingKey]pendingCall
 	order   []pendingKey // oldest first; kept in sync with pending's keys.
@@ -498,7 +504,7 @@ func (r *ToolCallRecorder) baselineIfNeeded(runID, workingDirectory string) {
 	if !r.claimBaseline(runID) {
 		return
 	}
-	go r.takeBaselineAsync(runID, workingDirectory)
+	r.detach(func() { r.takeBaselineAsync(runID, workingDirectory) })
 }
 
 // claimBaseline reports whether runID has never been claimed before, and
@@ -659,12 +665,58 @@ func (r *ToolCallRecorder) scheduleRecord(ctx context.Context, runID, toolUseID 
 		}
 		return
 	}
-	go func() {
+	r.detach(func() {
 		// recordAsync already counts and reports failures on the live path.
 		if err := r.recordAsync(runID, toolUseID, call, result, treeHash, snapshotError); err != nil {
 			return
 		}
+	})
+}
+
+// detach runs f off the forwarding path, as a recording always is, and
+// counts it until it returns, so a closing gateway can wait for it (Drain).
+func (r *ToolCallRecorder) detach(f func()) {
+	r.workMu.Lock()
+	if r.work == 0 {
+		r.idle = make(chan struct{})
+	}
+	r.work++
+	r.workMu.Unlock()
+	go func() {
+		defer func() {
+			r.workMu.Lock()
+			r.work--
+			if r.work == 0 {
+				close(r.idle)
+			}
+			r.workMu.Unlock()
+		}()
+		f()
 	}()
+}
+
+// Drain waits until every recording and baseline snapshot this recorder
+// started has finished, or ctx is done. A gateway calls it as it closes,
+// after it stopped taking requests and before it closes what a recording
+// writes to.
+//
+// MEASURED in CI on 2026-12-19 and 2026-12-20 (#775): nothing waited, so a
+// gateway that had stopped still had a recording writing its run's folder.
+// Each is bounded by recordTimeout, so Drain with no deadline still ends.
+func (r *ToolCallRecorder) Drain(ctx context.Context) error {
+	for {
+		r.workMu.Lock()
+		idle, running := r.idle, r.work
+		r.workMu.Unlock()
+		if running == 0 {
+			return nil
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return fmt.Errorf("gateway: %d recordings were still running: %w", running, ctx.Err())
+		}
+	}
 }
 
 func (r *ToolCallRecorder) recordAsync(runID, toolUseID string, call pendingCall, result *observedToolResult, treeHash string, snapshotError bool) error {

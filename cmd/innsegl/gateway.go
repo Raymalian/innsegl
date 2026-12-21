@@ -704,6 +704,12 @@ type runningGateway struct {
 	// ADR-0096). Nil when the core keeps no mirror, or compaction is off.
 	mirrorCompactor *mirrorCompactor
 
+	// drainRecordings waits, bounded, for the tool-call recordings still
+	// running (#775). Close calls it before any closer: a recording writes
+	// the ledger and the body store, and those are closed by closers. Nil
+	// when no recorder is wired.
+	drainRecordings func()
+
 	// closers release every resource openGateway opened beyond the
 	// listener (the mapping store's pool, the ledger connection, the
 	// backstop's own pool) -- called in Close, in the order they were
@@ -711,6 +717,11 @@ type runningGateway struct {
 	// Postgres-backed dependencies.
 	closers []func()
 }
+
+// gatewayRecordingDrainTimeout bounds how long a closing gateway waits for
+// recordings still running. A recording bounds itself at 30 s
+// (internal/gateway's recordTimeout); this is a little more.
+const gatewayRecordingDrainTimeout = 35 * time.Second
 
 func (g *runningGateway) Addr() string { return g.ln.Addr().String() }
 
@@ -846,6 +857,10 @@ func (g *runningGateway) Close() {
 	// already holding a socket).
 	if g.ln != nil {
 		_ = g.ln.Close()
+	}
+	if drain := g.drainRecordings; drain != nil {
+		g.drainRecordings = nil
+		drain()
 	}
 	closers := g.closers
 	g.closers = nil
@@ -1555,6 +1570,16 @@ func openIdentityStack(
 		recorderConfig.CallStates = states
 	}
 	toolCallRecorder := gateway.NewToolCallRecorder(recorderConfig)
+	// The listener has stopped by the time Close runs, so nothing new is
+	// started while this waits.
+	//nolint:contextcheck // runs as the gateway closes, when the context it was opened with is already done
+	running.drainRecordings = func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), gatewayRecordingDrainTimeout)
+		defer cancel()
+		if drainErr := toolCallRecorder.Drain(drainCtx); drainErr != nil {
+			running.log.warn("the gateway closed with recordings still running", "err", drainErr)
+		}
+	}
 	toolUse = gateway.CombineToolUseObservers(g, spawnRecorder, toolCallRecorder)
 
 	// The commit path (ADR-0059, E17) authorises a commit by a git commit

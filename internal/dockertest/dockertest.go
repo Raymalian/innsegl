@@ -21,8 +21,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 // DefaultPostgresImage is the Postgres the harnesses start unless
@@ -136,20 +139,94 @@ const (
 	freePortTries = 200
 )
 
+// A port is RESERVED, not only probed (#775).
+//
+// MEASURED in CI, five runs between 2026-12-07 and 2026-12-21, in five
+// different tests: a stack failed with "Bind for 127.0.0.1:26659 failed:
+// port is already allocated", each port inside this band. FreeHostPort
+// released a port as it handed it out, so the same port went out again:
+// to a later call in the same process (a test here drew one twice within 39
+// calls), to another package's process before Docker bound it, or while its
+// container was stopped for a restart.
+//
+// So the process that draws a port holds a lock on a file named for it, in
+// a folder every test process on the host shares, for as long as it lives.
+// The kernel drops the lock when the process ends, however it ends: nothing
+// is cleaned up and no port is left behind by a killed test.
+var (
+	// Read once, before any test changes TMPDIR.
+	portLockDir = filepath.Join(os.TempDir(), "innsegl-test-ports")
+	portMu      sync.Mutex
+	portHeld    = map[int]*os.File{}
+)
+
+// reservePort takes port for this process until it exits. False means
+// another holder has it, in this process or in another.
+func reservePort(port int) (bool, error) {
+	portMu.Lock()
+	defer portMu.Unlock()
+	if _, mine := portHeld[port]; mine {
+		return false, nil
+	}
+	if err := os.MkdirAll(portLockDir, 0o700); err != nil {
+		return false, fmt.Errorf("reserving port %d: %w", port, err)
+	}
+	// Opened close-on-exec, as os.OpenFile does: a docker or compose this
+	// process starts does not inherit the hold.
+	f, err := os.OpenFile(filepath.Join(portLockDir, strconv.Itoa(port)+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("reserving port %d: %w", port, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reserving port %d: %w", port, err)
+	}
+	// Who holds it, for whoever reads the folder after a clash.
+	if terr := f.Truncate(0); terr == nil {
+		_, _ = fmt.Fprintf(f, "pid %d %s\n", os.Getpid(), filepath.Base(os.Args[0]))
+	}
+	portHeld[port] = f
+	return true, nil
+}
+
+// unreservePort gives back a port this process reserved and cannot use.
+func unreservePort(port int) {
+	portMu.Lock()
+	defer portMu.Unlock()
+	if f, ok := portHeld[port]; ok {
+		_ = f.Close()
+		delete(portHeld, port)
+	}
+}
+
 // FreeHostPort finds a loopback port in FreePortLow..FreePortHigh that
-// nothing holds, and hands it back released. Two picks can still meet only
-// when two processes draw the same random port in the same moment; the
-// kernel's own allocations never land here.
+// nothing listens on and no test process has reserved, reserves it for this
+// process until it exits, and hands it back with nothing listening. The
+// kernel's own allocations never land in the band, and no two calls, in one
+// process or in two, are given the same port.
 func FreeHostPort(ctx context.Context) (string, error) {
 	span := FreePortHigh - FreePortLow + 1
 	for range freePortTries {
-		port := strconv.Itoa(FreePortLow + rand.IntN(span)) //nolint:gosec // G404: spreads picks across a band; nothing secret depends on it
+		n := FreePortLow + rand.IntN(span) //nolint:gosec // G404: spreads picks across a band; nothing secret depends on it
+		mine, err := reservePort(n)
+		if err != nil {
+			return "", err
+		}
+		if !mine {
+			continue
+		}
+		port := strconv.Itoa(n)
 		var lc net.ListenConfig
 		l, err := lc.Listen(ctx, "tcp", "127.0.0.1:"+port)
 		if err != nil {
+			unreservePort(n)
 			continue
 		}
 		if err := l.Close(); err != nil {
+			unreservePort(n)
 			return "", err
 		}
 		return port, nil
