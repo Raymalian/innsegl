@@ -142,9 +142,17 @@ func TestOPS185ARevokedTokenIsReportedWithinOneTick(t *testing.T) {
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	tick := 300 * time.Millisecond
-	go f.c.RunRenewer(rctx, tick)
+	// The log is read only once the renewer has returned. Stopped in the
+	// middle of a renewal it logs that renewal's failure, and that write met
+	// this test's read of the same buffer: a data race, seen on a CI run.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.c.RunRenewer(rctx, tick)
+	}()
 	time.Sleep(2 * tick)
 	cancel()
+	<-stopped
 
 	st := f.c.Status(ctx)
 	if st.CanSign || st.Sealed {
