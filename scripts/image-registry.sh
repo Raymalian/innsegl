@@ -50,6 +50,9 @@
 #   INNSEGL_IMAGE_PLATFORM   default: the container runtime's own
 #   INNSEGL_IMAGE_SIGNER     publish only: the signing identity to look for
 #   INNSEGL_IMAGE_ISSUER     publish only: its identity provider
+#   INNSEGL_PUSH_ATTEMPTS    publish only: attempts per push (default 4)
+#   INNSEGL_PUSH_WAIT        publish only: seconds before the second attempt,
+#                            doubled before each one after it (default 5)
 #   COSIGN                   the verifier. Default cosign
 #   INNSEGL_*_COMMIT         as scripts/image-bundle.sh; run this through make
 #
@@ -129,7 +132,37 @@ cmd_names() {
   printf 'innsegl-backup:bundle|%s/innsegl-backup:%s-%s\n' "$REGISTRY" "$INNSEGL_BACKUP_IMAGE_COMMIT" "$suffix"
 }
 
+# push_with_retry <name> — push, and try again when the registry refuses.
+#
+# MEASURED on a main run: the registry answered one push with "unknown blob"
+# after taking eight layers. One platform's build failed, nothing of that
+# commit was signed, and the next run pushed the same image untouched. A
+# push is safe to repeat: the image is already built and looked through for
+# secrets, a second attempt sends the same bytes under the same name, and
+# layers the registry already holds are not sent again. Nothing is rebuilt
+# and no check is repeated or skipped.
+push_with_retry() {
+  local ref="$1" n=1 pause="$PUSH_WAIT" err
+  while :; do
+    if err="$(docker push "$ref" 2>&1)"; then
+      [ "$n" -eq 1 ] || echo "image-registry: $ref pushed on attempt $n"
+      return 0
+    fi
+    if [ "$n" -ge "$PUSH_ATTEMPTS" ]; then
+      refuse "$ref could not be pushed in $PUSH_ATTEMPTS attempts; the registry's last words: $(printf '%s' "$err" | tail -n 1)"
+    fi
+    echo "image-registry: pushing $ref failed on attempt $n ($(printf '%s' "$err" | tail -n 1)); trying again in ${pause}s"
+    sleep "$pause"
+    pause=$((pause * 2))
+    n=$((n + 1))
+  done
+}
+
 cmd_publish() {
+  PUSH_ATTEMPTS="${INNSEGL_PUSH_ATTEMPTS:-4}"
+  PUSH_WAIT="${INNSEGL_PUSH_WAIT:-5}"
+  case "$PUSH_ATTEMPTS" in ''|*[!0-9]*|0) echo "image-registry: INNSEGL_PUSH_ATTEMPTS is $PUSH_ATTEMPTS; it is a whole number, at least 1" >&2; exit 2 ;; esac
+  case "$PUSH_WAIT" in ''|*[!0-9]*) echo "image-registry: INNSEGL_PUSH_WAIT is $PUSH_WAIT, not a number of seconds" >&2; exit 2 ;; esac
   local out="${1:-}" names staging ref repo digest line
   local -a missing
   [ -n "$out" ] || usage
@@ -169,7 +202,7 @@ cmd_publish() {
     ref="${line#*|}"
     repo="${ref%:*}"
     docker tag "$staging" "$ref"
-    docker push "$ref"
+    push_with_retry "$ref"
     digest="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -E "^${repo}@sha256:[0-9a-f]{64}$" | head -n 1)" || true
     [ -n "$digest" ] || refuse "the container runtime reports no digest for $ref after the push"
     printf '%s\n' "$digest" >> "$out"
