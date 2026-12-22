@@ -5,21 +5,21 @@
 # host as one file, and let the host accept that file only when it was built
 # from the commit the host is deploying (ADR-0070).
 #
-#   create       build the three images for INNSEGL_IMAGE_PLATFORM and save
+#   create       build the four images for INNSEGL_IMAGE_PLATFORM and save
 #                them into one bundle with a .sha256 beside it. Run on the
 #                machine that builds; `make image-bundle` is how.
-#   build        build the three images under their staging tags and stop:
+#   build        build the four images under their staging tags and stop:
 #                what `create` builds, with no bundle written. The image
 #                workflow publishes from these (ADR-0087).
 #   find         print the bundle to use for this checkout, or nothing: the
 #                one INNSEGL_IMAGE_BUNDLE names, else the one in the bundle
 #                directory for this commit and the daemon's platform.
-#   current      exit 0 when the three images compose runs are already
+#   current      exit 0 when the four images compose runs are already
 #                this checkout's, for this host: nothing to load or build
 #   prune        remove the bundles in dist/ that are for another commit
 #   load <file>  check the bundle and load it. Refuses, with nothing retagged
 #                and nothing started, unless the checksum matches, the bundle
-#                holds exactly the three images, each is for the daemon's
+#                holds exactly the four images, each is for the daemon's
 #                platform, and each carries the commit of every input it is
 #                built from. Then retags them to the names compose runs.
 #
@@ -74,13 +74,15 @@ sha256_of() {
   fi
 }
 
-# The three images. staging tag | the name compose runs | Dockerfile target.
+# The four images (the CA bootstrap since #622: nothing built or loaded it,
+# so a host kept whichever one it built first). staging tag | the name compose runs | Dockerfile target.
 # The staging tags keep a bundle's images apart from what is running until
 # every check has passed; the second column is compose's own default, and
 # test/deploy holds the two files to the same names.
 IMAGES="innsegl:bundle|${INNSEGL_IMAGE:-innsegl:local}|runtime
 innsegl-api:bundle|${INNSEGL_API_IMAGE:-innsegl-api:local}|api
-innsegl-backup:bundle|${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}|backup"
+innsegl-backup:bundle|${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}|backup
+innsegl-ca-bootstrap:bundle|${INNSEGL_CA_BOOTSTRAP_IMAGE:-innsegl-ca-bootstrap:local}|ca-bootstrap"
 
 # expected <staging tag> — "label value" lines that image must carry. The api
 # image is the runtime plus the built UI, so it carries both commits.
@@ -93,6 +95,8 @@ expected() {
       echo "dev.innsegl.ui-commit $UI_COMMIT" ;;
     innsegl-backup:bundle)
       echo "dev.innsegl.commit $BACKUP_COMMIT" ;;
+    innsegl-ca-bootstrap:bundle)
+      echo "dev.innsegl.commit $GO_COMMIT" ;;
   esac
 }
 
@@ -122,7 +126,7 @@ server_platform() {
 }
 
 # --- build --------------------------------------------------------------------
-# build_images <os/arch> — the three images, under their staging tags. Sets
+# build_images <os/arch> — the four images, under their staging tags. Sets
 # the array `tags`.
 build_images() {
   local platform="$1" untracked staging final target
@@ -151,6 +155,7 @@ build_images() {
       runtime) build_args+=(--build-arg "COMMIT=$GO_COMMIT") ;;
       api) build_args+=(--build-arg "COMMIT=$GO_COMMIT" --build-arg "UI_COMMIT=$UI_COMMIT") ;;
       backup) build_args+=(--build-arg "COMMIT=$BACKUP_COMMIT") ;;
+      ca-bootstrap) build_args+=(--build-arg "COMMIT=$GO_COMMIT") ;;
     esac
     echo "image-bundle: building $target for $platform as $staging"
     docker buildx build --platform "$platform" --target "$target" \
@@ -238,7 +243,7 @@ cmd_load() {
   loaded="$(docker load -i "$bundle")" || refuse "docker load failed for $bundle"
   printf '%s\n' "$loaded"
 
-  # Exactly the three staging images, by name. Anything else -- an image by
+  # Exactly the four staging images, by name. Anything else -- an image by
   # ID only, another name, one missing -- means the bundle is not what
   # `create` makes.
   local names expect_names
@@ -277,13 +282,13 @@ cmd_load() {
   done <<< "$IMAGES"
 }
 
-# current: exit 0 when the three images compose runs are already this
+# current: exit 0 when the four images compose runs are already this
 # checkout's, for this host; exit 1 when one is not, with the reason.
 #
 # The labels name the commit of each image's inputs (ADR-0070 decision 2), so
 # an image whose labels equal what this checkout computes was built from the
 # inputs this checkout has. Then there is nothing to load or build: a change
-# that touches no image input leaves all three as they are. A dirty checkout
+# that touches no image input leaves all four as they are. A dirty checkout
 # is never current, for the reason a bundle is never made from one.
 cmd_current() {
   local name value
@@ -314,7 +319,7 @@ cmd_current() {
       fi
     done < <(expected "$staging")
   done <<< "$IMAGES"
-  echo "image-bundle: the three images are already this checkout's (Go $GO_COMMIT, UI $UI_COMMIT, backup $BACKUP_COMMIT); nothing to load or build"
+  echo "image-bundle: the four images are already this checkout's (Go $GO_COMMIT, UI $UI_COMMIT, backup $BACKUP_COMMIT); nothing to load or build"
 }
 
 # prune: remove the bundles in dist/ that are for another commit, with their

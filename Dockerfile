@@ -348,3 +348,11 @@ RUN mkdir -p /etc/fulcio-kms && chown 65532:65532 /etc/fulcio-kms
 USER 1000:1000
 WORKDIR /home/innsegl
 ENTRYPOINT ["/usr/local/bin/ca-bootstrap"]
+
+# The commit of the Go inputs this binary is built from (ADR-0070), as a label
+# the bundle and the registry check. Before #622 nothing built, bundled or
+# published this image, so a host kept whichever one it built first: one from
+# before OPS-192 had no mountpoint above, and a fresh volume was root's again.
+# Last, so a new value relabels the image and reruns no step above.
+ARG COMMIT=unknown
+LABEL dev.innsegl.commit=${COMMIT}

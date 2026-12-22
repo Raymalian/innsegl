@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -104,5 +105,75 @@ func TestOPS234TheReadinessCheckReadsThePinWhereTheBringUpWroteIt(t *testing.T) 
 	if strings.Contains(string(out), "no tree pinned yet") || !strings.Contains(string(out), pinned) {
 		t.Errorf("from a linked worktree the readiness check did not read the main worktree's pin "+
 			"(tree %s):\n%s", pinned, out)
+	}
+}
+
+// OPS-235 (PROPOSED for doc 07; #622). #591 (OPS-192) gave the ca-bootstrap
+// image a mountpoint owned by the CA's uid, so a fresh fulcio-kms volume gets
+// that owner. But nothing built, bundled or published that image: compose
+// built it the first time it was missing and reused it for ever after. A
+// machine that built it before #591 kept the old one, the volume stayed
+// root's, and the bootstrap failed "permission denied" writing chain.pem. A
+// host that names a registry built it itself, which ADR-0087 says a host
+// does not do. So it is the fourth image: labelled with the commit of the Go
+// inputs, built on a host that builds, carried by the bundle, and published
+// and signed by the image workflow.
+func TestOPS235TheCABootstrapImageIsOneOfTheImages(t *testing.T) {
+	root := deploytest.RepoRoot(t)
+	const ref = "${INNSEGL_CA_BOOTSTRAP_IMAGE:-innsegl-ca-bootstrap:local}"
+
+	// A host that builds: innsegl-images builds the bootstrap from this
+	// checkout, custody on or off, with the Go inputs' commit.
+	for _, mode := range []string{"live", "dev"} {
+		out := strings.ReplaceAll(deploytest.MakeDryRun(t, mode, "innsegl-images"), "\\\n", " ")
+		build := regexp.MustCompile(`docker build [^\n]*--target ca-bootstrap[^\n]*--build-arg COMMIT='?[0-9a-f]{12}[^\n]*innsegl-ca-bootstrap:local`)
+		if !build.MatchString(out) {
+			t.Errorf("%s: make innsegl-images does not build the ca-bootstrap image from this "+
+				"checkout with the Go inputs' commit, so a host keeps whichever one it built first:\n%s", mode, out)
+		}
+	}
+
+	// The bundle and the registry carry it under the name compose runs.
+	for _, name := range []string{"image-bundle.sh", "image-registry.sh"} {
+		script := deploytest.ReadFile(t, filepath.Join(root, "scripts", name))
+		if !strings.Contains(script, ref) {
+			t.Errorf("scripts/%s does not give the bootstrap image the name compose runs, %s", name, ref)
+		}
+	}
+	custody := deploytest.ReadFile(t, filepath.Join(root, "deploy", "compose", "sigstore.keycustody.yml"))
+	if !strings.Contains(custody, "image: "+ref) {
+		t.Errorf("sigstore.keycustody.yml no longer runs the bootstrap as %s", ref)
+	}
+	if !strings.Contains(custody, "COMMIT: ${INNSEGL_COMMIT:-unknown}") {
+		t.Error("sigstore.keycustody.yml does not pass the commit to the bootstrap's build")
+	}
+
+	// What labels it, and what OPS-192 gave it.
+	stage := deploytest.DockerfileStage(t, deploytest.ReadFile(t, filepath.Join(root, "Dockerfile")), "ca-bootstrap")
+	if !regexp.MustCompile(`(?m)^ARG COMMIT=unknown$`).MatchString(stage) ||
+		!regexp.MustCompile(`(?m)^LABEL dev\.innsegl\.commit=\$\{COMMIT\}$`).MatchString(stage) {
+		t.Error("the ca-bootstrap stage does not label its image with its commit")
+	}
+	if !strings.Contains(stage, "chown 65532:65532 /etc/fulcio-kms") {
+		t.Error("the ca-bootstrap stage no longer gives the KMS mountpoint to the CA's uid (OPS-192)")
+	}
+
+	// The sign job signs a digest of this image, and still nothing else.
+	wf := deploytest.ReadFile(t, filepath.Join(root, ".github", "workflows", "images.yml"))
+	m := regexp.MustCompile(`grep -Eq "\^\$\{repo\}/(innsegl\([^"]*)\$"`).FindStringSubmatch(wf)
+	if m == nil {
+		t.Fatal("images.yml no longer holds the sign job to a pattern of this repository's images")
+	}
+	accept := regexp.MustCompile("^" + m[1] + "$")
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for _, name := range []string{"innsegl", "innsegl-api", "innsegl-backup", "innsegl-ca-bootstrap"} {
+		if !accept.MatchString(name + digest) {
+			t.Errorf("the sign job would refuse to sign %s", name)
+		}
+	}
+	for _, name := range []string{"innsegl-other", "innsegl-ca", "other"} {
+		if accept.MatchString(name + digest) {
+			t.Errorf("the sign job would sign %s, which is not one of the images", name)
+		}
 	}
 }

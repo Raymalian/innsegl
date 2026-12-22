@@ -698,6 +698,10 @@ stack-announce:
 ##   because the store came up before the build (OPS-160).
 # Inside `make update` the images are loaded or built once, before the steps
 # (ADR-0088); two steps each asked for them and the build ran twice.
+#
+# The CA bootstrap is the fourth image (#622, OPS-235): built here with the
+# others, custody on or off, so the four are this checkout's or none is.
+# Nothing built it before: `compose up` reused whatever a host first built.
 ifdef INNSEGL_UPDATE_SHARED_DONE
 innsegl-images: ; @:
 else
@@ -716,7 +720,8 @@ innsegl-images: deploy-gate
 	     exit $$?; \
 	   fi; \
 	   echo "innsegl: no image bundle for $(DEPLOY_COMMIT); building here"; \
-	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES) ;; \
+	   INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' INNSEGL_COMMIT='$(GO_IMAGE_COMMIT)' INNSEGL_UI_COMMIT='$(UI_IMAGE_COMMIT)' INNSEGL_BACKUP_COMMIT='$(BACKUP_IMAGE_COMMIT)' $(INNSEGL_COMPOSE) build $(INNSEGL_BUILD_SERVICES) && \
+	   docker build --target ca-bootstrap --build-arg COMMIT='$(GO_IMAGE_COMMIT)' -t "$${INNSEGL_CA_BOOTSTRAP_IMAGE:-innsegl-ca-bootstrap:local}" -f Dockerfile . ;; \
 	 esac
 endif
 
