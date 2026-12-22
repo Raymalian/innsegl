@@ -253,7 +253,7 @@ $list"
 
 cmd_fetch() {
   local names staging ref repo answer digest commit verified platform image_platform label value actual
-  local failures=0 line deadline said
+  local failures=0 line deadline said left
   local -a pulls
   need_inputs
   case "$WAIT$WAIT_STEP" in
@@ -272,11 +272,16 @@ cmd_fetch() {
     repo="${ref%:*}"
     image_facts "$staging"
     said=""
+    # The time is one budget for all names, and the checks of the names
+    # before this one count against it. So a name that is missing is still
+    # waited for once when a wait was asked for: on a CI run the first name's
+    # checks used the budget up, and the next was refused with no wait at all.
     until docker manifest inspect "$ref" >/dev/null 2>&1; do
-      if [ "$SECONDS" -ge "$deadline" ]; then
+      if [ "$SECONDS" -ge "$deadline" ] && { [ -n "$said" ] || [ "$WAIT" -eq 0 ]; }; then
         refuse "$ref is not published${said:+ after waiting ${WAIT}s}. CI may still be building it: wait for the image workflow of this commit and run the update again. Nothing was changed"
       fi
-      [ -n "$said" ] || echo "image-registry: $ref is not published yet; waiting up to $((deadline - SECONDS))s for CI to build it"
+      left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || left="$WAIT_STEP"
+      [ -n "$said" ] || echo "image-registry: $ref is not published yet; waiting up to ${left}s for CI to build it"
       said=1
       sleep "$WAIT_STEP"
     done
@@ -293,8 +298,11 @@ cmd_fetch() {
         fi
       done < <(signing_commits $INPUTS)
       # CI signs a name a moment after it publishes it.
-      { [ -z "$verified" ] && [ "$SECONDS" -lt "$deadline" ]; } || break
-      [ -n "$said" ] || echo "image-registry: $ref is not signed yet; waiting up to $((deadline - SECONDS))s for CI to sign it"
+      [ -z "$verified" ] || break
+      # As above: asked once more even when the budget is already gone.
+      { [ "$SECONDS" -lt "$deadline" ] || { [ -z "$said" ] && [ "$WAIT" -gt 0 ]; }; } || break
+      left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || left="$WAIT_STEP"
+      [ -n "$said" ] || echo "image-registry: $ref is not signed yet; waiting up to ${left}s for CI to sign it"
       said=1
       sleep "$WAIT_STEP"
     done
