@@ -13,22 +13,22 @@
 # registry, no network.
 #
 # CASES
-#   names    1. a clean checkout             -> the three names, each carrying
+#   names    1. a clean checkout             -> the four names, each carrying
 #               the commits of its own inputs and the platform
 #            2. no registry named            -> refused
 #            3. a registry in capitals       -> refused
 #            4. a dirty input commit         -> refused
-#   publish  5. nothing published yet        -> built once, three pushed, three
+#   publish  5. nothing published yet        -> built once, four pushed, four
 #               `name@digest` lines written
-#            6. all three published, signed  -> nothing built, nothing pushed,
+#            6. all four published, signed  -> nothing built, nothing pushed,
 #               an empty list
 #            7. one not signed               -> built, only that one pushed
 #            8. a dirty checkout             -> refused, nothing built
 #            9. a push that fails            -> fails, and its line is not written
 #           10. no output file               -> usage, exit 2
 #           28. built, and the secret check refuses -> nothing pushed, no line
-#               written; the check saw the three built images before any push
-#   fetch   11. three names, each signed by the fixed identity at a commit in
+#               written; the check saw the four built images before any push
+#   fetch   11. four names, each signed by the fixed identity at a commit in
 #               this checkout's history       -> each pulled by digest, checked,
 #               and only then given the name compose runs
 #           12. a name that is not published  -> refused: says so, and that CI
@@ -48,8 +48,8 @@
 #           23. a registry named               -> registry
 #           24. a registry, and INNSEGL_IMAGE_SOURCE=build -> build
 #           25. INNSEGL_IMAGE_SOURCE is anything else -> refused
-#   prune   26. pulled images of this registry that are not the three in use
-#                                              -> removed; the three in use,
+#   prune   26. pulled images of this registry that are not the four in use
+#                                              -> removed; the four in use,
 #               and images of other registries, are kept
 #           27. a dirty checkout, or no registry -> removes nothing
 #
@@ -183,6 +183,7 @@ R="registry.example.test/org/name"
 N_RT="$R/innsegl:bbbbbbbbbbbb-linux-amd64"
 N_API="$R/innsegl-api:bbbbbbbbbbbb-cccccccccccc-linux-amd64"
 N_BK="$R/innsegl-backup:dddddddddddd-linux-amd64"
+N_CB="$R/innsegl-ca-bootstrap:bbbbbbbbbbbb-linux-amd64"
 
 run() {  # run <args...>: sets rc and out
   : > "$CALLS"
@@ -194,7 +195,8 @@ count() { grep -c "$1" "$CALLS" || true; }
 run names
 want="innsegl:bundle|$N_RT
 innsegl-api:bundle|$N_API
-innsegl-backup:bundle|$N_BK"
+innsegl-backup:bundle|$N_BK
+innsegl-ca-bootstrap:bundle|$N_CB"
 if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
   ok "1. each name carries the commits of its own inputs and the platform"
 else
@@ -224,25 +226,26 @@ fi
 
 list="$TMP/list"
 run publish "$list"
-if [ "$rc" = 0 ] && [ "$(count '^bundle build')" = 1 ] && [ "$(count '^push ')" = 3 ] &&
-  [ "$(wc -l < "$list" | tr -d ' ')" = 3 ] &&
+if [ "$rc" = 0 ] && [ "$(count '^bundle build')" = 1 ] && [ "$(count '^push ')" = 4 ] &&
+  [ "$(wc -l < "$list" | tr -d ' ')" = 4 ] &&
   grep -q "^$R/innsegl@sha256:[0-9a-f]\{64\}$" "$list" &&
   grep -q "^$R/innsegl-api@sha256:[0-9a-f]\{64\}$" "$list" &&
   grep -q "^$R/innsegl-backup@sha256:[0-9a-f]\{64\}$" "$list" &&
+  grep -q "^$R/innsegl-ca-bootstrap@sha256:[0-9a-f]\{64\}$" "$list" &&
   grep -q 'platform=linux/amd64' "$CALLS"; then
-  ok "5. nothing published: built once, three pushed, three digests written"
+  ok "5. nothing published: built once, four pushed, four digests written"
 else
-  bad "5. nothing published: built once, three pushed, three digests written" "rc=$rc $out $(cat "$CALLS" "$list" 2>&1)"
+  bad "5. nothing published: built once, four pushed, four digests written" "rc=$rc $out $(cat "$CALLS" "$list" 2>&1)"
 fi
 
-SIGNED="$N_RT $N_API $N_BK" run publish "$list"
+SIGNED="$N_RT $N_API $N_BK $N_CB" run publish "$list"
 if [ "$rc" = 0 ] && [ "$(count '^bundle')" = 0 ] && [ "$(count '^push ')" = 0 ] && [ ! -s "$list" ] && [ -e "$list" ]; then
-  ok "6. all three published and signed: nothing built or pushed"
+  ok "6. all four published and signed: nothing built or pushed"
 else
-  bad "6. all three published and signed: nothing built or pushed" "rc=$rc $out $(cat "$CALLS")"
+  bad "6. all four published and signed: nothing built or pushed" "rc=$rc $out $(cat "$CALLS")"
 fi
 
-SIGNED="$N_RT $N_BK" run publish "$list"
+SIGNED="$N_RT $N_BK $N_CB" run publish "$list"
 if [ "$rc" = 0 ] && [ "$(count '^bundle build')" = 1 ] && [ "$(count '^push ')" = 1 ] &&
   grep -q "^push $N_API$" "$CALLS" && [ "$(wc -l < "$list" | tr -d ' ')" = 1 ] &&
   grep -q "^$R/innsegl-api@sha256:" "$list"; then
@@ -270,11 +273,11 @@ fi
 # after taking eight layers. The build of one platform failed, nothing of
 # that commit was signed, and a second run pushed the same image untouched.
 PUSH_FLAKY="innsegl-api:" PUSH_FLAKY_TIMES=2 run publish "$list"
-if [ "$rc" = 0 ] && [ "$(count '^push .*innsegl-api:')" = 3 ] && [ "$(count '^push ')" = 5 ] &&
-   [ "$(grep -c '@sha256:' "$list")" = 3 ] && printf '%s' "$out" | grep -q 'innsegl-api:.*attempt 3'; then
-  ok "33. a push the registry refuses twice is tried a third time, and all three are published"
+if [ "$rc" = 0 ] && [ "$(count '^push .*innsegl-api:')" = 3 ] && [ "$(count '^push ')" = 6 ] &&
+   [ "$(grep -c '@sha256:' "$list")" = 4 ] && printf '%s' "$out" | grep -q 'innsegl-api:.*attempt 3'; then
+  ok "33. a push the registry refuses twice is tried a third time, and all four are published"
 else
-  bad "33. a push the registry refuses twice is tried a third time, and all three are published" "rc=$rc $out $(cat "$CALLS" "$list" 2>&1)"
+  bad "33. a push the registry refuses twice is tried a third time, and all four are published" "rc=$rc $out $(cat "$CALLS" "$list" 2>&1)"
 fi
 PUSH_FAILS="innsegl-api:" INNSEGL_PUSH_ATTEMPTS=2 run publish "$list"
 if [ "$rc" != 0 ] && [ "$(count '^push .*innsegl-api:')" = 2 ]; then
@@ -291,7 +294,7 @@ fi
 
 SECRETS_RC=1 run publish "$list"
 if [ "$rc" != 0 ] && [ "$(count '^push ')" = 0 ] && [ ! -s "$list" ] &&
-  grep -q '^secrets innsegl:bundle innsegl-api:bundle innsegl-backup:bundle$' "$CALLS"; then
+  grep -q '^secrets innsegl:bundle innsegl-api:bundle innsegl-backup:bundle innsegl-ca-bootstrap:bundle$' "$CALLS"; then
   ok "28. the secret check refuses: nothing is pushed"
 else
   bad "28. the secret check refuses: nothing is pushed" "rc=$rc $out $(cat "$CALLS")"
@@ -326,22 +329,24 @@ export IMG_GO="${C1:0:12}" IMG_UI="${C1:0:12}" IMG_BK="${C1:0:12}"
 F_RT="$R/innsegl:${C1:0:12}-linux-amd64"
 F_API="$R/innsegl-api:${C1:0:12}-${C1:0:12}-linux-amd64"
 F_BK="$R/innsegl-backup:${C1:0:12}-linux-amd64"
-ALL="$F_RT $F_API $F_BK"
+F_CB="$R/innsegl-ca-bootstrap:${C1:0:12}-linux-amd64"
+ALL="$F_RT $F_API $F_BK $F_CB"
 FIXED_ID="https://github.com/Raymalian/innsegl/.github/workflows/images.yml@refs/heads/main"
 FIXED_ISS="https://token.actions.githubusercontent.com"
 tagged() { count '^tag '; }
 pulled() { count '^pull '; }
 
 PUBLISHED="$ALL" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
-if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(grep -c '^pull .*@sha256:[0-9a-f]\{64\}$' "$CALLS")" = 3 ] &&
-  [ "$(tagged)" = 3 ] && grep -q "^tag $R/innsegl@sha256:[0-9a-f]* innsegl:local$" "$CALLS" &&
+if [ "$rc" = 0 ] && [ "$(pulled)" = 4 ] && [ "$(grep -c '^pull .*@sha256:[0-9a-f]\{64\}$' "$CALLS")" = 4 ] &&
+  [ "$(tagged)" = 4 ] && grep -q "^tag $R/innsegl@sha256:[0-9a-f]* innsegl:local$" "$CALLS" &&
   grep -q "^tag $R/innsegl-api@sha256:[0-9a-f]* innsegl-api:local$" "$CALLS" &&
   grep -q "^tag $R/innsegl-backup@sha256:[0-9a-f]* innsegl-backup:local$" "$CALLS" &&
+  grep -q "^tag $R/innsegl-ca-bootstrap@sha256:[0-9a-f]* innsegl-ca-bootstrap:local$" "$CALLS" &&
   ! grep '^verify ' "$CALLS" | grep -v "id=$FIXED_ID iss=$FIXED_ISS sha=[0-9a-f]\{40\} " | grep -q . &&
   [ "$(sed -n '/^tag /=' "$CALLS" | head -n 1)" -gt "$(sed -n '/^pull /=' "$CALLS" | tail -n 1)" ]; then
-  ok "11. three signed names are pulled by digest, checked, then named"
+  ok "11. four signed names are pulled by digest, checked, then named"
 else
-  bad "11. three signed names are pulled by digest, checked, then named" "rc=$rc $out $(cat "$CALLS")"
+  bad "11. four signed names are pulled by digest, checked, then named" "rc=$rc $out $(cat "$CALLS")"
 fi
 
 PUBLISHED="$F_RT $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
@@ -354,18 +359,18 @@ fi
 
 # The wait (cases 29 to 32): CI publishes a merge's images some minutes after
 # the merge, and an update asked for in between waits for them.
-INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$F_RT $F_BK" LATE="$F_API" LATE_AFTER=2 \
+INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$F_RT $F_BK $F_CB" LATE="$F_API" LATE_AFTER=2 \
   SIGNED="$ALL" SIGNED_AT="$C2" run fetch
-if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(tagged)" = 3 ] && [ "$(grep -c "^manifest $F_API\$" "$CALLS")" = 3 ] &&
+if [ "$rc" = 0 ] && [ "$(pulled)" = 4 ] && [ "$(tagged)" = 4 ] && [ "$(grep -c "^manifest $F_API\$" "$CALLS")" = 3 ] &&
   printf '%s' "$out" | grep -q "innsegl-api:.* is not published yet; waiting"; then
   ok "29. a name published while the update waits is fetched, and the wait is said"
 else
   bad "29. a name published while the update waits is fetched" "rc=$rc $out"
 fi
 
-INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_LATE="$F_BK" \
+INNSEGL_IMAGE_WAIT=60 INNSEGL_IMAGE_WAIT_STEP=0 PUBLISHED="$ALL" SIGNED="$F_RT $F_API $F_CB" SIGNED_LATE="$F_BK" \
   SIGNED_LATE_AFTER=1 SIGNED_AT="$C2" run fetch
-if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && [ "$(tagged)" = 3 ] &&
+if [ "$rc" = 0 ] && [ "$(pulled)" = 4 ] && [ "$(tagged)" = 4 ] &&
   printf '%s' "$out" | grep -q "innsegl-backup:.* is not signed yet; waiting"; then
   ok "30. a name signed while the update waits is fetched, verified as any other"
 else
@@ -392,9 +397,9 @@ if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && printf '%s' "$out" | grep -q "innsegl
 else
   bad "36. a missing name is waited for once even when the names before it used the time up" "rc=$rc $out"
 fi
-INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_LATE="$F_BK" SIGNED_LATE_AFTER=1 SIGNED_AT="$C2" \
+INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$ALL" SIGNED="$F_RT $F_API $F_CB" SIGNED_LATE="$F_BK" SIGNED_LATE_AFTER=1 SIGNED_AT="$C2" \
   MANIFEST_SLOW="$F_RT" MANIFEST_SLOW_FOR=2 run fetch
-if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && printf '%s' "$out" | grep -q "innsegl-backup:.* is not signed yet; waiting"; then
+if [ "$rc" = 0 ] && [ "$(pulled)" = 4 ] && printf '%s' "$out" | grep -q "innsegl-backup:.* is not signed yet; waiting"; then
   ok "37. a name not yet signed is asked once more even when the names before it used the time up"
 else
   bad "37. a name not yet signed is asked once more even when the names before it used the time up" "rc=$rc $out"
@@ -477,6 +482,14 @@ else
   bad "20. an answer that names no digest is refused" "rc=$rc $out"
 fi
 
+INNSEGL_IMAGE_WAIT=0 PUBLISHED="$F_RT $F_API $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] &&
+  printf '%s' "$out" | grep -q "innsegl-ca-bootstrap:.* is not published"; then
+  ok "39. a commit published without the CA bootstrap image is refused, and nothing is pulled or built"
+else
+  bad "39. a commit published without the CA bootstrap image is refused" "rc=$rc $out"
+fi
+
 INNSEGL_IMAGE_REGISTRY='' run fetch
 if [ "$rc" = 1 ] && [ ! -s "$CALLS" ]; then
   ok "21. no registry named is refused"
@@ -488,9 +501,12 @@ LIST="$R/innsegl@sha256:aaa sha256:current-innsegl:local
 $R/innsegl@sha256:old1 sha256:gone1
 $R/innsegl-api@sha256:old2 sha256:gone2
 $R/innsegl-backup@sha256:bbb sha256:current-innsegl-backup:local
+$R/innsegl-ca-bootstrap@sha256:ccc sha256:current-innsegl-ca-bootstrap:local
+$R/innsegl-ca-bootstrap@sha256:old4 sha256:gone4
 other.example.test/x/innsegl@sha256:zzz sha256:gone3"
 IMAGES_LIST="$LIST" run prune
-if [ "$rc" = 0 ] && [ "$(count '^rmi ')" = 2 ] && grep -q "^rmi $R/innsegl@sha256:old1$" "$CALLS" &&
+if [ "$rc" = 0 ] && [ "$(count '^rmi ')" = 3 ] && grep -q "^rmi $R/innsegl@sha256:old1$" "$CALLS" &&
+  grep -q "^rmi $R/innsegl-ca-bootstrap@sha256:old4$" "$CALLS" &&
   grep -q "^rmi $R/innsegl-api@sha256:old2$" "$CALLS"; then
   ok "26. pulled images no longer in use are removed, and only those"
 else

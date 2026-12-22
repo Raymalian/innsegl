@@ -17,7 +17,7 @@
 #   sign   holds the signing identity. It checks nothing out and runs none of
 #          the project's code: its whole input is a list of digests, and it
 #          signs a line only when it is a digest of one of this repository's
-#          three images.
+#          four images.
 # A name is therefore published a little before it is signed. A host refuses
 # a name without a signature, so that gap is a wait, never an unverified run.
 
@@ -141,8 +141,8 @@ jobs:
           signed=0
           while IFS= read -r line; do
             [ -n "$line" ] || continue
-            # Only a digest of one of this repository's three images.
-            if ! printf '%s\n' "$line" | grep -Eq "^${repo}/innsegl(-api|-backup)?@sha256:[0-9a-f]{64}$"; then
+            # Only a digest of one of this repository's four images.
+            if ! printf '%s\n' "$line" | grep -Eq "^${repo}/innsegl(-api|-backup|-ca-bootstrap)?@sha256:[0-9a-f]{64}$"; then
               echo "::error::refusing to sign a line that is not one of this repository's images: $line"
               exit 1
             fi

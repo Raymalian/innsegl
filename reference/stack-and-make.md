@@ -77,7 +77,7 @@ through four steps in order: SPIRE's services, the log's, Fulcio, and
 innsegl's own (`up -d --remove-orphans --no-build`). The deployed state is
 the commit plus a checksum of the compose `.env`.
 
-The images (`make innsegl-images`): nothing is loaded or built when the three
+The images (`make innsegl-images`): nothing is loaded or built when the four
 images already carry the commits of this checkout's inputs
 (`scripts/image-bundle.sh current`); otherwise a matching bundle from `dist/`
 is loaded, or the images are built.
@@ -130,7 +130,7 @@ After a good update, bundles in `dist/` for other commits are removed
 own.
 
 **Published images** (ADR-0087). After a merge, the `images` workflow builds
-the three images for `linux/amd64` and `linux/arm64`, pushes them and signs
+the four images for `linux/amd64` and `linux/arm64`, pushes them and signs
 each one by digest. It is not one of a pull request's checks.
 `scripts/image-registry.sh` names them, one image per input commit:
 
@@ -140,15 +140,16 @@ usage: image-registry.sh names | publish <file> | fetch | source | prune
 <registry>/innsegl:<go commit>-<os>-<arch>
 <registry>/innsegl-api:<go commit>-<ui commit>-<os>-<arch>
 <registry>/innsegl-backup:<backup commit>-<os>-<arch>
+<registry>/innsegl-ca-bootstrap:<go commit>-<os>-<arch>
 ```
 
 `publish` skips a name the verifier already accepts for the workflow's own
 identity, so a merge that changed none of an image's inputs builds nothing.
-Before the first push it runs `scripts/image-secrets-check.sh` on the three
+Before the first push it runs `scripts/image-secrets-check.sh` on the four
 built images and pushes nothing when one holds a settings file, a password
 file, a private key or a `.git` directory.
 The build job cannot sign; the sign job checks nothing out and signs only a
-digest of one of the three images. cosign is installed from one pin,
+digest of one of the four images. cosign is installed from one pin,
 `scripts/cosign.pin`, by `scripts/cosign-install.sh <destination file>`,
 which refuses a file that does not match it.
 
@@ -284,7 +285,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
 | `INNSEGL_IMAGE_PLATFORM`, `INNSEGL_IMAGE_BUNDLE` | image-bundle, update | [`linux/amd64`, `dist/` for this commit] |
 | `INNSEGL_IMAGE_REGISTRY` | update, image-publish | where the published images are (lower case, no scheme). Read from `deploy/compose/.env`. Unset: a host takes a bundle or builds |
-| `INNSEGL_IMAGE_WAIT`, `INNSEGL_IMAGE_WAIT_STEP` | update | [`900`, `15`] seconds an update waits for an image CI has not published or signed yet, and how often it asks again (ADR-0093). The time is one budget for all three names; a name that is missing is still asked for once more when the names before it used it up. `0`: refuse at once. Every check is made as without the wait |
+| `INNSEGL_IMAGE_WAIT`, `INNSEGL_IMAGE_WAIT_STEP` | update | [`900`, `15`] seconds an update waits for an image CI has not published or signed yet, and how often it asks again (ADR-0093). The time is one budget for all four names; a name that is missing is still asked for once more when the names before it used it up. `0`: refuse at once. Every check is made as without the wait |
 | `INNSEGL_IMAGE_SOURCE` | update | `build`: build on this host although a registry is named. No other value |
 | `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | the signing identity and its provider to look for; the verifier [`cosign`]. A host ignores the first two |
 | `INNSEGL_PUSH_ATTEMPTS`, `INNSEGL_PUSH_WAIT` | image-publish | attempts per push [`4`], and seconds before the second, doubled after [`5`]. A push the registry refuses is tried again; nothing is rebuilt and no check is repeated or skipped |

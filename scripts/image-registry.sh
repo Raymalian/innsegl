@@ -4,20 +4,20 @@
 # image-registry — the published images: what each is called, and how CI
 # publishes one (ADR-0087).
 #
-#   names           print `<staging tag>|<published name>` for the three
+#   names           print `<staging tag>|<published name>` for the four
 #                   images of this checkout, one per line
 #   publish <file>  build and push each image that is not yet published and
 #                   signed, and write `<repository>@<digest>` for each one
 #                   pushed into <file>, one per line. The image workflow signs
 #                   exactly those lines. Nothing to do writes an empty file.
-#   fetch           on a deployment host: take the three images of this
+#   fetch           on a deployment host: take the four images of this
 #                   checkout from the registry, each only after it is
 #                   verified, and give them the names compose runs.
 #   source          print where this host's images come from when no bundle
 #                   is there: `registry` when INNSEGL_IMAGE_REGISTRY is set,
 #                   `build` when it is not or INNSEGL_IMAGE_SOURCE=build
 #   prune           remove the images pulled from the registry that are no
-#                   longer one of the three in use. Run after a good update.
+#                   longer one of the four in use. Run after a good update.
 #
 # WHAT fetch CHECKS, for each image, before it names anything (decision 6):
 #   - the name is published;
@@ -36,6 +36,10 @@
 #   <registry>/innsegl:<go commit>-<os>-<arch>
 #   <registry>/innsegl-api:<go commit>-<ui commit>-<os>-<arch>
 #   <registry>/innsegl-backup:<backup commit>-<os>-<arch>
+#   <registry>/innsegl-ca-bootstrap:<go commit>-<os>-<arch>
+#
+# The fourth is the CA bootstrap (#622). Nothing published, built or loaded
+# it before, so a host ran whichever one it had built first.
 #
 # The commits are the ones the Makefile computes and the image's labels carry
 # (ADR-0070), so a change that touches none of an image's inputs gives the
@@ -130,6 +134,7 @@ cmd_names() {
   printf 'innsegl:bundle|%s/innsegl:%s-%s\n' "$REGISTRY" "$INNSEGL_GO_IMAGE_COMMIT" "$suffix"
   printf 'innsegl-api:bundle|%s/innsegl-api:%s-%s-%s\n' "$REGISTRY" "$INNSEGL_GO_IMAGE_COMMIT" "$INNSEGL_UI_IMAGE_COMMIT" "$suffix"
   printf 'innsegl-backup:bundle|%s/innsegl-backup:%s-%s\n' "$REGISTRY" "$INNSEGL_BACKUP_IMAGE_COMMIT" "$suffix"
+  printf 'innsegl-ca-bootstrap:bundle|%s/innsegl-ca-bootstrap:%s-%s\n' "$REGISTRY" "$INNSEGL_GO_IMAGE_COMMIT" "$suffix"
 }
 
 # push_with_retry <name> — push, and try again when the registry refuses.
@@ -188,13 +193,13 @@ cmd_publish() {
     return 0
   fi
 
-  # The three share their layers, so they are built together even when one
+  # The four share their layers, so they are built together even when one
   # name is already there; only the missing ones are pushed.
   INNSEGL_IMAGE_PLATFORM="$PLATFORM" "$BUNDLE" build
 
   # The registry is public and a pushed image cannot be called back, so all
-  # three are looked through before the first push.
-  "$SECRETS" innsegl:bundle innsegl-api:bundle innsegl-backup:bundle ||
+  # four are looked through before the first push.
+  "$SECRETS" innsegl:bundle innsegl-api:bundle innsegl-backup:bundle innsegl-ca-bootstrap:bundle ||
     refuse "an image holds something that looks like a secret; nothing was pushed"
 
   for line in "${missing[@]}"; do
@@ -227,6 +232,10 @@ dev.innsegl.ui-commit $INNSEGL_UI_IMAGE_COMMIT" ;;
       FINAL="${INNSEGL_BACKUP_IMAGE:-innsegl-backup:local}"
       INPUTS="$INNSEGL_BACKUP_IMAGE_COMMIT"
       LABELS="dev.innsegl.commit $INNSEGL_BACKUP_IMAGE_COMMIT" ;;
+    innsegl-ca-bootstrap:bundle)
+      FINAL="${INNSEGL_CA_BOOTSTRAP_IMAGE:-innsegl-ca-bootstrap:local}"
+      INPUTS="$INNSEGL_GO_IMAGE_COMMIT"
+      LABELS="dev.innsegl.commit $INNSEGL_GO_IMAGE_COMMIT" ;;
   esac
 }
 
@@ -363,7 +372,7 @@ cmd_source() {
 }
 
 # prune: the images this registry gave an earlier update stay on the host by
-# digest. Those that are not one of the three in use are removed (decision
+# digest. Those that are not one of the four in use are removed (decision
 # 8). A dirty checkout or no registry removes nothing, and an image a
 # container still uses is left by the runtime itself.
 cmd_prune() {
@@ -372,14 +381,14 @@ cmd_prune() {
   case "${INNSEGL_DEPLOY_COMMIT:-}" in
     ''|*-dirty) echo "image-registry: the checkout is ${INNSEGL_DEPLOY_COMMIT:-unknown}; no image is removed"; return 0 ;;
   esac
-  for staging in innsegl:bundle innsegl-api:bundle innsegl-backup:bundle; do
+  for staging in innsegl:bundle innsegl-api:bundle innsegl-backup:bundle innsegl-ca-bootstrap:bundle; do
     image_facts "$staging"
     id="$(docker image inspect -f '{{.Id}}' "$FINAL" 2>/dev/null)" || continue
     keep="$keep $id"
   done
   while read -r ref id; do
     case "$ref" in
-      "$INNSEGL_IMAGE_REGISTRY"/innsegl@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-api@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-backup@sha256:*) ;;
+      "$INNSEGL_IMAGE_REGISTRY"/innsegl@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-api@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-backup@sha256:*|"$INNSEGL_IMAGE_REGISTRY"/innsegl-ca-bootstrap@sha256:*) ;;
       *) continue ;;
     esac
     case " $keep " in *" $id "*) continue ;; esac

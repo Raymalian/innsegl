@@ -222,7 +222,7 @@ refuses the reseal routes with 403 (`restart the client service`).
 |---|---|
 | `innsegl-ca-store` | the key store |
 | `innsegl-ca-custodian` | `innsegl ca-custodian serve` |
-| `innsegl-ca-bootstrap` | mints the store's root and Fulcio's issuer config |
+| `innsegl-ca-bootstrap` | mints the store's root and Fulcio's issuer config. Its image is one of the four `make innsegl-images` builds, loads or fetches (ADR-0099) |
 | `innsegl-ca-export`, `innsegl-ca-import` | one-shot import (profile `ca-import`) |
 | `innsegl-ca-token-keeper` | keeps the token volume mounted; reads nothing |
 | network `innsegl-ca-sign` | Fulcio and the custodian's signing gateway, nothing else |
@@ -300,6 +300,7 @@ recipients.
 - `internal/client/cacustody_test.go` (BAK-026 to BAK-028)
 - `test/deploy/custody/cacustody_test.go` (OPS-051, OPS-149 to OPS-151, OPS-155, OPS-186: the custodian mounts the chain the CA presents, OPS-187: Fulcio holds no token, BAK-030)
 - `test/deploy/custody/custodyvolumeowner_test.go` (OPS-192: a fresh KMS volume is the bootstrap's to write)
+- `test/deploy/custody/freshcustody_test.go` (OPS-233: the log is pinned before custody comes up; OPS-234: the readiness check reads the pin from the main worktree; OPS-235: the bootstrap image is one of the four images)
 - `test/deploy/custody/devcustody_test.go` (OPS-129: live custody names unchanged, dev custody innsegl-dev-* throughout)
 - `internal/api/unlockkeys_test.go`, `unlockkeys_store_test.go` (AUTH-013 to
   AUTH-018: the dashboard's unlock keys; AUTH-018 applies one by a reseal and
