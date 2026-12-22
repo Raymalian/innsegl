@@ -96,7 +96,7 @@ The scripts are what `innsegl update` runs; they are not typed by hand.
 | `make deploy-gate` | host | exit 0 when the checked-out commit is approved, or when the host has no approvers file |
 | `scripts/deploy-approval.sh check <commit>` | host | the same answer for any commit |
 | `scripts/deploy-approval.sh newest <from> <to>` | host | the newest approved commit of the first-parent line |
-| `innsegl-update` | host | update to the newest approved commit and no further; refuse when nothing new is approved. Ends with `make update` |
+| `innsegl-update` | host | update to the newest approved commit and no further; refuse when nothing new is approved. Ends with `make update`. With no new commit at all it still runs `make update` at the commit already deployed, so a changed setting in the compose `.env` is applied and a stopped service is started; `make update` says "already up to date" when nothing differs |
 | `scripts/verify-commit-here.sh <commit>` | host | verify one commit of the checkout with the running core's image. Exit status is the verifier's; 4 when the core is not running |
 
 ## Setting it up

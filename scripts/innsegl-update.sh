@@ -282,9 +282,19 @@ else
   refuse "origin/main is not a fast-forward of local main (a force-push or rewrite)"
 fi
 
+# NO NEW COMMIT IS NOT "NOTHING TO DO". The host's own settings may have
+# changed since the last update, or a service may have stopped. MEASURED on
+# a running host: three settings added to the compose .env were never
+# applied, because this stopped here. No code moves, so no gate below
+# applies: the checkout is the one already deployed. The deploy command
+# compares the deployment with its settings and says "already up to date"
+# itself when nothing differs.
 if [ "$LOCAL" = "$REMOTE" ]; then
-  echo "innsegl-update: origin/main has no new commits. Nothing to do."
-  log_run "no new commits"
+  echo "innsegl-update: origin/main has no new commits. Checking the deployment against its settings."
+  if ! ( cd "$REPO" && INNSEGL_SPIRE_JWT_ISSUER="$SPIRE_ISSUER" sh -c "$DEPLOY_CMD" ); then
+    refuse "deploy command failed: $DEPLOY_CMD"
+  fi
+  log_run "no new commits; deployment checked against its settings"
   exit "$EXIT_OK"
 fi
 

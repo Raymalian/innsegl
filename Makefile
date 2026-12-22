@@ -750,7 +750,9 @@ innsegl-here-services: deploy-gate innsegl-trust-volumes innsegl-images
 	@# is created by the runtime, and on Linux that means owned by root and
 	@# unwritable by the uid-1000 services. Measured on a Linux core host
 	@# 2026-10-02: the gateway could not write its CA certificate.
-	mkdir -p "$${INNSEGL_GATEWAY_CA_HOST_DIR:-$$HOME/.innsegl/ca}" "$${INNSEGL_LOG_DIR:-$$HOME/.innsegl/log}" \
+	@# host-dirs.sh also names a folder that exists and cannot be written:
+	@# one the runtime made earlier, which mkdir passes over in silence.
+	@scripts/host-dirs.sh "$${INNSEGL_GATEWAY_CA_HOST_DIR:-$$HOME/.innsegl/ca}" "$${INNSEGL_LOG_DIR:-$$HOME/.innsegl/log}" \
 	  "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
 	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  deploy/compose/spire/register.sh
@@ -1324,7 +1326,7 @@ INNSEGL_BACKUP_DIR ?= backups
 # user running make: a bind-mount source that does not exist is created by the
 # runtime, and on Linux that means owned by root and unwritable by the backup.
 innsegl-backup: innsegl-trust-volumes
-	mkdir -p "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
+	@scripts/host-dirs.sh "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
 	$(INNSEGL_COMPOSE) run --rm --entrypoint /innsegl/scripts/backup-ledger.sh \
 	  innsegl-backup --out /backups
 

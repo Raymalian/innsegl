@@ -110,6 +110,8 @@ else
       || rm -f "${tmp}/.remote-copy"
     docker exec "${container}" cat /upload-state/.remote-upload >"${tmp}/.remote-upload" 2>/dev/null \
       || rm -f "${tmp}/.remote-upload"
+    docker exec "${container}" cat /upload-state/.next-attempt >"${tmp}/.next-attempt" 2>/dev/null \
+      || rm -f "${tmp}/.next-attempt"
   fi
 fi
 
@@ -204,7 +206,21 @@ if [ -n "${remote_file}" ] && read_marker "${remote_file}"; then
   remote_why="${m_rest#* }"; [ "${remote_why}" != "${m_rest}" ] || remote_why=""
   case "${remote_verdict}" in
     failed)
-      line "remote copy" "COPY FAILED at $(iso "${m_when}") -- ${remote_why}"
+      # The uploader retries by itself. Say when, so a failure from its last
+      # attempt is not read as its last word.
+      retry=""
+      if [ "${remote_file}" = "${state_dir}/.remote-upload" ]; then
+        next="$(tr -d ' \r\n' <"${state_dir}/.next-attempt" 2>/dev/null || true)"
+        case "${next}" in
+          ''|*[!0-9]*) ;;
+          *) if [ "${next}" -gt "${now}" ]; then
+               retry="; the uploader tries again in $(human_age $((next - now)))"
+             else
+               retry="; its retry is overdue by $(human_age $((now - next))): is ${container}-upload running?"
+             fi ;;
+        esac
+      fi
+      line "remote copy" "COPY FAILED at $(iso "${m_when}") -- ${remote_why}${retry}"
       bad=1 ;;
     off)
       line "remote copy" "not configured -- no copy outside this host" ;;
