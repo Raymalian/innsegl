@@ -1325,10 +1325,19 @@ INNSEGL_BACKUP_DIR ?= backups
 # The host folder the copy lands in (RM-190, #310) is made here first, as the
 # user running make: a bind-mount source that does not exist is created by the
 # runtime, and on Linux that means owned by root and unwritable by the backup.
+#
+# THE SERVICE'S OWN ENTRYPOINT AND COMMAND (#623). The service's `command` is
+# where the object store's endpoint, bucket, prefix, identity and secret-key
+# file are. This target used to override the entrypoint with backup-ledger.sh
+# and pass `--out /backups`, and compose dropped that command both ways, so
+# every manual backup read the store with no credential and was UNVERIFIED.
+# Now nothing replaces either: INNSEGL_BACKUP_ONCE=1 makes backup-loop.sh run
+# one backup with the service's arguments and exit with its status.
+# --no-deps: the ledger is already up, and a dependency brought up again under
+# this target's environment would be recreated. test/deploy BAK-040.
 innsegl-backup: innsegl-trust-volumes
 	@scripts/host-dirs.sh "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
-	$(INNSEGL_COMPOSE) run --rm --entrypoint /innsegl/scripts/backup-ledger.sh \
-	  innsegl-backup --out /backups
+	$(INNSEGL_COMPOSE) run --rm --no-deps -e INNSEGL_BACKUP_ONCE=1 innsegl-backup
 
 # THE SCHEDULE IS NOT HERE ANY MORE (RM-146, #237). It was a host scheduler —
 # launchd on one platform, systemd on the other, two unit layouts, and a
@@ -1346,8 +1355,8 @@ innsegl-backup: innsegl-trust-volumes
 # became a network client. The service carries one; on a machine that does not,
 # run it the way the service does:
 #
-#   docker compose -f deploy/compose/innsegl.yml run --rm \
-#     --entrypoint /innsegl/scripts/backup-ledger.sh innsegl-backup --out /backups
+#   docker compose -f deploy/compose/innsegl.yml run --rm --no-deps \
+#     -e INNSEGL_BACKUP_ONCE=1 innsegl-backup
 
 # ---------------------------------------------------------------------------
 # The merge gate for agent-signed commits (#173, RM-108).
