@@ -111,7 +111,11 @@ case "$1" in
     esac ;;
   push)
     echo "push $2" >> "$CALLS"
-    case "$2" in *"${PUSH_FAILS:-no-such}"*) exit 1 ;; esac ;;
+    case "$2" in *"${PUSH_FAILS:-no-such}"*) echo "unknown blob" >&2; exit 1 ;; esac
+    # A name in PUSH_FLAKY fails its first PUSH_FLAKY_TIMES pushes.
+    case "$2" in *"${PUSH_FLAKY:-no-such}"*)
+      [ "$(grep -c "^push $2\$" "$CALLS")" -gt "${PUSH_FLAKY_TIMES:-0}" ] || { echo "unknown blob" >&2; exit 1; } ;;
+    esac ;;
   inspect)
     ref="${*: -1}"
     printf '%s@sha256:%064d\n' "${ref%:*}" "$(printf '%s' "$ref" | cksum | cut -d' ' -f1)" ;;
@@ -164,6 +168,7 @@ export COSIGN="$TMP/bin/fake-cosign"
 export INNSEGL_IMAGE_BUNDLE_SCRIPT="$TMP/bin/fake-bundle"
 export INNSEGL_IMAGE_SIGNER="https://example.test/workflow@refs/heads/main"
 export INNSEGL_IMAGE_ISSUER="https://issuer.example.test"
+export INNSEGL_PUSH_WAIT=0
 export INNSEGL_IMAGE_REGISTRY="registry.example.test/org/name"
 # The cases before 29 are about a refusal, not about the wait for one.
 export INNSEGL_IMAGE_WAIT=0
@@ -252,10 +257,34 @@ else
 fi
 
 PUSH_FAILS="innsegl-api:" run publish "$list"
-if [ "$rc" != 0 ] && ! grep -q "innsegl-api@" "$list"; then
-  ok "9. a push that fails stops, and its line is not written"
+if [ "$rc" != 0 ] && ! grep -q "innsegl-api@" "$list" && [ "$(count '^push .*innsegl-api:')" = 4 ] &&
+   printf '%s' "$out" | grep -q 'could not be pushed in 4 attempts' && printf '%s' "$out" | grep -q 'unknown blob'; then
+  ok "9. a push that never works stops after 4 attempts, says the registry's words, and its line is not written"
 else
-  bad "9. a push that fails stops, and its line is not written" "rc=$rc $out $(cat "$list")"
+  bad "9. a push that never works stops after 4 attempts, says the registry's words, and its line is not written" "rc=$rc $out $(cat "$list")"
+fi
+
+# MEASURED on a main run: the registry answered one push with "unknown blob"
+# after taking eight layers. The build of one platform failed, nothing of
+# that commit was signed, and a second run pushed the same image untouched.
+PUSH_FLAKY="innsegl-api:" PUSH_FLAKY_TIMES=2 run publish "$list"
+if [ "$rc" = 0 ] && [ "$(count '^push .*innsegl-api:')" = 3 ] && [ "$(count '^push ')" = 5 ] &&
+   [ "$(grep -c '@sha256:' "$list")" = 3 ] && printf '%s' "$out" | grep -q 'innsegl-api:.*attempt 3'; then
+  ok "33. a push the registry refuses twice is tried a third time, and all three are published"
+else
+  bad "33. a push the registry refuses twice is tried a third time, and all three are published" "rc=$rc $out $(cat "$CALLS" "$list" 2>&1)"
+fi
+PUSH_FAILS="innsegl-api:" INNSEGL_PUSH_ATTEMPTS=2 run publish "$list"
+if [ "$rc" != 0 ] && [ "$(count '^push .*innsegl-api:')" = 2 ]; then
+  ok "34. the number of push attempts is a setting"
+else
+  bad "34. the number of push attempts is a setting" "rc=$rc $out"
+fi
+INNSEGL_PUSH_ATTEMPTS=0 run publish "$list"
+if [ "$rc" = 2 ] && [ "$(count '^push ')" = 0 ]; then
+  ok "35. 0 push attempts is a usage error, before anything is built"
+else
+  bad "35. 0 push attempts is a usage error, before anything is built" "rc=$rc $out"
 fi
 
 SECRETS_RC=1 run publish "$list"

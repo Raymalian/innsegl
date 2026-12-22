@@ -124,6 +124,9 @@ data: {"type":"message_stop"}
 			if first.err == nil && len(first.response.Signature) == 0 {
 				t.Fatal("successful signing request returned no signature")
 			}
+			// The killed request may have a COMMIT still being carried out.
+			// The baseline is what the chain holds once it has landed.
+			c.settled(t)
 			beforeRestart := c.chain(t)
 			beforeCount := countEventsWithTree(beforeRestart, event.EventTypeCommitRecorded, tree)
 			beforeCredentials := countEvents(beforeRestart, event.EventTypeCredentialIssued, runID)
