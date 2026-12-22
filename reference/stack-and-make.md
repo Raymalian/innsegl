@@ -94,7 +94,7 @@ OPS-216 to OPS-219, OPS-224). `scripts/compose-up.py <compose args> state
 | every volume a service of the step reads at start | |
 | the recipe of the step's own target, as `make -n` renders it | a change to another target is not a change to the step |
 | the scripts that recipe names, and the scripts those name | not all of `scripts/`; a self-test is never followed. `scripts/compose-up.py recipe <target>` prints this part alone |
-| `deploy/compose/`, without its Markdown files | `UPDATE_STEP_READS`; the settings file is in it |
+| `deploy/compose/`, without its Markdown files and without `.env` | `UPDATE_STEP_READS`. The settings file is not an input by its bytes: a setting reaches a step through the definition compose renders and the recipe make renders (ADR-0098). `scripts/env-set.sh FILE KEY VALUE` is how a script sets one line of it: the same value leaves the file untouched, a changed one is written where the line was |
 
 An update whose commits touch only other targets, other scripts, tests or
 documentation skips every step. The state is kept one input a line under
@@ -284,7 +284,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_LOG_DIR`, `INNSEGL_GATEWAY_CA_HOST_DIR`, `INNSEGL_BACKUP_HOST_DIR` | up-here | [`~/.innsegl/log`, `~/.innsegl/ca`, `~/innsegl-backups`] |
 | `INNSEGL_IMAGE_PLATFORM`, `INNSEGL_IMAGE_BUNDLE` | image-bundle, update | [`linux/amd64`, `dist/` for this commit] |
 | `INNSEGL_IMAGE_REGISTRY` | update, image-publish | where the published images are (lower case, no scheme). Read from `deploy/compose/.env`. Unset: a host takes a bundle or builds |
-| `INNSEGL_IMAGE_WAIT`, `INNSEGL_IMAGE_WAIT_STEP` | update | [`900`, `15`] seconds an update waits for an image CI has not published or signed yet, and how often it asks again (ADR-0093). `0`: refuse at once. Every check is made as without the wait |
+| `INNSEGL_IMAGE_WAIT`, `INNSEGL_IMAGE_WAIT_STEP` | update | [`900`, `15`] seconds an update waits for an image CI has not published or signed yet, and how often it asks again (ADR-0093). The time is one budget for all three names; a name that is missing is still asked for once more when the names before it used it up. `0`: refuse at once. Every check is made as without the wait |
 | `INNSEGL_IMAGE_SOURCE` | update | `build`: build on this host although a registry is named. No other value |
 | `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | the signing identity and its provider to look for; the verifier [`cosign`]. A host ignores the first two |
 | `INNSEGL_PUSH_ATTEMPTS`, `INNSEGL_PUSH_WAIT` | image-publish | attempts per push [`4`], and seconds before the second, doubled after [`5`]. A push the registry refuses is tried again; nothing is rebuilt and no check is repeated or skipped |

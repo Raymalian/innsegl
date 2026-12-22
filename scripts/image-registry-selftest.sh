@@ -86,6 +86,8 @@ case "$1" in
   tag) echo "tag $2 $3" >> "$CALLS" ;;
   manifest)
     echo "manifest $3" >> "$CALLS"
+    # A name in MANIFEST_SLOW takes MANIFEST_SLOW_FOR seconds to answer.
+    case " ${MANIFEST_SLOW:-} " in *" $3 "*) sleep "${MANIFEST_SLOW_FOR:-0}" ;; esac
     case " ${PUBLISHED:-} " in *" $3 "*) exit 0 ;; esac
     # A name in LATE is published from the ask after LATE_AFTER of them.
     case " ${LATE:-} " in *" $3 "*)
@@ -376,6 +378,32 @@ if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && [ "$(tagged)" = 0 ] &&
   ok "31. a name still not published when the wait ends is refused, and nothing is pulled"
 else
   bad "31. a name still not published when the wait ends is refused" "rc=$rc $out"
+fi
+
+# MEASURED on a CI run: case 31 failed because the checks of the first name
+# had used up the one second before the missing name was asked for. It was
+# then refused without any wait, and without the words that say there was
+# one. Here the first name is slow on purpose, so the budget is always gone.
+INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$F_RT $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" \
+  MANIFEST_SLOW="$F_RT" MANIFEST_SLOW_FOR=2 run fetch
+if [ "$rc" = 1 ] && [ "$(pulled)" = 0 ] && printf '%s' "$out" | grep -q "innsegl-api:.* is not published yet; waiting" &&
+  printf '%s' "$out" | grep -q 'after waiting'; then
+  ok "36. a missing name is waited for once even when the names before it used the time up"
+else
+  bad "36. a missing name is waited for once even when the names before it used the time up" "rc=$rc $out"
+fi
+INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_LATE="$F_BK" SIGNED_LATE_AFTER=1 SIGNED_AT="$C2" \
+  MANIFEST_SLOW="$F_RT" MANIFEST_SLOW_FOR=2 run fetch
+if [ "$rc" = 0 ] && [ "$(pulled)" = 3 ] && printf '%s' "$out" | grep -q "innsegl-backup:.* is not signed yet; waiting"; then
+  ok "37. a name not yet signed is asked once more even when the names before it used the time up"
+else
+  bad "37. a name not yet signed is asked once more even when the names before it used the time up" "rc=$rc $out"
+fi
+INNSEGL_IMAGE_WAIT=0 PUBLISHED="$F_RT $F_BK" SIGNED="$ALL" SIGNED_AT="$C2" run fetch
+if [ "$rc" = 1 ] && ! printf '%s' "$out" | grep -q 'waiting'; then
+  ok "38. with a wait of 0 a missing name is refused at once"
+else
+  bad "38. with a wait of 0 a missing name is refused at once" "rc=$rc $out"
 fi
 
 INNSEGL_IMAGE_WAIT=1 INNSEGL_IMAGE_WAIT_STEP=1 PUBLISHED="$ALL" SIGNED="$F_RT $F_API" SIGNED_AT="$C2" run fetch

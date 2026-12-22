@@ -100,7 +100,8 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 	write("Makefile", recipeMakefile)
 	write("scripts/run.sh", "#!/bin/sh\n. scripts/lib.sh\n\"$(dirname \"$0\")/sibling.sh\"\n# tested by scripts/run-selftest.sh; see deploy/compose/README.md\n  # like scripts/other.sh and other.sh, which this does not run\n")
 	write("deploy/compose/README.md", "a page\n")
-	write("scripts/lib.sh", "lib=1\n")
+	write("scripts/lib.sh", "lib=1\nsettings=deploy/compose/.env\n")
+	write("deploy/compose/.env", "A=1\n")
 	write("scripts/sibling.sh", "#!/bin/sh\necho sibling\n")
 	write("scripts/run-selftest.sh", "#!/bin/sh\necho test 1\n")
 	write("scripts/gate.sh", "#!/bin/sh\necho gate 1\n")
@@ -139,6 +140,9 @@ func TestOPS224AStepsRecipeValueChangesOnlyWithWhatTheStepRuns(t *testing.T) {
 	same("a script only another target runs, which a comment names", "scripts/other.sh", "#!/bin/sh\necho other 2\n")
 	same("a self-test a script names in a comment", "scripts/run-selftest.sh", "#!/bin/sh\necho test 2\n")
 	same("a page a script names in a comment", "deploy/compose/README.md", "another page\n")
+	// #770: a script that names the settings file reads a setting from it,
+	// and a setting is an input where it lands, not as the file's bytes.
+	same("the settings file a script of the step names", "deploy/compose/.env", "A=1\nB=2\n")
 	same("the deployment gate's recipe", "Makefile", strings.Replace(recipeMakefile, "GATEWORD", "CHANGED", 1))
 	same("the deployment gate's script", "scripts/gate.sh", "#!/bin/sh\necho gate 2\n")
 	same("the shared work the update does once, before the steps", "scripts/shared.sh", "#!/bin/sh\necho shared 2\n")

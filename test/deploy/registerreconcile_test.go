@@ -49,6 +49,14 @@ func registerHarness(t *testing.T, entries string) (script, dir string) {
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil { // #nosec G306 -- a script the test runs
 		t.Fatal(err)
 	}
+	// register.sh sets its line of the settings file with scripts/env-set.sh.
+	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil { // #nosec G301 -- a scratch tree
+		t.Fatal(err)
+	}
+	setter := deploytest.ReadFile(t, filepath.Join(deploytest.RepoRoot(t), "scripts", "env-set.sh"))
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "env-set.sh"), []byte(setter), 0o755); err != nil { // #nosec G306 -- a script the test runs
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "entries"), []byte(entries), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -157,4 +165,54 @@ func readOrEmpty(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// OPS-232 (PROPOSED) — register.sh leaves a settings file it has nothing to
+// change in exactly as it was, and changes its own line where that line is
+// (#770). It used to rewrite the file on every run with its line moved to the
+// end, so the update that had just finished read as one whose settings had
+// changed, and the next update ran steps again.
+func TestOPS232RegisterLeavesTheSettingsFileItDoesNotChange(t *testing.T) {
+	const parent = "INNSEGL_SPIRE_PARENT_ID=spiffe://innsegl.dev/spire/agent/x509pop/abc"
+	run := func(t *testing.T, script, dir string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "bash", script)
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("register.sh: %v\n%s", err, out)
+		}
+	}
+	script, dir := registerHarness(t, "Found 0 entries\n")
+	env := filepath.Join(dir, "deploy", "compose", ".env")
+
+	// The line is in the middle and already right: nothing is written.
+	same := "FIRST=1\n" + parent + "\nLAST=2\n"
+	if err := os.WriteFile(env, []byte(same), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, script, dir)
+	after, err := os.Stat(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deploytest.ReadFile(t, env); got != same {
+		t.Fatalf("the settings file already had the value and was changed to:\n%s", got)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("the settings file already had the value and was replaced by another file with the same bytes")
+	}
+
+	// Another value: written where the line was, and no line moves.
+	stale := "FIRST=1\nINNSEGL_SPIRE_PARENT_ID=spiffe://innsegl.dev/spire/agent/x509pop/old\nLAST=2\n"
+	if err := os.WriteFile(env, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, script, dir)
+	if got := deploytest.ReadFile(t, env); got != same {
+		t.Fatalf("a stale value was not replaced in place; the file is:\n%s", got)
+	}
 }

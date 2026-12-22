@@ -166,14 +166,16 @@ publish_parent_id() {
   local parent="$1"
   local env_file="${SCRIPT_DIR}/../.env"
 
-  local tmp
-  tmp="$(mktemp "${env_file}.XXXXXX")"
-  if [ -f "${env_file}" ]; then
-    grep -v '^INNSEGL_SPIRE_PARENT_ID=' "${env_file}" > "${tmp}" || true
+  # The line is set where it is, and a file that already has this value is
+  # not touched (#770). Rewritten each run with its line moved to the end,
+  # the file read as changed to the update that had just finished, and the
+  # next update ran steps again for a deployment in which no value differed.
+  local before=""
+  if [ -f "${env_file}" ]; then before="$(cksum < "${env_file}")"; fi
+  "${SCRIPT_DIR}/../../../scripts/env-set.sh" "${env_file}" INNSEGL_SPIRE_PARENT_ID "${parent}"
+  if [ "$(cksum < "${env_file}")" != "${before}" ]; then
+    log "wrote INNSEGL_SPIRE_PARENT_ID to deploy/compose/.env"
   fi
-  printf 'INNSEGL_SPIRE_PARENT_ID=%s\n' "${parent}" >> "${tmp}"
-  mv "${tmp}" "${env_file}"
-  log "wrote INNSEGL_SPIRE_PARENT_ID to deploy/compose/.env"
 }
 
 register_oidc() {

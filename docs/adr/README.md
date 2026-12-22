@@ -120,6 +120,7 @@ maintainer ask "why is it like this?"
 | [0095](0095-the-backup-has-no-route-out-and-a-gated-uploader-carries-the-encrypted-copy.md) | The backup has no route out, and a gated uploader carries the encrypted copy | accepted | 2026-12-21 |
 | [0096](0096-the-core-compacts-its-mirrors-and-loses-no-object-by-it.md) | The core compacts its mirrors, and loses no object by it | accepted | 2026-12-21 |
 | [0097](0097-a-copy-in-the-bucket-is-filed-by-its-day-and-the-bucket-says-what-it-holds.md) | A copy in the bucket is filed by its day, and the bucket says what it holds | accepted | 2026-12-22 |
+| [0098](0098-a-setting-reaches-a-step-through-what-is-rendered-with-it.md) | A setting reaches a step through what is rendered with it | accepted | 2026-12-22 |
 
 ## Open items
 

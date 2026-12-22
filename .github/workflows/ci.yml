@@ -538,6 +538,17 @@ jobs:
       - name: A backup that fails reports that it failed
         run: ./scripts/backup-ledger-selftest.sh
 
+  env-set-selftest:
+    name: settings file self-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setting a value the file has leaves the file untouched
+        run: ./scripts/env-set-selftest.sh
+
   pull-test-images-selftest:
     name: test image pull self-test
     runs-on: ubuntu-latest

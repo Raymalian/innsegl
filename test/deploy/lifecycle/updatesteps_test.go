@@ -194,6 +194,18 @@ volumes:
 	if got, _ := state("UNRELATED=1"); got != base {
 		t.Error("a setting the step does not read moved the fingerprint")
 	}
+	// The settings file under a declared path is not an input by its bytes
+	// (#770): a setting reaches a step through the definition compose
+	// renders, which the two cases above are about. Hashed as a file, one new
+	// line in it ran every step, and a reordered line ran them again.
+	deploytest.WriteFile(t, filepath.Join(reads, ".env"), "NOTE=none\n")
+	if got, _ := state(); got != base {
+		t.Error("a settings file under a declared path moved the fingerprint by being there")
+	}
+	deploytest.WriteFile(t, filepath.Join(reads, ".env"), "UNRELATED=1\nNOTE=none\n")
+	if got, _ := state(); got != base {
+		t.Error("a line added to the settings file, which no service of the step reads, moved the fingerprint")
+	}
 	// A declared path.
 	deploytest.WriteFile(t, filepath.Join(reads, "tool.sh"), "two\n")
 	if got, _ := state(); got == base {
