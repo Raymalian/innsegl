@@ -253,6 +253,11 @@ def recipe_value(target):
             continue
         if path.endswith("-selftest.sh") or path.endswith(".md"):
             continue
+        # The settings file is not an input by its bytes (ADR-0098): a script
+        # that names it reads a setting from it, and a setting is an input
+        # where it lands.
+        if os.path.basename(path) == ".env":
+            continue
         seen.add(path)
         with open(path, "rb") as f:
             body = f.read()

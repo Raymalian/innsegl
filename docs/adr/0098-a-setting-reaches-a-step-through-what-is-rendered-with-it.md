@@ -21,7 +21,9 @@ changed, and the file had.
 ## Decision
 
 1. **The settings file is not an input by its bytes.** A declared path is
-   hashed without its `.env`, as it already is without its Markdown files.
+   hashed without its `.env`, as it already is without its Markdown files,
+   and a script that names the file does not make it one of the scripts a
+   recipe runs.
 
 2. **A setting is an input where it lands.** Compose renders each service's
    definition with the settings, and make renders each step's recipe with
@@ -59,7 +61,8 @@ input (ADR-0092, decision 8), `.env` included, should one ever mount it.
 - A setting that changes how a script behaves without passing through
   compose or a recipe would not run a step. None exists; one that is added
   has to be passed through the recipe or a service's environment.
-- Tests: OPS-216 (a settings file under a declared path, and a line added to
+- Tests: OPS-224 (the settings file a step's script names leaves the
+  recipe's value as it was), OPS-216 (a settings file under a declared path, and a line added to
   it, leave the state as it was; a setting a service reads still changes
   it), OPS-232 (PROPOSED: the registration script leaves a settings file
   that has its value untouched, and replaces a stale one in place),
