@@ -288,6 +288,7 @@ Make variables and environment (defaults in brackets):
 | `INNSEGL_IMAGE_SOURCE` | update | `build`: build on this host although a registry is named. No other value |
 | `INNSEGL_IMAGE_SIGNER`, `INNSEGL_IMAGE_ISSUER`, `COSIGN` | image-publish | the signing identity and its provider to look for; the verifier [`cosign`]. A host ignores the first two |
 | `INNSEGL_SUITE_SHARD`, `INNSEGL_SUITE_WEIGHTS` | `scripts/test-suite.sh packages` | `<i>/<n>` prints shard i of n of the suite and nothing else; CI runs the suite as four. Balanced by [`scripts/test-suite-weights.txt`]. Unset: the whole suite |
+| `INNSEGL_PULL_ATTEMPTS`, `INNSEGL_PULL_WAIT`, `INNSEGL_PULL_PARALLEL` | `scripts/pull-test-images.sh` | attempts per image [`4`], seconds before the second attempt, doubled after [`5`], images pulled at a time [`4`]. The script pulls every image the tests start before any test runs: those a compose file pins and every Go `...Image` constant, never one built here. `--list` prints them. CI runs it in each job that starts containers |
 | `INNSEGL_REKOR_PORT` | many | [`scripts/rekor-port.sh`, compose default `23000`] |
 | `INNSEGL_BIND` | compose | [`127.0.0.1`] |
 | `INNSEGL_UP_WAIT_TIMEOUT` | every `up` | seconds to wait for the services it started [`600`] |
@@ -390,7 +391,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - `test/deploy/referencedocs_test.go` (DOC-001, PROPOSED); `devpins_test.go` (OPS-196, PROPOSED: install hints name the CI pins)
 - `scripts/stack-mode-selftest.sh` (OPS-129), `innsegl-update-selftest.sh`,
   `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `image-secrets-check-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
-  `test-suite-selftest.sh` (also the shards: every package in exactly one), `coverage-merge-selftest.sh`, `worktree-link-selftest.sh` (OPS-040, OPS-041),
+  `test-suite-selftest.sh` (also the shards: every package in exactly one), `pull-test-images-selftest.sh` (a failed pull is tried again; one that never works fails the run), `coverage-merge-selftest.sh`, `worktree-link-selftest.sh` (OPS-040, OPS-041),
   `codesign-cli-selftest.sh` (OPS-169, PROPOSED), `client-restart-selftest.sh`
   (OPS-170, PROPOSED), `link-bin-selftest.sh` (OPS-171, PROPOSED), `innsegl-migrate-selftest.sh` (OPS-168, PROPOSED, #560)
 - `test/smoke/*_test.go` (OPS-004 to OPS-006, OPS-014 to OPS-018)

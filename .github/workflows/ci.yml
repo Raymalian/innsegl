@@ -76,6 +76,12 @@ jobs:
       - name: Docker Hub through a mirror
         # Anonymous pulls hit Docker Hub's rate limit (PR #567); see the action.
         uses: ./.github/actions/docker-hub-mirror
+      - name: Pull the test images, trying again when a pull fails
+        # A registry closed the connection in the middle of a pull on two
+        # runs a day apart; the first test to need that image failed, and
+        # every test sharing its stack with it. scripts/pull-test-images.sh
+        # reads the images from the tree and retries only the pull.
+        run: ./scripts/pull-test-images.sh
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -532,6 +538,17 @@ jobs:
       - name: A backup that fails reports that it failed
         run: ./scripts/backup-ledger-selftest.sh
 
+  pull-test-images-selftest:
+    name: test image pull self-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A failed pull is tried again, and one that never works fails the run
+        run: ./scripts/pull-test-images-selftest.sh
+
   selftests-wired:
     name: self-tests wired
     runs-on: ubuntu-latest
@@ -749,6 +766,12 @@ jobs:
       - name: Docker Hub through a mirror
         # Anonymous pulls hit Docker Hub's rate limit (PR #567); see the action.
         uses: ./.github/actions/docker-hub-mirror
+      - name: Pull the test images, trying again when a pull fails
+        # A registry closed the connection in the middle of a pull on two
+        # runs a day apart; the first test to need that image failed, and
+        # every test sharing its stack with it. scripts/pull-test-images.sh
+        # reads the images from the tree and retries only the pull.
+        run: ./scripts/pull-test-images.sh
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -941,6 +964,12 @@ jobs:
       - name: Docker Hub through a mirror
         # Anonymous pulls hit Docker Hub's rate limit (PR #567); see the action.
         uses: ./.github/actions/docker-hub-mirror
+      - name: Pull the test images, trying again when a pull fails
+        # A registry closed the connection in the middle of a pull on two
+        # runs a day apart; the first test to need that image failed, and
+        # every test sharing its stack with it. scripts/pull-test-images.sh
+        # reads the images from the tree and retries only the pull.
+        run: ./scripts/pull-test-images.sh
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -977,6 +1006,12 @@ jobs:
       - name: Docker Hub through a mirror
         # Anonymous pulls hit Docker Hub's rate limit (PR #567); see the action.
         uses: ./.github/actions/docker-hub-mirror
+      - name: Pull the test images, trying again when a pull fails
+        # A registry closed the connection in the middle of a pull on two
+        # runs a day apart; the first test to need that image failed, and
+        # every test sharing its stack with it. scripts/pull-test-images.sh
+        # reads the images from the tree and retries only the pull.
+        run: ./scripts/pull-test-images.sh
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

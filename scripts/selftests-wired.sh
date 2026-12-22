@@ -31,6 +31,18 @@ checked=0
 while IFS= read -r test; do
   rel="${test#"$ROOT"/}"
   checked=$((checked + 1))
+  # A self-test must not be able to die of a broken pipe. MEASURED on a main
+  # run: `docker logs C | grep -q X` under pipefail. grep left at its first
+  # match, the logs were still being written, the pipe broke, and the script
+  # ended with status 141 and no line saying which case it was in. Logs are
+  # read whole first and searched after.
+  if grep -q 'pipefail' "$test" &&
+     piped="$(grep -nE 'docker logs[^|]*\|[[:space:]]*(grep -[A-Za-z]*q|head)' "$test")"; then
+    while IFS= read -r line; do
+      echo "selftests-wired: $rel:${line%%:*} pipes container logs into a reader that stops early, under pipefail: read the logs whole, then search them" >&2
+    done <<< "$piped"
+    missing=$((missing + 1))
+  fi
   if grep -rqF -- "$(basename "$rel")" "$ROOT/.github/workflows" 2>/dev/null; then
     continue
   fi
