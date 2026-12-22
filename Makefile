@@ -312,8 +312,11 @@ sigstore-up: deploy-gate innsegl-trust-volumes
 	  INNSEGL_REKOR_TLOG_ID='$(INNSEGL_REKOR_TLOG_ID)' \
 	  INNSEGL_REKOR_PORT='$(INNSEGL_REKOR_PORT)' \
 	  $(INNSEGL_TRUST_ENV) $(COMPOSE_UP) $(SIGSTORE_FILES) up -d$(if $(CA_CUSTODY), $(SIGSTORE_UP_EXCEPT_FULCIO))
-	$(if $(CA_CUSTODY),@$(MAKE) --no-print-directory ca-custody-up)
+	@# The log is pinned BEFORE custody comes up (#622, OPS-233). It was
+	@# after, so a custody failure stopped the bring-up with the log unpinned,
+	@# and the next start was refused by the guard above.
 	@$(MAKE) --no-print-directory rekor-index-ready
+	$(if $(CA_CUSTODY),@$(MAKE) --no-print-directory ca-custody-up)
 
 # Both this and innsegl-here-services ensure the trust volumes first: compose
 # will not create an external volume, so a release that adds one broke the next
