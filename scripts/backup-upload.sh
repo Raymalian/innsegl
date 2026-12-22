@@ -32,6 +32,18 @@
 # `failed <why>`. A file that could not be put is tried again on the next
 # pass.
 #
+# WHERE A FILE GOES IN THE BUCKET. Under the year, month and day its name
+# carries: innsegl-20261221T205234Z.dump.age is put as
+# 2026/12/21/innsegl-20261221T205234Z.dump.age. The name is kept whole, so a
+# file fetched on its own still says what it is and when it was taken.
+# MEASURED on a running host: every copy lay at the top of the bucket, one
+# long line a file, and with a copy a day that is a list nobody reads. The
+# top also holds README.txt, a plain note put by this script: what the files
+# are, how the time in a name reads, and how one is opened. It is the only
+# thing here that is not encrypted, and it holds nothing that needs to be:
+# no key, no credential, and no name of a host or of where the bucket is. It
+# is put again only when its text has changed.
+#
 # Nothing is ever removed from the bucket from here: how long a copy stays is
 # the bucket's own rule, so credentials taken from this host cannot shorten
 # it. The secret is read by the client from the credentials file and is on no
@@ -125,16 +137,87 @@ s3() {
     aws --endpoint-url "${endpoint}" "$@"
 }
 
-put() {  # put FILE -- fails unless the bucket then holds it whole
-  local file="$1" name="${1##*/}" size held
-  s3 s3 cp --only-show-errors "${file}" "s3://${bucket}/${name}" >"${errlog}" 2>&1 || return 1
+# key_for NAME -- where NAME goes in the bucket: under the day its name
+# carries. A name that carries no day stays at the top.
+key_for() {
+  local name="$1" stamp="${1#innsegl-}"
+  case "${stamp}" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*)
+      printf '%s/%s/%s/%s' "${stamp:0:4}" "${stamp:4:2}" "${stamp:6:2}" "${name}" ;;
+    *) printf '%s' "${name}" ;;
+  esac
+}
+
+put_as() {  # put_as FILE KEY -- fails unless the bucket then holds it whole
+  local file="$1" key="$2" size held
+  s3 s3 cp --only-show-errors "${file}" "s3://${bucket}/${key}" >"${errlog}" 2>&1 || return 1
   size="$(wc -c < "${file}" | tr -d ' ')"
   held="$(s3 s3api head-object --bucket "${bucket}" --query ContentLength --output text \
-    --key "${name}" 2>>"${errlog}")" || return 1
+    --key "${key}" 2>>"${errlog}")" || return 1
   if [ "${held}" != "${size}" ]; then
-    printf 'the bucket holds %s bytes of %s, %s were sent\n' "${held}" "${name}" "${size}" >>"${errlog}"
+    printf 'the bucket holds %s bytes of %s, %s were sent\n' "${held}" "${key}" "${size}" >>"${errlog}"
     return 1
   fi
+}
+
+put() { put_as "$1" "$(key_for "${1##*/}")"; }
+
+# The note at the top of the bucket. Plain text on purpose: it is what
+# someone reads who finds these files and does not know what made them.
+note_text() {
+  cat <<'NOTE'
+ENCRYPTED BACKUPS OF AN INNSEGL LEDGER
+
+What is here
+  YYYY/MM/DD/innsegl-<time>.dump.age
+      One backup of the ledger database: a PostgreSQL custom-format dump,
+      encrypted.
+  YYYY/MM/DD/innsegl-<time>.dump.verify.txt.age
+      The report of the check that dump passed before it was sent,
+      encrypted the same way.
+
+  The folders are the year, month and day the dump was taken. The time in
+  a name is when the dump was taken, in UTC:
+  20261221T205234Z is 2026-12-21 20:52:34 UTC.
+
+How these were made
+  The ledger's host takes a dump, restores it into an empty database,
+  checks the hash chain of every event in it and compares it with the
+  sealed segments in the object store. Only a dump that passes is
+  encrypted and sent here. The report beside each dump is the output of
+  that check.
+
+  Each file is encrypted with age (https://age-encryption.org) to a public
+  key. The host holds no key that opens them, and neither does this
+  bucket. Only the holder of the matching private key can read them.
+
+How to open one
+  age -d -i <private key file> -o innsegl.dump innsegl-<time>.dump.age
+  pg_restore --no-owner --dbname <an empty database> innsegl.dump
+
+  The report opens the same way:
+  age -d -i <private key file> innsegl-<time>.dump.verify.txt.age
+
+How long a file stays is this bucket's own rule. Nothing that writes here
+removes anything.
+NOTE
+}
+
+# put_note -- put README.txt at the top, unless the bucket was already given
+# this text. What was put is remembered by its checksum in the state folder.
+put_note() {
+  local file="${TMPDIR:-/tmp}/backup-upload.$$.note" sum
+  note_text >"${file}" 2>/dev/null || return 1
+  sum="$(cksum < "${file}")"
+  if [ "$(cat "${state}/.readme-put" 2>/dev/null)" = "${sum}" ]; then
+    rm -f -- "${file}"; return 0
+  fi
+  if ! put_as "${file}" README.txt; then
+    rm -f -- "${file}"; return 1
+  fi
+  rm -f -- "${file}"
+  printf '%s\n' "${sum}" >"${state}/.readme-put" 2>/dev/null || true
+  log "the note README.txt is at the top of the bucket ${bucket}"
 }
 
 why() { tail -n 1 "${errlog}" 2>/dev/null || true; }
@@ -167,6 +250,10 @@ one_pass() {
     failed "the credentials file ${credentials} cannot be read"
     return 1
   fi
+  if ! put_note; then
+    failed "could not put README.txt: $(why)"
+    return 1
+  fi
   for f in "${outbox}"/innsegl-*.dump.age; do
     [ -f "${f}" ] || continue
     is_uploaded "${f##*/}" && continue
@@ -185,7 +272,7 @@ one_pass() {
       return 1
     fi
     last="${dump}"
-    log "${dump} is in the bucket ${bucket}, encrypted"
+    log "${dump} is in the bucket ${bucket} as $(key_for "${dump}.age"), encrypted"
   done
   record "ok ${last}"
   return 0

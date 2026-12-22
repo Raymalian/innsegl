@@ -164,6 +164,12 @@ the bucket: how long a copy stays is the bucket's own rule. A file that is in
 the bucket leaves the outbox on the next backup run. `make backup-freshness`
 reports a copy that is queued, failed, not uploaded or behind.
 
+In the bucket a copy is filed under the day its name carries, and keeps its
+name: `2026/12/21/innsegl-20261221T205234Z.dump.age`. The top holds
+`README.txt`, a plain note the uploader puts: what the files are, how the
+time in a name reads, and how one is opened. It holds no key, no credential
+and no host name (ADR-0097).
+
 ```
 scripts/backup-upload.sh --outbox DIR --state DIR [--endpoint URL]
                          [--bucket NAME] [--credentials FILE]

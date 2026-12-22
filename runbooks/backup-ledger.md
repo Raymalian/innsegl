@@ -143,6 +143,9 @@ against it four ways:
   acceptance criterion issue #160 asks for).
 - **BAK-038** — a segment sealed after the dump was taken is compared over
   what the dump holds; the backup verifies.
+- **BAK-039** (PROPOSED) — in the bucket a copy is filed under the year,
+  month and day its name carries, and the top holds a plain note that says
+  what the files are and how one is opened, and holds no credential.
 - **BAK-003** — no sealed segments are available; the dump is kept but
   reported unverified, not silently passed.
 - **BAK-004** — the container does not exist; the script fails closed rather
@@ -194,7 +197,12 @@ When `remote copy` is not ok:
 The gate allows the host of `INNSEGL_BACKUP_REMOTE_ENDPOINT` and nothing
 else. A refused connection in its log names the host that was asked for.
 
-To restore from the bucket: fetch `innsegl-<stamp>.dump.age`, then
+In the bucket a copy is under the day it was taken, UTC:
+`2026/12/21/innsegl-20261221T205234Z.dump.age` and, beside it, its report
+`...dump.verify.txt.age`. `README.txt` at the top says the same to someone
+who has only the bucket. A copy put before this layout stays at the top.
+
+To restore from the bucket: fetch `<yyyy>/<mm>/<dd>/innsegl-<stamp>.dump.age`, then
 `age -d -i innsegl-backup.key -o innsegl-<stamp>.dump innsegl-<stamp>.dump.age`,
 then restore the dump as any other (`runbooks/index-rebuild.md` §4).
 - Does not touch the sealed segments. Fetching them is read-only, the same
