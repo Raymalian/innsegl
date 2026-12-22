@@ -59,9 +59,19 @@ func TestSNAP009ARefusedBranchIsRecordedAndStatusSaysWhatToDo(t *testing.T) {
 	if code := runStatus(t.Context(), nil, &out, &errOut, deps); code != exitOK {
 		t.Fatalf("status exit %d; a branch behind is a warning, not an outage:\n%s", code, errOut.String())
 	}
-	for _, want := range []string{"WARN", "main", pushRepo, "behind", "not a fast-forward", "merge"} {
+	for _, want := range []string{"WARN", "main", pushRepo, "behind", "innsegl status -v"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	// Why, and what to do, are in the full form (CLI-055).
+	out.Reset()
+	if code := runStatus(t.Context(), []string{"-v"}, &out, &errOut, deps); code != exitOK {
+		t.Fatalf("status -v exit %d:\n%s", code, errOut.String())
+	}
+	for _, want := range []string{"WARN", "main", pushRepo, "behind", "not a fast-forward", "merge"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status -v lacks %q:\n%s", want, out.String())
 		}
 	}
 

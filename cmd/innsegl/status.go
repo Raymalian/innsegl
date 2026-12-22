@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -47,9 +48,11 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, deps statusDeps) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	verbose := fs.Bool("v", false, "print each finding (unrouted sessions, branches the mirror is behind on) whole, with what to do")
 	fs.Usage = func() {
-		fprintf(stderr, "usage: innsegl status\n\nSay what is up and down between this machine and its core, "+
-			"the versions, and what this machine may record. Exits 1 naming whatever is down.\n")
+		fprintf(stderr, "usage: innsegl status [-v]\n\nSay what is up and down between this machine and its core, "+
+			"the versions, and what this machine may record. Exits 1 naming whatever is down.\n\n"+
+			"  -v  print each finding (unrouted sessions, branches the mirror is behind on) whole, with what to do\n")
 	}
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return exitOK
@@ -162,9 +165,12 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 			fmt.Fprintf(tw, "this machine\t%s\t%s, %s, %s, %s\n", in.Status, in.Name, in.Kind, in.Organisation, repos)
 		}
 	}
-	unroutedLines(tw, unrouted)
+	found := unroutedLines(tw, unrouted, *verbose)
 	trustBackupLine(tw, paths, deps.now)
-	mirrorBehindLines(tw, paths)
+	found = mirrorBehindLines(tw, paths, *verbose) || found
+	if found && !*verbose {
+		fmt.Fprintf(tw, "\t\teach finding in full, and what to do: innsegl status -v\n")
+	}
 	if err := tw.Flush(); err != nil {
 		return exitConnectFailed
 	}
@@ -186,12 +192,22 @@ type localStatus struct {
 
 // unroutedLines warns for each session whose model traffic did not pass
 // through innsegl (RM-319). A finding, not an outage: the exit status stays.
-func unroutedLines(tw io.Writer, sessions []client.UnroutedSession) {
+//
+// Short unless verbose (CLI-055): the repository, the session and when. The
+// sentence of advice is the same for every session and is printed with -v.
+// It reports whether there was anything to say.
+func unroutedLines(tw io.Writer, sessions []client.UnroutedSession, verbose bool) bool {
 	for _, s := range sessions {
+		if !verbose {
+			fmt.Fprintf(tw, "unrouted\tWARN\t%s: session %s, last %s, not recorded\n",
+				s.Repo, s.SessionID, s.LastActivity.UTC().Format(time.RFC3339))
+			continue
+		}
 		fmt.Fprintf(tw, "unrouted\tWARN\tsession %s in %s sent model traffic that did not pass through "+
 			"innsegl, last at %s; it is not recorded. Start it again after `innsegl connect`\n",
 			s.SessionID, s.Repo, s.LastActivity.UTC().Format(time.RFC3339))
 	}
+	return len(sessions) > 0
 }
 
 // localStatusTimeout is longer than the client's own probe of the core
@@ -252,11 +268,39 @@ func trustBackupLine(tw io.Writer, paths client.Paths, now func() time.Time) {
 // refused as a rewrite (SNAP-009, #465). A warning, not an outage: the
 // commits are signed and recorded either way; what is behind is the copy the
 // reconciler's rebase pass walks.
-func mirrorBehindLines(tw io.Writer, paths client.Paths) {
+//
+// Short unless verbose (CLI-055): one line per repository with the count and
+// the branch names. MEASURED 2026-12-22: eleven branches made eleven lines,
+// each ending in the same 330 characters of advice, above which the answer
+// to "is anything down" was lost. It reports whether there was anything to
+// say.
+func mirrorBehindLines(tw io.Writer, paths client.Paths, verbose bool) bool {
 	behind, err := client.ReadMirrorBehind(paths)
 	if err != nil {
 		fmt.Fprintf(tw, "mirror\tWARN\tcannot read what the mirror refused: %v\n", err)
-		return
+		return false
+	}
+	if !verbose {
+		var repos []string
+		byRepo := map[string][]string{}
+		for _, b := range behind {
+			if _, seen := byRepo[b.Repo]; !seen {
+				repos = append(repos, b.Repo)
+			}
+			byRepo[b.Repo] = append(byRepo[b.Repo], b.Branch)
+		}
+		sort.Strings(repos)
+		for _, repo := range repos {
+			branches := byRepo[repo]
+			sort.Strings(branches)
+			noun := "branches"
+			if len(branches) == 1 {
+				noun = "branch"
+			}
+			fmt.Fprintf(tw, "mirror\tWARN\t%s: %d %s behind: %s\n", repo, len(branches), noun,
+				namesWithin(branches, mirrorNamesWidth-len(repo)))
+		}
+		return len(behind) > 0
 	}
 	for _, b := range behind {
 		fmt.Fprintf(tw, "mirror\tWARN\tthe core's copy of %s in %s is behind since %s: %s. "+
@@ -265,6 +309,29 @@ func mirrorBehindLines(tw io.Writer, paths client.Paths) {
 			"the next push of this branch the mirror takes clears this\n",
 			b.Branch, b.Repo, b.Since.UTC().Format(time.RFC3339), b.Reason)
 	}
+	return len(behind) > 0
+}
+
+// mirrorNamesWidth is the room a short mirror line has for a repository and
+// its branch names, so the whole line stays under 120 characters.
+const mirrorNamesWidth = 70
+
+// namesWithin joins as many names as fit in width and says how many more
+// there are. The first name is always printed.
+func namesWithin(names []string, width int) string {
+	out := ""
+	for i, n := range names {
+		next := out
+		if i > 0 {
+			next += ", "
+		}
+		next += n
+		if i > 0 && len(next) > width {
+			return fmt.Sprintf("%s and %d more", out, len(names)-i)
+		}
+		out = next
+	}
+	return out
 }
 
 // roughAge is an age a person reads at a glance: minutes, hours or days.

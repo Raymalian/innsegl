@@ -15,7 +15,7 @@ innsegl connect <core-url> --token <ie_…> (--ca <file> | --ca-fingerprint sha2
 innsegl connect --update [--hardened] [--managed-settings <path>]
 innsegl connect --pause | --resume | --disconnect [--managed-settings <path>]
 innsegl client serve [--listen 127.0.0.1:28195]
-innsegl status
+innsegl status [-v]
 ```
 
 On Linux and macOS, connect detects an installed Codex CLI and configures its
@@ -99,7 +99,9 @@ installed, with the one command that removes it, and removes nothing itself.
 | `-disconnect` | remove what connect wrote: settings keys, the service, `~/.innsegl/client`; asks you to confirm on the terminal (below) |
 
 `innsegl client serve` takes only `-listen` (default: the address connect
-wrote). `innsegl status` takes no flags.
+wrote). `innsegl status` takes `-v`: print each finding (unrouted sessions,
+branches the mirror is behind on) whole, with what to do. Without it a
+finding is one short line, and the last line names `-v`.
 
 A core whose server certificate is publicly trusted (ACME, ADR-0081) is
 recorded in `core.json` as `"server_certificate": "public"`; the client then
@@ -109,9 +111,11 @@ again (restart the client service after a change). A core on its own CA is
 trusted through that CA alone. `innsegl status` shows the core's `server
 certificate` line.
 
-`innsegl status` also prints a `mirror WARN` line for each branch the core's
-mirror refused as a rewrite ([commit-path.md](commit-path.md)); a warning,
-not an outage, so the exit status is unchanged.
+`innsegl status` also prints a `mirror WARN` line for each repository with a
+branch the core's mirror refused as a rewrite
+([commit-path.md](commit-path.md)): the count and the branch names. With `-v`
+it is one line per branch, with the reason and what to do. A warning, not an
+outage, so the exit status is unchanged.
 
 `innsegl status` prints one line per part of the core: its readiness checks
 (`spire`, `ledger`, `sigstore`) and its scheduled controls. The scheduled
@@ -286,7 +290,8 @@ reached the service, is a finding (RM-319). It is kept in
 `unrouted_sessions`, and reported to the core at `/_core/unrouted-session`,
 again whenever its activity moves on; a report the core does not take is
 sent again later. `innsegl status` prints one `unrouted WARN` line for each,
-naming the session, its repository and its last activity. It does not change
+naming the session, its repository and its last activity; `-v` adds the
+remedy. It does not change
 the exit status, and nothing is refused: the remedy is to start the session
 again after `innsegl connect`. A session outside any repository is not a
 finding. The dashboard overview lists the findings
