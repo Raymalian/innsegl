@@ -105,8 +105,17 @@ workdir="$(mktemp -d "${TMPDIR:-/tmp}/innsegl-backup-selftest.XXXXXX")"
 outdir="${workdir}/backups"
 mkdir -p "${outdir}"
 
+# A command that fails outside a condition ends this script at once
+# (errexit). Without this it ended with no word of where: the last line was
+# the last case that passed.
+stopped_at=""
+reported=0
+trap 'stopped_at="${LINENO}"' ERR
 cleanup() {
   status=$?
+  if [ "${status}" -ne 0 ] && [ "${reported}" -eq 0 ]; then
+    printf '  FAIL  the self-test stopped at line %s with status %s, before its summary\n' "${stopped_at:-unknown}" "${status}"
+  fi
   docker rm -f "${PG}" "${S3:-innsegl-backup-selftest-none}" "${GATE:-innsegl-backup-selftest-none}" \
     "${GATE_S3:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
   docker network rm "${GATE_IN:-innsegl-backup-selftest-none}" "${GATE_OUT:-innsegl-backup-selftest-none}" >/dev/null 2>&1 || true
@@ -1008,8 +1017,8 @@ case "${next}" in ''|*[!0-9]*) g=1 ;; *) [ "${next}" -gt "${before}" ] && [ "${n
 check "BAK-013 a failed pass in the loop records when the next one is" "${g}" "next=${next} before=${before}"
 rm -f "${workdir}/up-fails"
 i=0; while [ -e "${up_st}/.next-attempt" ] && [ "${i}" -lt 80 ]; do sleep 0.25; i=$((i + 1)); done
-[ ! -e "${up_st}/.next-attempt" ]
-check "BAK-013 a pass that succeeds removes the record of a retry" $? "$(cat "${up_st}/.next-attempt" 2>&1)"
+[ ! -e "${up_st}/.next-attempt" ] && g=0 || g=1
+check "BAK-013 a pass that succeeds removes the record of a retry" "${g}" "$(cat "${up_st}/.next-attempt" 2>&1)"
 pkill -TERM -P "${loop}" 2>/dev/null || true; wait "${loop}" 2>/dev/null || true
 unset UPLOAD_PATH
 
@@ -1061,8 +1070,13 @@ else
 ${out}"
   st="${workdir}/gate-st-other"; mkdir -p "${st}"
   out="$(gated_upload "${gate_box}" "${st}" "http://${GATE}:8888" http://elsewhere.test:8333 2>&1)" && rc=0 || rc=$?
-  [ "${rc}" -eq 1 ] && grep -q ' failed ' "${st}/.remote-upload" && docker logs "${GATE}" 2>&1 | grep -qi 'elsewhere.test'
-  check "BAK-014 through the gate, a host it was not given is refused and logged" $? "rc=${rc} $(cat "${st}/.remote-upload" 2>&1)
+  # The gate's log is read whole and then searched. Piped straight into
+  # `grep -q`, the search left at its first match while the log was still
+  # being written, and under pipefail the broken pipe ended this script with
+  # status 141 and no case named (measured on a main run).
+  gate_log="$(docker logs "${GATE}" 2>&1 || true)"
+  [ "${rc}" -eq 1 ] && grep -q ' failed ' "${st}/.remote-upload" && grep -qi 'elsewhere.test' <<<"${gate_log}" && g=0 || g=1
+  check "BAK-014 through the gate, a host it was not given is refused and logged" "${g}" "rc=${rc} $(cat "${st}/.remote-upload" 2>&1)
 $(docker logs "${GATE}" 2>&1 | tail -n 6)"
   st="${workdir}/gate-st-ok"; mkdir -p "${st}"
   out="$(gated_upload "${gate_box}" "${st}" "http://${GATE}:8888" http://bucket.test:8333 2>&1)" && rc=0 || rc=$?
@@ -1082,6 +1096,7 @@ $(docker logs "${GATE}" 2>&1 | tail -n 6)"
   check "BAK-014 with no endpoint the gate allows no host" $? "rc=${rc} ${out}"
 fi
 
+reported=1
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 if [ "${fail}" -gt 0 ]; then
   printf '\nbackup-ledger gate self-test: FAIL\n'

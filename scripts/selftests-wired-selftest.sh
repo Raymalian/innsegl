@@ -54,6 +54,21 @@ if ! gate "$r"; then ok "an unwired self-test under runbooks/ is refused"; else 
 printf '      run: ./runbooks/b-selftest.sh\n' >> "$r/.github/workflows/ci.yml"
 if gate "$r"; then ok "a wired self-test under runbooks/ passes"; else bad "a wired runbooks/ self-test was refused"; fi
 
+# The command is put together here so that this file does not itself hold
+# the line the gate refuses.
+LOGS="docker"; LOGS="$LOGS logs"
+r="$(root piped)"; printf '      run: ./scripts/a-selftest.sh\n' >> "$r/.github/workflows/ci.yml"
+printf '#!/usr/bin/env bash\nset -euo pipefail\n%s "$c" 2>&1 | grep -qi wanted\n' "$LOGS" > "$r/scripts/a-selftest.sh"
+if ! gate "$r"; then
+  ok "container logs piped into a reader that stops early, under pipefail, are refused"
+else
+  bad "a self-test that can die of a broken pipe passed"
+fi
+printf '#!/usr/bin/env bash\nset -euo pipefail\nlogs="$(docker logs "$c" 2>&1)"\ngrep -qi wanted <<<"$logs"\n' > "$r/scripts/a-selftest.sh"
+if gate "$r"; then ok "container logs read whole and then searched pass"; else bad "logs captured first were refused"; fi
+printf '#!/bin/sh\n%s "$c" 2>&1 | grep -qi wanted\n' "$LOGS" > "$r/scripts/a-selftest.sh"
+if gate "$r"; then ok "the same pipe without pipefail passes: the reader decides its status"; else bad "a pipe without pipefail was refused"; fi
+
 r="$WORK/empty"; mkdir -p "$r/scripts" "$r/.github/workflows"
 if ! gate "$r"; then ok "a tree with no self-tests at all is refused, not passed on nothing"; else bad "an empty tree passed"; fi
 
