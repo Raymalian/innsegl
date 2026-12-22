@@ -903,12 +903,13 @@ else
   [ "${rc}" -eq 0 ] && grep -q " ok ${name}$" "${real_state}/.remote-upload"
   check "BAK-012 the pass succeeds and records the copy as put" $? "rc=${rc} $(cat "${real_state}/.remote-upload" 2>&1)
 ${out}"
-  listed="$(s3_aws s3 ls s3://backups/ 2>&1 | awk '{print $NF}' | tr '\n' ' ')"
-  [ "${listed}" = "${name}.age ${name}.verify.txt.age " ]
-  check "BAK-012 the bucket holds the two encrypted files and nothing else" $? "listed: ${listed}"
+  stamp="${name#innsegl-}"; day="${stamp:0:4}/${stamp:4:2}/${stamp:6:2}"
+  listed="$(s3_aws s3 ls --recursive s3://backups/ 2>&1 | awk '{print $NF}' | LC_ALL=C sort | tr '\n' ' ')"
+  [ "${listed}" = "${day}/${name}.age ${day}/${name}.verify.txt.age README.txt " ] && g=0 || g=1
+  check "BAK-012 the bucket holds the two encrypted files under their day, the note, and nothing else" "${g}" "listed: ${listed}"
   [ "$(cd "${real_outbox}" && ls -la | cksum)" = "${before}" ] && grep -qx "${name}.age" "${real_state}/uploaded"
   check "BAK-012 the outbox is untouched, and what was put is in the uploader's own list" $? "$(ls -la "${real_outbox}") $(cat "${real_state}/uploaded" 2>&1)"
-  s3_aws s3 cp --only-show-errors "s3://backups/${name}.age" "${workdir}/s3.back.age" >/dev/null 2>&1 &&
+  s3_aws s3 cp --only-show-errors "s3://backups/${day}/${name}.age" "${workdir}/s3.back.age" >/dev/null 2>&1 &&
     cmp -s "${workdir}/s3.back.age" "${real_outbox}/${name}.age" &&
     in_image "age -d -i '${workdir}/real.key' -o '${workdir}/s3.back' '${workdir}/s3.back.age'" &&
     cmp -s "${workdir}/s3.back" "${real_dir}/${name}"
@@ -928,7 +929,8 @@ echo "creds=\${AWS_SHARED_CREDENTIALS_FILE:-}" >> "${workdir}/up-calls"
 case "\$*" in
   *"s3 cp "*) for a in "\$@"; do last="\$a"; done
      for a in "\$@"; do case "\$a" in /*) src="\$a" ;; esac; done
-     if [ -e "${workdir}/up-short" ]; then : > "${up_bucket}/\${last##*/}"; else cp "\$src" "${up_bucket}/\${last##*/}"; fi ;;
+     key="\${last#s3://backups/}"; mkdir -p "${up_bucket}/\$(dirname "\$key")"
+     if [ -e "${workdir}/up-short" ]; then : > "${up_bucket}/\$key"; else cp "\$src" "${up_bucket}/\$key"; fi ;;
   *"s3api head-object"*) for a in "\$@"; do last="\$a"; done
      [ -f "${up_bucket}/\${last}" ] || exit 1
      printf '%s\n' "\$(wc -c < "${up_bucket}/\${last}" | tr -d ' ')" ;;
@@ -963,7 +965,7 @@ ${out}"
 : > "${workdir}/up-short"
 # shellcheck disable=SC2086
 out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
-rm -f "${workdir}/up-short"; rm -f "${up_bucket}"/*
+rm -f "${workdir}/up-short"; rm -rf "${up_bucket:?}"/*; rm -f "${up_st}"/.readme*
 [ "${rc}" -eq 1 ] && grep -q ' failed ' "${up_st}/.remote-upload" && [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ]
 check "BAK-013 a bucket that holds less than was sent is a failed copy, and the file stays queued" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1)"
 
@@ -971,10 +973,27 @@ check "BAK-013 a bucket that holds less than was sent is a failed copy, and the 
 # shellcheck disable=SC2086
 out="$(run_upload "${up_box}" "${up_st}" ${up_args} 2>&1)" && rc=0 || rc=$?
 [ "${rc}" -eq 0 ] && grep -q ' ok innsegl-20300102T000000Z.dump$' "${up_st}/.remote-upload" &&
-  [ "$(ls "${up_bucket}" | wc -l | tr -d ' ')" -eq 4 ] && [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ] &&
+  [ "$(find "${up_bucket}" -type f -name '*.age' | wc -l | tr -d ' ')" -eq 4 ] && [ "$(ls "${up_box}" | grep -c '\.age$')" -eq 4 ] &&
   [ "$(tr '\n' ' ' < "${up_st}/uploaded")" = "innsegl-20300101T000000Z.dump.age innsegl-20300102T000000Z.dump.age " ]
 check "BAK-013 the next pass puts everything waiting, oldest first, and records the newest" $? "rc=${rc} $(cat "${up_st}/.remote-upload" 2>&1) $(ls "${up_bucket}") $(cat "${up_st}/uploaded" 2>&1)
 ${out}"
+# BAK-039 (PROPOSED): what the bucket looks like to someone who opens it.
+# MEASURED on a running host: every copy lay at the top under a name like
+# innsegl-20261221T205234Z.dump.age, one line a file, and nothing in the
+# bucket said what the files were or how one is opened.
+d1="${up_bucket}/2030/01/01"; d2="${up_bucket}/2030/01/02"
+[ -f "${d1}/innsegl-20300101T000000Z.dump.age" ] && [ -f "${d1}/innsegl-20300101T000000Z.dump.verify.txt.age" ] &&
+  [ -f "${d2}/innsegl-20300102T000000Z.dump.age" ] && [ -f "${d2}/innsegl-20300102T000000Z.dump.verify.txt.age" ] &&
+  [ "$(find "${up_bucket}" -maxdepth 1 -type f -name '*.age' | wc -l | tr -d ' ')" -eq 0 ] && g=0 || g=1
+check "BAK-039 each copy is filed under the year, month and day its name carries, and keeps its name" "${g}" "$(cd "${up_bucket}" && find . -type f | sort)"
+note="${up_bucket}/README.txt"
+[ -f "${note}" ] && grep -q 'age -d' "${note}" && grep -q 'pg_restore' "${note}" && grep -q 'YYYY/MM/DD' "${note}" &&
+  grep -q '20261221T205234Z is 2026-12-21 20:52:34' "${note}" && g=0 || g=1
+check "BAK-039 the top of the bucket holds a plain note: what the files are, how the time in a name reads, how one is opened" "${g}" "$(cat "${note}" 2>&1)"
+[ -f "${note}" ] && ! grep -qi 'aws_\|access_key' "${note}" && ! grep -qi 'bucket.example.test' "${note}" && g=0 || g=1
+check "BAK-039 the note holds no credential and does not name where it is kept" "${g}" "$(cat "${note}" 2>&1)"
+[ "$(grep -c 'README.txt' "${workdir}/up-calls")" -eq 2 ] && g=0 || g=1
+check "BAK-039 the note is put once in a pass, and checked like any file" "${g}" "$(grep -n 'README' "${workdir}/up-calls")"
 grep -q -- '--endpoint-url https://bucket.example.test' "${workdir}/up-calls" &&
   grep -q '^creds=/outbox/.credentials$' "${workdir}/up-calls" && ! grep -q 'secret' "${workdir}/up-calls"
 check "BAK-013 the bucket is asked at the endpoint named, with the credentials file, and no secret on a command line" $? "$(cat "${workdir}/up-calls")"
