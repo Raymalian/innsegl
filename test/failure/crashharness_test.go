@@ -478,6 +478,43 @@ func (c *campaign) chain(t *testing.T) []event.Fields {
 	return records
 }
 
+// settled waits until no other session of the campaign's database is in the
+// middle of a statement or a transaction.
+//
+// A SIGKILLed core can leave one behind. An append is a transaction that ends
+// in COMMIT; a COMMIT the server has already received is carried out although
+// the client is gone, and becomes visible a moment later. A test that reads
+// the chain straight after the kill can read it before that, and then count
+// the killed request's own event as the work of whatever ran next. Seen on a
+// CI run: CMT-011 reported that a refused signing request had issued a
+// credential, when the refusal is made before a credential can be asked for.
+//
+// So a baseline taken after a kill is taken after this. A session the dead
+// core held in an open transaction is ended by the server when it finds the
+// client gone; one in a COMMIT finishes it. Either way it stops being busy.
+func (c *campaign) settled(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const busySessions = `SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()
+		  AND backend_type = 'client backend' AND state IS DISTINCT FROM 'idle'`
+	for {
+		var busy int
+		if err := c.pool.QueryRow(ctx, busySessions).Scan(&busy); err != nil {
+			t.Fatalf("asking the database which sessions are still at work: %v", err)
+		}
+		if busy == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%d database sessions were still at work 60 s after the kill", busy)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func countEvents(records []event.Fields, eventType, runID string) int {
 	n := 0
 	for _, rec := range records {
