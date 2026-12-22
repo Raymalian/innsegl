@@ -94,7 +94,7 @@ OPS-216 to OPS-219, OPS-224). `scripts/compose-up.py <compose args> state
 | every volume a service of the step reads at start | |
 | the recipe of the step's own target, as `make -n` renders it | a change to another target is not a change to the step |
 | the scripts that recipe names, and the scripts those name | not all of `scripts/`; a self-test is never followed. `scripts/compose-up.py recipe <target>` prints this part alone |
-| `deploy/compose/`, without its Markdown files | `UPDATE_STEP_READS`; the settings file is in it |
+| `deploy/compose/`, without its Markdown files and without `.env` | `UPDATE_STEP_READS`. The settings file is not an input by its bytes: a setting reaches a step through the definition compose renders and the recipe make renders (ADR-0098). `scripts/env-set.sh FILE KEY VALUE` is how a script sets one line of it: the same value leaves the file untouched, a changed one is written where the line was |
 
 An update whose commits touch only other targets, other scripts, tests or
 documentation skips every step. The state is kept one input a line under

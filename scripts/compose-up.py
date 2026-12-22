@@ -277,14 +277,21 @@ def fingerprint(parts):
 def file_hashes(path, skip_docs=False):
     """Each file under path with its own hash, as (path relative to the
     checkout, hash): a step's inputs are named one file at a time, so an
-    update can say which one changed (ADR-0092)."""
+    update can say which one changed (ADR-0092).
+
+    skip_docs is for a declared path, and leaves out two kinds of file that
+    are there and are not inputs by their bytes: a Markdown page, and the
+    settings file `.env` (ADR-0098). A setting reaches a step through the
+    definition compose renders with it and through the recipe make renders,
+    and both are inputs of their own. Hashed as a file, one new line ran
+    every step, whichever service it was for."""
     if os.path.isfile(path):
         return [(os.path.relpath(path, REPO), hash_path(path))]
     out = []
     for root, dirs, files in os.walk(path):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for fn in sorted(files):
-            if skip_docs and fn.endswith(".md"):
+            if skip_docs and (fn.endswith(".md") or fn == ".env"):
                 continue
             p = os.path.join(root, fn)
             if os.path.islink(p):
