@@ -11,6 +11,7 @@ package client
 // same paths on every platform with a stand-in store.
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -183,4 +184,42 @@ func pemBlockType(t *testing.T, path string) string {
 		return ""
 	}
 	return b.Type
+}
+
+// CLI-061, against the real Secure Enclave: what it seals it opens again,
+// from the handle alone; another Enclave key does not open it; and a sealed
+// file changed by one bit is refused.
+func TestCLI061TheSecureEnclaveSealsAndOpens(t *testing.T) {
+	vault := enclaveOrSkip(t)
+	k, handle, err := vault.newSealKey()
+	if err != nil {
+		t.Fatalf("a sealing key in the Secure Enclave: %v", err)
+	}
+	secret := []byte("the device proof, sixty-four bytes of it or any other length at all")
+	sealed, err := k.seal(secret)
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	if bytes.Contains(sealed, secret[:16]) {
+		t.Fatal("the sealed bytes hold the secret in the clear")
+	}
+	again, err := vault.loadSealKey(handle)
+	if err != nil {
+		t.Fatalf("the sealing key from its handle: %v", err)
+	}
+	if got, oerr := again.open(sealed); oerr != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("open from the handle: %v", oerr)
+	}
+	other, _, err := vault.newSealKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, oerr := other.open(sealed); oerr == nil {
+		t.Fatal("another Enclave key opened it")
+	}
+	changed := bytes.Clone(sealed)
+	changed[len(changed)-1] ^= 1
+	if _, oerr := again.open(changed); oerr == nil {
+		t.Fatal("a sealed secret changed by one bit was opened")
+	}
 }

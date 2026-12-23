@@ -153,6 +153,39 @@ static CFDataRef innseglSign(SecKeyRef key, int alg, const UInt8 *d, CFIndex n, 
 	return sig;
 }
 
+// innseglSeal encrypts to key's public half (ECIES, X9.63 KDF with SHA-256,
+// AES-GCM). Only the Enclave that holds key can undo it.
+static CFDataRef innseglSeal(SecKeyRef key, const UInt8 *d, CFIndex n, long *code, char **desc) {
+	CFErrorRef err = NULL;
+	SecKeyRef pub = SecKeyCopyPublicKey(key);
+	if (pub == NULL) {
+		*code = -1;
+		return NULL;
+	}
+	CFDataRef plain = CFDataCreate(kCFAllocatorDefault, d, n);
+	CFDataRef out = SecKeyCreateEncryptedData(pub,
+		kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM, plain, &err);
+	CFRelease(plain);
+	CFRelease(pub);
+	if (out == NULL) {
+		*code = innseglErr(err, desc);
+	}
+	return out;
+}
+
+// innseglOpen asks the Enclave to decrypt what innseglSeal made.
+static CFDataRef innseglOpen(SecKeyRef key, const UInt8 *d, CFIndex n, long *code, char **desc) {
+	CFErrorRef err = NULL;
+	CFDataRef sealed = CFDataCreate(kCFAllocatorDefault, d, n);
+	CFDataRef out = SecKeyCreateDecryptedData(key,
+		kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM, sealed, &err);
+	CFRelease(sealed);
+	if (out == NULL) {
+		*code = innseglErr(err, desc);
+	}
+	return out;
+}
+
 static void innseglRelease(CFTypeRef r) { if (r != NULL) CFRelease(r); }
 */
 import "C"
@@ -206,6 +239,67 @@ func (enclaveVault) load(blob []byte) (MachineKey, error) {
 			"the Enclave no longer has, cannot be opened)", code, desc)
 	}
 	return newEnclaveKey(ref)
+}
+
+// newSealKey makes a second Enclave key, used only to seal this machine's
+// other secrets (sealed.go). It is made like the machine key: not permanent,
+// in no keychain, usable with no user presence, and never on another device.
+func (v enclaveVault) newSealKey() (sealKey, []byte, error) {
+	k, handle, err := v.generate()
+	if err != nil {
+		return nil, nil, err
+	}
+	ek, ok := k.(*enclaveKey)
+	if !ok {
+		return nil, nil, fmt.Errorf("the Secure Enclave made a key of type %T", k)
+	}
+	return enclaveSealKey{ek}, handle, nil
+}
+
+func (v enclaveVault) loadSealKey(handle []byte) (sealKey, error) {
+	k, err := v.load(handle)
+	if err != nil {
+		return nil, err
+	}
+	ek, ok := k.(*enclaveKey)
+	if !ok {
+		return nil, fmt.Errorf("the Secure Enclave opened a key of type %T", k)
+	}
+	return enclaveSealKey{ek}, nil
+}
+
+// enclaveSealKey seals to an Enclave key's public half; only the Enclave
+// opens it again.
+type enclaveSealKey struct{ k *enclaveKey }
+
+func (s enclaveSealKey) seal(plain []byte) ([]byte, error) {
+	if len(plain) == 0 {
+		return nil, errors.New("nothing to seal")
+	}
+	var code C.long
+	var desc *C.char
+	out := C.innseglSeal(s.k.ref.ref, (*C.UInt8)(unsafe.Pointer(&plain[0])), C.CFIndex(len(plain)), &code, &desc) //nolint:gocritic // cgo's generated call
+	runtime.KeepAlive(s.k.ref)
+	if out == 0 {
+		return nil, secError("sealing with the Secure Enclave key", code, desc)
+	}
+	defer C.innseglRelease(C.CFTypeRef(out))
+	return cfBytes(out), nil
+}
+
+func (s enclaveSealKey) open(sealed []byte) ([]byte, error) {
+	if len(sealed) == 0 {
+		return nil, errors.New("nothing to open")
+	}
+	var code C.long
+	var desc *C.char
+	out := C.innseglOpen(s.k.ref.ref, (*C.UInt8)(unsafe.Pointer(&sealed[0])), C.CFIndex(len(sealed)), &code, &desc) //nolint:gocritic // cgo's generated call
+	runtime.KeepAlive(s.k.ref)
+	if out == 0 {
+		return nil, secError("opening with the Secure Enclave key", code, desc)
+	}
+	defer C.innseglRelease(C.CFTypeRef(out))
+	return cfBytes(out), nil
 }
 
 // enclaveKey is a key held by the Secure Enclave. Its private half never

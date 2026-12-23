@@ -16,7 +16,7 @@ import (
 // trusts it (NODE_EXTRA_CA_CERTS) can be fooled about no other site.
 func TestRM329TheProxyCAVouchesOnlyForTheProviderAPI(t *testing.T) {
 	dir := t.TempDir()
-	ca, err := loadOrCreateProxyCA(filepath.Join(dir, "proxy-ca.pem"), filepath.Join(dir, "proxy-ca-key.pem"))
+	ca, err := loadOrCreateProxyCA(Paths{ProxyCA: filepath.Join(dir, "proxy-ca.pem"), ProxyCAKey: filepath.Join(dir, "proxy-ca-key.pem")})
 	if err != nil {
 		t.Fatalf("loadOrCreateProxyCA: %v", err)
 	}
@@ -46,11 +46,11 @@ func TestRM329TheProxyCAVouchesOnlyForTheProviderAPI(t *testing.T) {
 func TestRM329TheProxyCAIsKeptAndItsLeafReused(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "proxy-ca.pem"), filepath.Join(dir, "proxy-ca-key.pem")
-	first, err := loadOrCreateProxyCA(certPath, keyPath)
+	first, err := loadOrCreateProxyCA(Paths{ProxyCA: certPath, ProxyCAKey: keyPath})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := loadOrCreateProxyCA(certPath, keyPath)
+	second, err := loadOrCreateProxyCA(Paths{ProxyCA: certPath, ProxyCAKey: keyPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +87,13 @@ func TestRM329TheProxyCAIsKeptAndItsLeafReused(t *testing.T) {
 
 func TestRM329AProxyCAKeyThatIsNotTheCertificatesIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := loadOrCreateProxyCA(filepath.Join(dir, "a.pem"), filepath.Join(dir, "a-key.pem")); err != nil {
+	if _, err := loadOrCreateProxyCA(Paths{ProxyCA: filepath.Join(dir, "a.pem"), ProxyCAKey: filepath.Join(dir, "a-key.pem")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadOrCreateProxyCA(filepath.Join(dir, "b.pem"), filepath.Join(dir, "b-key.pem")); err != nil {
+	if _, err := loadOrCreateProxyCA(Paths{ProxyCA: filepath.Join(dir, "b.pem"), ProxyCAKey: filepath.Join(dir, "b-key.pem")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadOrCreateProxyCA(filepath.Join(dir, "a.pem"), filepath.Join(dir, "b-key.pem")); err == nil {
+	if _, err := loadOrCreateProxyCA(Paths{ProxyCA: filepath.Join(dir, "a.pem"), ProxyCAKey: filepath.Join(dir, "b-key.pem")}); err == nil {
 		t.Fatal("a CA certificate was loaded with another CA's key")
 	}
 }

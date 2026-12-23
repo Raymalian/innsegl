@@ -16,7 +16,9 @@ import (
 // RCV-001: a new client must retain separate recovery proof across restarts.
 func TestRCV001EnrollmentPersistsASeparatePrivateRecoveryCredential(t *testing.T) {
 	_, paths := enrolled(t)
-	key, err := os.ReadFile(filepath.Join(paths.Dir, "recovery-key"))
+	// Sealed by the hardware store where there is one (ADR-0100), a plain
+	// file elsewhere: readSecret is how the service reads either.
+	key, err := readSecret(paths, filepath.Join(paths.Dir, "recovery-key"))
 	if err != nil {
 		t.Fatalf("enrollment did not persist recovery proof: %v", err)
 	}

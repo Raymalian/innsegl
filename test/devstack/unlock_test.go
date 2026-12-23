@@ -142,6 +142,22 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	// below (the client service, the mutual TLS to the core) runs on it.
 	t.Logf("the machine key is held in hardware: %v", e.Key.Hardware())
 	svc := startClientService(t, bin, home, listen)
+	// ADR-0100: on such a machine the running service keeps the device
+	// proof and the proxy CA's key sealed, and still reaches the core.
+	var cst client.Status
+	if resp, serr := http.Get("http://" + listen + "/_client/status"); serr != nil { //nolint:noctx // one local probe
+		t.Fatalf("the client's status: %v", serr)
+	} else {
+		derr := json.NewDecoder(resp.Body).Decode(&cst)
+		_ = resp.Body.Close()
+		if derr != nil {
+			t.Fatalf("the client's status: %v", derr)
+		}
+	}
+	t.Logf("the client says: machine_key=%q secrets_sealed=%v core_reachable=%v", cst.MachineKey, cst.SecretsSealed, cst.CoreReachable)
+	if e.Key.Hardware() && !cst.SecretsSealed {
+		t.Error("the machine key is in hardware and the client's other secrets are not sealed")
+	}
 	// A store unsealed at its init, or last unlocked by a core older than
 	// the reseal, has no commitment to its material, and the custodian
 	// refuses a reseal until one sealed-store unlock writes it (ADR-0082

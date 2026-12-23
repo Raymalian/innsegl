@@ -54,6 +54,11 @@ type keyVault interface {
 	// handle to it, the bytes load takes back.
 	generate() (MachineKey, []byte, error)
 	load(handle []byte) (MachineKey, error)
+	// newSealKey makes a key that seals this machine's other secrets
+	// (sealed.go), with the store's handle to it; loadSealKey takes the
+	// handle back.
+	newSealKey() (sealKey, []byte, error)
+	loadSealKey(handle []byte) (sealKey, error)
 }
 
 // hardwareVault is this machine's hardware key store, nil where there is
