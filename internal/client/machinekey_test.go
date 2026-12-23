@@ -10,7 +10,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -366,14 +365,4 @@ func TestCLI058ShredOverwritesThenRemoves(t *testing.T) {
 	if err := shredFile(path); err != nil {
 		t.Fatalf("shredding a file already gone: %v", err)
 	}
-}
-
-// pemBlockType is the type of the first PEM block in path.
-func pemBlockType(t *testing.T, path string) string {
-	t.Helper()
-	b, _ := pem.Decode(readFile(t, path))
-	if b == nil {
-		return ""
-	}
-	return b.Type
 }

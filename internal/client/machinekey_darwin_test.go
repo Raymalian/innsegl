@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,4 +173,14 @@ func handshakeWithClientCert(t *testing.T, pair tls.Certificate) {
 // CLI-058, against the real Secure Enclave. Runs on a Mac; skips elsewhere.
 func TestCLI058RenewalMovesAFileKeyIntoTheSecureEnclave(t *testing.T) {
 	migrationCases(t, enclaveOrSkip(t))
+}
+
+// pemBlockType is the type of the first PEM block in path.
+func pemBlockType(t *testing.T, path string) string {
+	t.Helper()
+	b, _ := pem.Decode(readFile(t, path))
+	if b == nil {
+		return ""
+	}
+	return b.Type
 }
