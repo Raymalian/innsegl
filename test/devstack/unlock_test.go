@@ -138,6 +138,9 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	if err = client.WriteEnrolment(paths, e, listen); err != nil {
 		t.Fatal(err)
 	}
+	// RM-357: on a Mac the key is in the Secure Enclave, and everything
+	// below (the client service, the mutual TLS to the core) runs on it.
+	t.Logf("the machine key is held in hardware: %v", e.Key.Hardware())
 	svc := startClientService(t, bin, home, listen)
 	// A store unsealed at its init, or last unlocked by a core older than
 	// the reseal, has no commitment to its material, and the custodian

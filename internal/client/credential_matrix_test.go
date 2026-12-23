@@ -89,7 +89,7 @@ func TestOAI011ResponsesCredentialOutageAndDiagnosticMatrix(t *testing.T) {
 					}
 				}
 				key := installationKey(t, paths)
-				entries := readJournal(t, paths, &key.PublicKey)
+				entries := readJournal(t, paths, publicOf(t, key))
 				wantEntries := 1
 				if mode == "refusal" {
 					wantEntries = 0

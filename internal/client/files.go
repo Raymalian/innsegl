@@ -23,13 +23,21 @@ const DefaultListen = "127.0.0.1:28195"
 // The harness sandbox denies ~/.innsegl to an agent's shell (only
 // ~/.innsegl/ca is readable), so the key is not readable from it.
 type Paths struct {
-	Dir         string
-	RecoveryKey string // separate Ed25519 device proof, 0600
-	Key         string // the machine's private key, 0600
-	Cert        string // the client certificate chain, leaf first
-	Bundle      string // the deployment's trust bundle
-	CA          string // the core's own CA, the only root the client trusts for the core
-	Core        string // core.json
+	Dir string
+	// RecoveryKey is the separate Ed25519 device proof, 0600.
+	RecoveryKey string
+	// Key is the machine's private key as a file, 0600: where the platform
+	// has no hardware key store (Linux; a macOS build without cgo), and on
+	// a Mac enrolled before RM-357 until its next renewal moves the key.
+	Key string
+	// EnclaveKey is, on macOS, the Secure Enclave's wrapped handle to the
+	// machine key (RM-357), 0600. It is not a private key: only this Mac's
+	// Enclave can use it, and nothing can export the key from it.
+	EnclaveKey string
+	Cert       string // the client certificate chain, leaf first
+	Bundle     string // the deployment's trust bundle
+	CA         string // the core's own CA, the only root the client trusts for the core
+	Core       string // core.json
 	// Revoked exists once the core has refused a renewal.
 	Revoked string
 	// Refused records that the core did not accept this certificate. Unlike
@@ -63,6 +71,7 @@ func ClientPaths(home string) Paths {
 	return Paths{
 		Dir:         dir,
 		Key:         filepath.Join(dir, "key.pem"),
+		EnclaveKey:  filepath.Join(dir, "key.se"),
 		RecoveryKey: filepath.Join(dir, "recovery-key"),
 		Cert:        filepath.Join(dir, "cert.pem"),
 		Bundle:      filepath.Join(dir, "bundle.pem"),
@@ -141,8 +150,9 @@ func ReadCoreConfig(p Paths) (CoreConfig, error) {
 }
 
 // WriteEnrolment writes everything an enrolment produced. The directory is
-// created 0700 and the key 0600; nothing is written before the core has
-// answered, so a refused enrolment leaves no state.
+// created 0700 and the key 0600 (a file key as key.pem, an Enclave key's
+// handle as key.se); nothing is written before the core has answered, so a
+// refused enrolment leaves no state.
 func WriteEnrolment(p Paths, e *Enrolment, listen string) error {
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		return err
@@ -150,7 +160,7 @@ func WriteEnrolment(p Paths, e *Enrolment, listen string) error {
 	if err := TightenState(p.Dir); err != nil {
 		return err
 	}
-	keyDER, err := x509.MarshalECPrivateKey(e.Key)
+	keyPath, keyPEM, err := machineKeyFile(p, e.Key, e.keyBlob)
 	if err != nil {
 		return err
 	}
@@ -163,13 +173,20 @@ func WriteEnrolment(p Paths, e *Enrolment, listen string) error {
 		return err
 	}
 	files := []fileChange{
-		{path: p.Key, data: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), mode: 0o600},
+		{path: keyPath, data: keyPEM, mode: 0o600},
 		{path: p.Cert, data: e.ChainPEM, mode: 0o600},
 		{path: p.Bundle, data: e.BundlePEM, mode: 0o600},
 		{path: p.CA, data: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.CA.Raw}), mode: 0o600},
 		{path: p.Core, data: append(cfg, '\n'), mode: 0o600},
 		{path: p.Refused, remove: true},
 		{path: p.Revoked, remove: true},
+	}
+	// One machine key: the key of the installation this replaces does not
+	// stay beside the new one (RM-357), in the same transaction.
+	if other := p.Key; keyPath == other {
+		files = append(files, fileChange{path: p.EnclaveKey, remove: true})
+	} else {
+		files = append(files, fileChange{path: other, remove: true})
 	}
 	if len(e.RecoveryKey) > 0 {
 		files = append(files, fileChange{path: p.RecoveryKey, data: e.RecoveryKey, mode: 0o600})

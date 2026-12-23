@@ -70,7 +70,9 @@ type InstallationRevoker struct {
 }
 
 // PrepareInstallationRevoker loads the currently enrolled certificate for a
-// later self-revocation without opening the outbox or changing client state.
+// later self-revocation without opening the outbox. It changes no client
+// state but one: a machine key left over from a move into the hardware store
+// that was cut short is removed, as at every load (loadMachineKey).
 func PrepareInstallationRevoker(paths Paths) (*InstallationRevoker, error) {
 	core, err := ReadCoreConfig(paths)
 	if err != nil {
@@ -80,7 +82,8 @@ func PrepareInstallationRevoker(paths Paths) (*InstallationRevoker, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return nil, fmt.Errorf("%s: core_url %q is not an https URL", paths.Core, core.CoreURL)
 	}
-	cert, err := tls.LoadX509KeyPair(paths.Cert, paths.Key)
+	// The key may be in the hardware store (RM-357), not a file.
+	cert, err := LoadClientCertificate(paths)
 	if err != nil {
 		return nil, fmt.Errorf("loading the current client identity: %w", err)
 	}
