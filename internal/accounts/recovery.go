@@ -92,8 +92,12 @@ func (s *Store) Recover(ctx context.Context, id, origin, csr, nonce string, sign
 			return err
 		}
 		var public []byte
+		// The challenge row is locked, not the key's (RM-355): a lock on the
+		// key needs UPDATE on device_recovery, which the core's role does not
+		// hold, so a pinned key cannot be changed through it. The installation
+		// row is already locked above, which is what serialises two recoveries.
 		err = tx.QueryRow(ctx, `SELECT d.public_key FROM innsegl_auth.device_recovery d JOIN innsegl_auth.device_recovery_challenges c USING(installation_id)
-   WHERE d.installation_id=$1 AND d.revoked_at IS NULL AND c.challenge_hash=$2 AND c.origin=$3 AND c.csr=$4 AND c.expires_at>clock_timestamp() AND c.consumed_at IS NULL FOR UPDATE OF d,c`, id, hash[:], origin, csr).Scan(&public)
+   WHERE d.installation_id=$1 AND d.revoked_at IS NULL AND c.challenge_hash=$2 AND c.origin=$3 AND c.csr=$4 AND c.expires_at>clock_timestamp() AND c.consumed_at IS NULL FOR UPDATE OF c`, id, hash[:], origin, csr).Scan(&public)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
