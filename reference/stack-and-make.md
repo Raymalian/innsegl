@@ -24,6 +24,7 @@ Every target with a `##` help line:
 | `make test-ids` | every test id in the code has a row in doc 07 (local only) |
 | `make install-hooks` | set `core.hooksPath` so a commit tracking a local-only spec is refused |
 | `make dev-stack` | mark this checkout's stack as a DEVELOPMENT stack, once |
+| `make version-skew OLD=<commit>` | run this commit's client against the core of commit `OLD`, and the reverse, each on a development stack of its own (`scripts/version-skew.sh`). It refuses when a development stack is already up, and removes what it started. Exit 0 both passed, 1 one failed, 2 it could not run |
 | `make innsegl-trust-volumes` | create the trust volumes (`deploy/compose/trust-volumes.sh ensure`) |
 | `make start` | bring everything up, ready to sign; picks a free Rekor port; prints the setup link |
 | `make innsegl-up-here` | the stack, built from this working tree |

@@ -33,7 +33,7 @@ RELEASE_BINARY := $(or $(INNSEGL_RELEASE_DIR),/usr/local/libexec/innsegl)/innseg
         innsegl-stack-clean innsegl-up-here verify-branch \
         install-hooks \
         verify-branch-selftest start backup-freshness update innsegl-here-services link clean \
-        image-bundle dev-stack stack-announce innsegl-ledger-lease innsegl-freeze innsegl-thaw
+        image-bundle dev-stack version-skew stack-announce innsegl-ledger-lease innsegl-freeze innsegl-thaw
 
 all: build test lint
 
@@ -191,6 +191,11 @@ GUARD             := scripts/teardown-guard.sh
 # service carries the label, and no line here runs a bare `docker compose up`.
 # ---------------------------------------------------------------------------
 COMPOSE_UP        := scripts/compose-up.py
+
+## version-skew: run this commit's client against the core of commit OLD, and
+##   the reverse, each on a development stack of its own (OPS-236)
+version-skew:
+	@scripts/version-skew.sh $(OLD)
 
 ## dev-stack: mark this repository's stack as a DEVELOPMENT stack, once
 ##   (its own names, its own trust root, loopback only; ADR-0072)

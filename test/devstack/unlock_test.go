@@ -5,6 +5,7 @@ package devstack
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -163,6 +164,7 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 		t.Error("the machine key is in hardware and the client's other secrets are not sealed")
 	}
 	theSessionHearsOfTheDifferenceOnce(t, bin, home, listen, clientSource)
+	theClientRenews(t, paths)
 	// A store unsealed at its init, or last unlocked by a core older than
 	// the reseal, has no commitment to its material, and the custodian
 	// refuses a reseal until one sealed-store unlock writes it (ADR-0082
@@ -367,4 +369,28 @@ func theSessionHearsOfTheDifferenceOnce(t *testing.T, bin, home, listen, clientS
 	if again := run(event, "hook", "session"); again != "" {
 		t.Errorf("the hook said it twice: %q", again)
 	}
+}
+
+// theClientRenews is the renewal a running client makes at its
+// certificate's half-life, asked for now: the call that keeps a machine
+// connected, and so the one that must work between a client and a core of
+// different versions (OPS-236).
+func theClientRenews(t *testing.T, paths client.Paths) {
+	t.Helper()
+	srv, err := client.NewServer(paths, io.Discard)
+	if err != nil {
+		t.Fatalf("opening the client's enrolment: %v", err)
+	}
+	before := srv.Leaf().SerialNumber
+	srv.Now = func() time.Time { return srv.RenewAt().Add(time.Second) }
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	renewed, err := srv.MaybeRenew(ctx)
+	if err != nil || !renewed {
+		t.Fatalf("renewing the certificate: renewed=%v, %v", renewed, err)
+	}
+	if srv.Leaf().SerialNumber.Cmp(before) == 0 {
+		t.Fatal("the renewal answered with the certificate the client already had")
+	}
+	t.Logf("the client renewed: certificate until %s", srv.Leaf().NotAfter.UTC().Format(time.RFC3339))
 }
