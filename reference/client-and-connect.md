@@ -201,7 +201,9 @@ Under `~/.innsegl/client/` (`internal/client/files.go:50`):
 
 | File | Holds |
 |---|---|
-| `key.pem`, `cert.pem`, `bundle.pem` | the machine's key, certificate and trust bundle |
+| `key.se` | macOS: the Secure Enclave's handle to the machine key (below), 0600 |
+| `key.pem` | the machine key as a file, 0600: Linux, a macOS build without cgo, or a Mac not yet renewed since the key moved to the Enclave |
+| `cert.pem`, `bundle.pem` | the machine's certificate and trust bundle |
 | `gateway-ca.pem` | the core's gateway CA |
 | `core.json` | core URL, installation id, listen address, provider URL |
 | `revoked` | present when the core revoked this installation |
@@ -276,6 +278,57 @@ harness's traffic; on the CLI socket, `GET /_client/status` and
 `/_core/unrouted-session`.
 
 The certificate is renewed at half-life.
+
+### The machine key
+
+The machine key signs every TLS handshake to the core and seals every
+journal entry. `GET /_client/status` says where it is: `"machine_key":
+"secure-enclave"` or `"file"`.
+
+**On macOS it is in the Secure Enclave.** `innsegl connect` generates a
+P-256 key there that cannot be exported. On disk is only `key.se`, the
+Enclave's wrapped handle to the key. Only this Mac's Enclave can use it, so
+copying the file copies nothing usable. `--disconnect` deletes the folder,
+and with it the only handle: the key is gone.
+
+- **No Touch ID per use.** The client service runs unattended and signs a
+  handshake for every connection to the core; a prompt each time would stop
+  recording. The key is usable after the first unlock since boot and never
+  on another device.
+- **No keychain item, no entitlement.** The key is not stored in a keychain,
+  so the binary needs no keychain entitlement or provisioning profile. The
+  Developer ID signature that `make build` adds (`scripts/codesign-cli.sh`)
+  is enough, and so is an unsigned build.
+- **It needs cgo.** `make build` on a Mac uses cgo. A macOS build without cgo
+  (`CGO_ENABLED=0`, as the release workflow cross-compiles) has no Enclave
+  support: it enrols with a file key, and refuses to start on a machine whose
+  key is already in the Enclave, saying to build with `make build`.
+- A Mac with no Secure Enclave (an Intel Mac without a T2 chip) keeps a file
+  key.
+
+**On Linux it is a file**, `key.pem`, 0600 in a 0700 folder. The service
+refuses a key file that group or other can read. A TPM is not used.
+
+**A Mac enrolled before this moves by itself.** At the next renewal (half the
+certificate's life, about 6 hours) the service makes a new key in the
+Enclave, asks the core for a certificate for it, writes `key.se` and the new
+certificate, then overwrites and deletes `key.pem`. Its log says
+`the machine key is now in the Secure Enclave`.
+Nothing changes for the operator, and the core needs no change: it renews
+whatever key the request is from, for the same installation.
+
+- If the renewal fails, the file key stays in use and the next try moves it.
+- A certificate got back by device recovery is for the key in use: a
+  recovery moves nothing, and the next ordinary renewal does.
+- An enrolment written over an earlier one leaves one machine key: the other
+  kind's file is removed in the same step.
+- While the outbox holds journal entries sealed by the file key, the move
+  waits: the core checks each entry against the certificate the delivery
+  presents. The log says so; the key moves at a renewal after they are
+  delivered.
+- A move cut short is finished at the next start: the service uses whichever
+  key the certificate names and removes the other.
+- On an SSD, overwriting `key.pem` does not guarantee its old blocks are gone.
 
 ### Sessions that bypass innsegl
 
@@ -418,6 +471,16 @@ terminal, changes nothing: the command says so and exits 24.
   sudo line, a changed build refused, nothing run without a terminal);
   `scripts/client-restart-selftest.sh` (OPS-170h, PROPOSED: the installed
   copy of this build counts as it)
+- `internal/client/machinekey_test.go` (CLI-056 to CLI-058, PROPOSED: a
+  0600 file key where there is no Enclave, and a group-readable one refused;
+  on a Mac the key in the Secure Enclave, reloaded from its handle, signing
+  the mutual TLS handshake and journal entries; a file key moved into the
+  Enclave at renewal, held back by waiting journal entries, finished after a
+  crash, the old file overwritten). CLI-057 and the Enclave half of CLI-058
+  are in `machinekey_darwin_test.go`, built only on a Mac with cgo.
+- `internal/client/machinekeyparts_test.go` (CLI-059, PROPOSED:
+  `--disconnect` revokes with a key in the hardware store; an enrolment
+  written over another leaves one machine key)
 - `internal/client/settingshooks_test.go` (CLI-034, CLI-035, CLI-036,
   PROPOSED: connect replaces stale innsegl hook entries and keeps foreign
   ones; disconnect removes every innsegl entry; the administrator command

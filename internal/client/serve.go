@@ -60,10 +60,12 @@ type Server struct {
 	// Now is the clock renewal decisions read; tests replace it.
 	Now func() time.Time
 
-	paths         Paths
-	core          CoreConfig
-	target        *url.URL
-	key           *ecdsa.PrivateKey
+	paths  Paths
+	core   CoreConfig
+	target *url.URL
+	// key is the machine key; renewMu guards replacing it (RM-357).
+	key           MachineKey
+	hardware      atomic.Bool
 	cert          atomic.Pointer[tls.Certificate]
 	revoked       atomic.Bool
 	transport     *http.Transport
@@ -151,13 +153,15 @@ func NewServerWith(paths Paths, logw io.Writer, opts ServerOptions) (*Server, er
 	if err != nil || target.Scheme != "https" {
 		return nil, fmt.Errorf("%s: core_url %q is not an https URL", paths.Core, core.CoreURL)
 	}
-	key, err := loadKey(paths.Key)
-	if err != nil {
-		return nil, fmt.Errorf("reading the client key: %w", err)
-	}
 	chain, err := loadCerts(paths.Cert)
 	if err != nil {
 		return nil, fmt.Errorf("reading the client certificate: %w", err)
+	}
+	// The key the certificate names: the Enclave's or the file's, and a
+	// move into the Enclave cut short is finished here (RM-357).
+	key, err := loadMachineKey(paths, chain[0].PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("reading the client key: %w", err)
 	}
 	cas, err := loadCerts(paths.CA)
 	if err != nil {
@@ -180,6 +184,7 @@ func NewServerWith(paths Paths, logw io.Writer, opts ServerOptions) (*Server, er
 		outboxKick: make(chan struct{}, 1), bypassed: newSeenSet(DefaultMaxStatements),
 		unrecorded: newSeenSet(DefaultMaxStatements), awaited: newSeenSet(DefaultMaxStatements),
 	}
+	s.hardware.Store(key.Hardware())
 	if s.providerClient == nil {
 		s.providerClient = &http.Client{Transport: providerTransport()}
 	}
@@ -370,9 +375,12 @@ func (s *Server) logStatementRefusal(req *http.Request, status int) {
 		"its model requests are forwarded, unrecorded where the core cannot record them", session, status, class)
 }
 
-func (s *Server) setCert(chain []*x509.Certificate) error {
+func (s *Server) setCert(chain []*x509.Certificate) error { return s.setCertFor(s.key, chain) }
+
+// setCertFor presents chain, whose leaf must be key's, from now on.
+func (s *Server) setCertFor(key MachineKey, chain []*x509.Certificate) error {
 	pub, ok := chain[0].PublicKey.(*ecdsa.PublicKey)
-	if !ok || !pub.Equal(&s.key.PublicKey) {
+	if !ok || !pub.Equal(key.Public()) {
 		return errors.New("the client certificate is not for the client key")
 	}
 	if len(chain[0].URIs) != 1 {
@@ -382,7 +390,7 @@ func (s *Server) setCert(chain []*x509.Certificate) error {
 	for i, c := range chain {
 		ders[i] = c.Raw
 	}
-	s.cert.Store(&tls.Certificate{Certificate: ders, PrivateKey: s.key, Leaf: chain[0]})
+	s.cert.Store(&tls.Certificate{Certificate: ders, PrivateKey: key, Leaf: chain[0]})
 	return nil
 }
 
@@ -536,6 +544,9 @@ type Status struct {
 	// Version is the build this service runs, so `innsegl doctor` can tell
 	// a service still running an old binary (#588).
 	Version string `json:"version,omitempty"`
+	// MachineKey is where the machine key is held (RM-357):
+	// MachineKeyEnclave or MachineKeyFile.
+	MachineKey string `json:"machine_key,omitempty"`
 }
 
 // countRecorded notes one answer of the core to a model request.
@@ -566,7 +577,10 @@ func (s *Server) Status(ctx context.Context) Status {
 	st := Status{
 		InstallationID: s.core.InstallationID, CoreURL: s.core.CoreURL,
 		CertificateExpiresAt: s.Leaf().NotAfter, RenewAt: s.RenewAt(), CredentialRefused: s.revoked.Load(),
-		Outbox: s.outbox.status(), Version: version.String(),
+		Outbox: s.outbox.status(), Version: version.String(), MachineKey: MachineKeyFile,
+	}
+	if s.hardware.Load() {
+		st.MachineKey = MachineKeyEnclave
 	}
 	st.Recovery = s.recovery.Load()
 	st.Recorded = s.recordedCounts()
@@ -624,6 +638,8 @@ func (s *Server) maybeRenewLocked(ctx context.Context) (bool, error) {
 	s.recovery.Store(&state)
 	var got issued
 	var err error
+	var moving MachineKey
+	var handle []byte
 	authRequired := false
 	_, keyErr := os.Stat(s.recoveryKeyPath())
 	if s.revoked.Load() || (!attempt.Before(s.Leaf().NotAfter) && keyErr == nil) {
@@ -633,15 +649,23 @@ func (s *Server) maybeRenewLocked(ctx context.Context) (bool, error) {
 			s.recordCredentialRefusal(attempt)
 		}
 	} else {
+		// A file key moves into the hardware store at this renewal
+		// (RM-357): the request comes from a new key there.
+		key := s.key
+		if k, h := s.newHardwareKey(); k != nil {
+			key, moving, handle = k, k, h
+		}
 		uri := s.Leaf().URIs[0]
 		var csr string
-		csr, err = newCSR(s.key, uri)
+		csr, err = newCSR(key, uri)
 		if err == nil {
 			c := &http.Client{Transport: s.transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			got, err = requestCertificate(ctx, c, strings.TrimSuffix(s.core.CoreURL, "/")+RenewPath, map[string]string{"csr": csr}, s.key, uri)
+			got, err = requestCertificate(ctx, c, strings.TrimSuffix(s.core.CoreURL, "/")+RenewPath, map[string]string{"csr": csr}, key, uri)
 		}
 		if errors.Is(err, errStatus401) {
 			s.recordCredentialRefusal(attempt)
+			// A recovery answers for the key in use: nothing moves.
+			moving, handle = nil, nil
 			got, err = s.recoverCertificate(ctx)
 			authRequired = keyErr != nil || errors.Is(err, ErrCredentialRefused)
 			if err != nil {
@@ -651,7 +675,11 @@ func (s *Server) maybeRenewLocked(ctx context.Context) (bool, error) {
 			err = s.validateRenewed(got)
 		}
 	}
-	if err == nil {
+	switch {
+	case err != nil:
+	case moving != nil:
+		err = s.commitMovedKey(moving, handle, got)
+	default:
 		err = s.activateRenewed(got)
 	}
 	if err == nil {
@@ -693,6 +721,76 @@ func (s *Server) recordCredentialRefusal(attempt time.Time) {
 	if err := writeFileAtomic(s.paths.Refused, []byte(attempt.UTC().Format(time.RFC3339)+"\n"), 0600); err != nil {
 		s.log.Printf("recording credential refusal: %v", err)
 	}
+}
+
+// newHardwareKey is a new key in the hardware store and its handle when the
+// machine key is still a file and can move now; nil otherwise. A journal
+// entry still held under the file key holds the move back: the core opens an
+// entry under the certificate its delivery presents, so it would refuse it.
+func (s *Server) newHardwareKey() (MachineKey, []byte) {
+	if s.key.Hardware() || hardwareVault == nil {
+		return nil, nil
+	}
+	if s.outbox.exchangesHeld() {
+		s.log.Printf("the machine key stays a file at this renewal: journal entries sealed by it wait for the core; "+
+			"it moves into the %s at a renewal after they are delivered", hardwareVault.name())
+		return nil, nil
+	}
+	key, handle, err := hardwareVault.generate()
+	if err != nil {
+		s.log.Printf("the machine key stays a file: %v", err)
+		return nil, nil
+	}
+	return key, handle
+}
+
+// commitMovedKey makes key, new in the hardware store, the machine key with
+// its new certificate got. The handle and the certificate are written as one
+// set, with the refusal markers removed, as a renewal does; then the swap;
+// then key.pem is shredded (a start that finds key.pem beside the new
+// certificate finishes that). Deliveries wait meanwhile, and the outbox seals
+// with the new key from the swap on. If an entry was sealed by the file key
+// while the certificate was requested, nothing is committed: the file key
+// stays in use under its still-valid certificate and the renewal is tried
+// again. The trust bundle is kept, as in every renewal.
+func (s *Server) commitMovedKey(key MachineKey, handle []byte, got issued) error {
+	s.deliverMu.Lock()
+	defer s.deliverMu.Unlock()
+	err := s.outbox.rekey(key, func() error {
+		path, data, err := machineKeyFile(s.paths, key, handle)
+		if err != nil {
+			return err
+		}
+		// The pair is checked and made before a file is touched; a failed
+		// write puts the certificate in use back.
+		before := s.cert.Load()
+		if err = s.setCertFor(key, got.Chain); err != nil {
+			return err
+		}
+		err = writeFilesTransaction([]fileChange{
+			{path: path, data: data, mode: 0o600},
+			{path: s.paths.Cert, data: got.ChainPEM, mode: 0o600},
+			{path: s.paths.Refused, remove: true},
+			{path: s.paths.Revoked, remove: true},
+		}, os.Rename)
+		if err != nil && !errors.Is(err, ErrEnrolmentCommitted) {
+			s.cert.Store(before)
+			return fmt.Errorf("writing the machine key's handle and its certificate: %w", err)
+		}
+		s.key = key
+		s.hardware.Store(true)
+		s.revoked.Store(false)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("the machine key stays a file at this renewal: %w", err)
+	}
+	if err = shredFile(s.paths.Key); err != nil {
+		s.log.Printf("removing %s after the key moved: %v; the next start removes it", s.paths.Key, err)
+	}
+	s.transport.CloseIdleConnections()
+	s.log.Printf("the machine key is now in the %s; %s is removed", hardwareVault.name(), s.paths.Key)
+	return nil
 }
 
 // RunRenewal renews at each half-life and retries failed renewal or recovery

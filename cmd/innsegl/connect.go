@@ -913,6 +913,11 @@ func connectEnrol(ctx context.Context, f connectFlags, positional []string, stdo
 	if archivedOutbox != "" {
 		fprintf(stdout, "innsegl connect: prior installation outbox preserved at %s; it will not be replayed under the replacement identity\n", archivedOutbox)
 	}
+	if enrolment.Key.Hardware() {
+		fprintf(stdout, "innsegl connect: the machine key is in the Secure Enclave; it cannot be copied off this Mac\n")
+	} else {
+		fprintf(stdout, "innsegl connect: the machine key is %s (0600)\n", paths.Key)
+	}
 
 	// RM-329: the settings name the proxy CA; it exists before they do.
 	if err = client.EnsureProxyCA(paths, deps.uid, false); err != nil {
