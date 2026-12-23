@@ -92,7 +92,11 @@ func recoveryJSON(ctx context.Context, c *http.Client, endpoint string, body any
 
 func (s *Server) ensureRecoveryKey(ctx context.Context) (ed25519.PrivateKey, error) {
 	path := s.recoveryKeyPath()
-	raw, err := os.ReadFile(path)
+	raw, err := readSecret(s.paths, path)
+	if errors.Is(err, errSealedElsewhere) {
+		// Sealed on another machine: the proof does not travel (ADR-0100).
+		return nil, fmt.Errorf("the device proof cannot be opened on this machine; account-owner recovery required: %w", err)
+	}
 	if err == nil {
 		if len(raw) != ed25519.PrivateKeySize {
 			return nil, errors.New("invalid device proof; account-owner recovery required")
@@ -116,7 +120,7 @@ func (s *Server) ensureRecoveryKey(ctx context.Context) (ed25519.PrivateKey, err
 		if err != nil {
 			return nil, err
 		}
-		if err := writeFileAtomic(path, raw, 0600); err != nil {
+		if err := writeFileAtomic(path, sealedOrPlain(s.paths, raw), 0600); err != nil {
 			return nil, err
 		}
 	}

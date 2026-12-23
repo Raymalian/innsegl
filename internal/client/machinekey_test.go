@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -25,7 +28,57 @@ import (
 // fakeVault stands in for the Secure Enclave on every platform: its "blob"
 // is a software key, so the renewal migration is tested where there is no
 // Enclave. The real Enclave is CLI-057.
-type fakeVault struct{ refuse bool }
+type fakeVault struct {
+	refuse bool
+	// machine stands for the one Mac whose Enclave it is: what one machine
+	// seals, another cannot open.
+	machine string
+}
+
+type fakeSealKey struct{ aead cipher.AEAD }
+
+func (k fakeSealKey) seal(plain []byte) ([]byte, error) {
+	nonce := make([]byte, k.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return k.aead.Seal(nonce, nonce, plain, nil), nil
+}
+
+func (k fakeSealKey) open(sealed []byte) ([]byte, error) {
+	n := k.aead.NonceSize()
+	if len(sealed) < n {
+		return nil, errors.New("the test vault: too short to be sealed")
+	}
+	return k.aead.Open(nil, sealed[:n], sealed[n:], nil)
+}
+
+func (v fakeVault) sealKeyOf(handle []byte) (sealKey, error) {
+	sum := sha256.Sum256(append([]byte(v.machine+"|"), handle...))
+	block, err := aes.NewCipher(sum[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return fakeSealKey{aead}, nil
+}
+
+func (v fakeVault) newSealKey() (sealKey, []byte, error) {
+	if v.refuse {
+		return nil, nil, errors.New("the test vault refuses")
+	}
+	handle := make([]byte, 16)
+	if _, err := rand.Read(handle); err != nil {
+		return nil, nil, err
+	}
+	k, err := v.sealKeyOf(handle)
+	return k, handle, err
+}
+
+func (v fakeVault) loadSealKey(handle []byte) (sealKey, error) { return v.sealKeyOf(handle) }
 
 type fakeHardwareKey struct{ *ecdsa.PrivateKey }
 

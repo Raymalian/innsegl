@@ -197,9 +197,13 @@ func NewServerWith(paths Paths, logw io.Writer, opts ServerOptions) (*Server, er
 	if err = s.setCert(chain); err != nil {
 		return nil, err
 	}
-	if s.proxyCA, err = loadOrCreateProxyCA(paths.ProxyCA, paths.ProxyCAKey); err != nil {
+	if s.proxyCA, err = s.loadProxyCA(); err != nil {
 		return nil, err
 	}
+	// ADR-0100: the device proof and the proxy CA's key are kept sealed
+	// by the hardware store, where there is one.
+	s.keepSealed("the proxy CA's key", paths.ProxyCAKey)
+	s.keepSealed("the device proof", s.recoveryKeyPath())
 	s.initProxy()
 	outboxDir := paths.Outbox
 	if outboxDir == "" {
@@ -547,6 +551,9 @@ type Status struct {
 	// MachineKey is where the machine key is held (RM-357):
 	// MachineKeyEnclave or MachineKeyFile.
 	MachineKey string `json:"machine_key,omitempty"`
+	// SecretsSealed is true when the device proof and the proxy CA's key
+	// on disk are both sealed by the hardware store (ADR-0100).
+	SecretsSealed bool `json:"secrets_sealed"`
 }
 
 // countRecorded notes one answer of the core to a model request.
@@ -582,6 +589,7 @@ func (s *Server) Status(ctx context.Context) Status {
 	if s.hardware.Load() {
 		st.MachineKey = MachineKeyEnclave
 	}
+	st.SecretsSealed = fileSealed(s.recoveryKeyPath()) && fileSealed(s.paths.ProxyCAKey)
 	st.Recovery = s.recovery.Load()
 	st.Recorded = s.recordedCounts()
 	st.Unrouted = s.unroutedFindings()

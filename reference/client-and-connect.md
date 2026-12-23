@@ -208,7 +208,9 @@ Under `~/.innsegl/client/` (`internal/client/files.go:50`):
 | `core.json` | core URL, installation id, listen address, provider URL |
 | `revoked` | present when the core revoked this installation |
 | `outbox/` | the signed client journal, for what the core could not record (ADR-0068) |
-| `proxy-ca.pem`, `proxy-ca-key.pem` | the local proxy CA |
+| `recovery-key` | the device proof for certificate recovery, 0600; sealed on macOS (below) |
+| `seal.se` | macOS: the Secure Enclave's handle to the key that seals `recovery-key` and `proxy-ca-key.pem`, 0600 |
+| `proxy-ca.pem`, `proxy-ca-key.pem` | the local proxy CA; its key sealed on macOS (below) |
 | `session-processes.json` | the harness process of each watched session |
 | `client.sock` | the CLI socket (0600; the folder is 0700): the CLI's calls to the core, and the service's status (below) |
 | `unrouted-sessions.json` | sessions whose model traffic bypassed innsegl (below) |
@@ -329,6 +331,32 @@ whatever key the request is from, for the same installation.
 - A move cut short is finished at the next start: the service uses whichever
   key the certificate names and removes the other.
 - On an SSD, overwriting `key.pem` does not guarantee its old blocks are gone.
+
+### Sealed secrets
+
+Two more files in the folder are worth as much as the key: `recovery-key`,
+which alone gets a certificate for the installation from the core, and
+`proxy-ca-key.pem`. On macOS the client service keeps both sealed by a
+second Secure Enclave key (ADR-0100). `seal.se` is the Enclave's handle to
+it. A sealed file opens only on the Mac that sealed it. `GET /_client/status`
+says `"secrets_sealed": true` when both are.
+
+- **An enrolled Mac moves by itself.** The service seals both files when it
+  starts. A new enrolment writes `recovery-key` sealed.
+- **The secrets do not change.** The device proof is the one the core holds;
+  the proxy CA is the one running sessions trust. Nothing restarts.
+- **If the Enclave refuses**, the plain file stays in use and the log says
+  `stays a plain file`. The service starts either way.
+- **On another Mac, or after a restore onto other hardware:** recovery is
+  refused with `account-owner recovery required`, and the service makes a
+  new proxy CA and logs to restart running Claude Code sessions. Enrol the
+  machine again.
+- **What it does not stop:** a program running as you on the same Mac can ask
+  the Enclave to open a sealed file. There is no Touch ID per use, because
+  the service runs unattended.
+- **A backup made before sealing** still holds the plain files. A fresh
+  enrolment replaces the device proof.
+- On Linux both stay private files, 0600.
 
 ### Sessions that bypass innsegl
 
@@ -481,6 +509,12 @@ terminal, changes nothing: the command says so and exits 24.
 - `internal/client/machinekeyparts_test.go` (CLI-059, PROPOSED:
   `--disconnect` revokes with a key in the hardware store; an enrolment
   written over another leaves one machine key)
+- `internal/client/sealed_test.go` (CLI-061, PROPOSED: the service seals
+  the device proof and the proxy CA's key and still uses them; a new
+  enrolment writes the proof sealed; another machine opens neither; no
+  store, or one that refuses, leaves private files; `connect` leaves a
+  sealed proxy CA alone). The Secure Enclave half is in
+  `machinekey_darwin_test.go`.
 - `internal/client/settingshooks_test.go` (CLI-034, CLI-035, CLI-036,
   PROPOSED: connect replaces stale innsegl hook entries and keeps foreign
   ones; disconnect removes every innsegl entry; the administrator command

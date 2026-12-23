@@ -34,10 +34,14 @@ type Paths struct {
 	// machine key (RM-357), 0600. It is not a private key: only this Mac's
 	// Enclave can use it, and nothing can export the key from it.
 	EnclaveKey string
-	Cert       string // the client certificate chain, leaf first
-	Bundle     string // the deployment's trust bundle
-	CA         string // the core's own CA, the only root the client trusts for the core
-	Core       string // core.json
+	// SealKey is the hardware store's handle to the key that seals the
+	// device proof and the proxy CA's key (sealed.go), 0600. Like
+	// EnclaveKey it is not a private key.
+	SealKey string
+	Cert    string // the client certificate chain, leaf first
+	Bundle  string // the deployment's trust bundle
+	CA      string // the core's own CA, the only root the client trusts for the core
+	Core    string // core.json
 	// Revoked exists once the core has refused a renewal.
 	Revoked string
 	// Refused records that the core did not accept this certificate. Unlike
@@ -72,6 +76,7 @@ func ClientPaths(home string) Paths {
 		Dir:         dir,
 		Key:         filepath.Join(dir, "key.pem"),
 		EnclaveKey:  filepath.Join(dir, "key.se"),
+		SealKey:     filepath.Join(dir, "seal.se"),
 		RecoveryKey: filepath.Join(dir, "recovery-key"),
 		Cert:        filepath.Join(dir, "cert.pem"),
 		Bundle:      filepath.Join(dir, "bundle.pem"),
@@ -189,7 +194,8 @@ func WriteEnrolment(p Paths, e *Enrolment, listen string) error {
 		files = append(files, fileChange{path: other, remove: true})
 	}
 	if len(e.RecoveryKey) > 0 {
-		files = append(files, fileChange{path: p.RecoveryKey, data: e.RecoveryKey, mode: 0o600})
+		// ADR-0100: sealed as it is written, where it can be.
+		files = append(files, fileChange{path: p.RecoveryKey, data: sealedOrPlain(p, e.RecoveryKey), mode: 0o600})
 	} else if p.RecoveryKey != "" {
 		files = append(files, fileChange{path: p.RecoveryKey, remove: true})
 	}

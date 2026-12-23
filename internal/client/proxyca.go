@@ -50,7 +50,11 @@ type proxyCA struct {
 // loadOrCreateProxyCA reads the CA at certPath and keyPath, or creates it
 // there (the certificate 0644, for NODE_EXTRA_CA_CERTS; the key 0600) when
 // neither exists.
-func loadOrCreateProxyCA(certPath, keyPath string) (*proxyCA, error) {
+//
+// The key may be sealed by the hardware store (sealed.go): paths says where
+// the sealing key's handle is.
+func loadOrCreateProxyCA(paths Paths) (*proxyCA, error) {
+	certPath, keyPath := paths.ProxyCA, paths.ProxyCAKey
 	_, certErr := os.Stat(certPath)
 	_, keyErr := os.Stat(keyPath)
 	if errors.Is(certErr, fs.ErrNotExist) && errors.Is(keyErr, fs.ErrNotExist) {
@@ -60,7 +64,7 @@ func loadOrCreateProxyCA(certPath, keyPath string) (*proxyCA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the proxy CA: %w", err)
 	}
-	key, err := loadKey(keyPath)
+	key, err := loadSealedKey(paths, keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading the proxy CA key: %w", err)
 	}
@@ -174,7 +178,18 @@ func proxySerial() (*big.Int, error) {
 // uid (sudo): the files are then given to uid, so the client service, which
 // runs as uid, can read its key.
 func EnsureProxyCA(paths Paths, uid int, owned bool) error {
-	if _, err := loadOrCreateProxyCA(paths.ProxyCA, paths.ProxyCAKey); err != nil {
+	// A sealed key is the running service's, and only the user's own
+	// hardware store opens it: connect, which can run as root, leaves a CA
+	// with a sealed key alone.
+	if data, err := os.ReadFile(paths.ProxyCAKey); err == nil {
+		if _, sealed := sealedBytes(data); sealed {
+			if _, cerr := loadCerts(paths.ProxyCA); cerr != nil {
+				return fmt.Errorf("reading the proxy CA: %w", cerr)
+			}
+			return nil
+		}
+	}
+	if _, err := loadOrCreateProxyCA(paths); err != nil {
 		return err
 	}
 	if !owned {
@@ -186,4 +201,24 @@ func EnsureProxyCA(paths Paths, uid int, owned bool) error {
 		}
 	}
 	return nil
+}
+
+// loadProxyCA is the service's proxy CA. One whose key was sealed on
+// another machine cannot be opened and is replaced: this CA is the
+// machine's own, nothing else trusts it, and a service that does not start
+// records nothing. Claude Code reads the CA once, at start, so the log says
+// to restart running sessions.
+func (s *Server) loadProxyCA() (*proxyCA, error) {
+	ca, err := loadOrCreateProxyCA(s.paths)
+	if !errors.Is(err, errSealedElsewhere) {
+		return ca, err
+	}
+	s.log.Printf("the proxy CA's key cannot be opened on this machine (%v): a new proxy CA is made; "+
+		"restart running Claude Code sessions, which trust the old one", err)
+	for _, f := range []string{s.paths.ProxyCA, s.paths.ProxyCAKey} {
+		if rerr := os.Remove(f); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return nil, rerr
+		}
+	}
+	return createProxyCA(s.paths.ProxyCA, s.paths.ProxyCAKey)
 }
