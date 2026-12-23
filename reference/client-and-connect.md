@@ -477,7 +477,7 @@ terminal, changes nothing: the command says so and exits 24.
   the mutual TLS handshake and journal entries; a file key moved into the
   Enclave at renewal, held back by waiting journal entries, finished after a
   crash, the old file overwritten). CLI-057 and the Enclave half of CLI-058
-  run on a Mac with cgo and skip elsewhere, saying why.
+  are in `machinekey_darwin_test.go`, built only on a Mac with cgo.
 - `internal/client/machinekeyparts_test.go` (CLI-059, PROPOSED:
   `--disconnect` revokes with a key in the hardware store; an enrolment
   written over another leaves one machine key)
