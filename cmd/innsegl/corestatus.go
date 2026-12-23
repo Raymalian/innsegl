@@ -28,7 +28,11 @@ const coreStatusPath = "/_core/status"
 
 // coreStatus is the answer of GET /_core/status.
 type coreStatus struct {
-	Version      string           `json:"version"`
+	Version string `json:"version"`
+	// Source is the commit the core's runtime sources last changed in
+	// (version.Source): what a client compares its own with. Absent from a
+	// core older than this, whose version line holds the same commit.
+	Source       string           `json:"source,omitempty"`
 	Components   []coreComponent  `json:"components"`
 	Installation coreInstallation `json:"installation"`
 	// TrustExpiries is when each CA in use expires (ADR-0073), read from the
@@ -103,6 +107,7 @@ func statusHandler(store statusStore, serverCert func() serverCertStatus, log *s
 		}
 		out := coreStatus{
 			Version:    version.String(),
+			Source:     version.Source(),
 			Components: coreReadiness(r.Context()),
 			Installation: coreInstallation{ID: inst.ID, Name: inst.Name, Kind: inst.Kind,
 				Status: inst.Status, Organisation: inst.AccountID, Repos: inst.Repos},

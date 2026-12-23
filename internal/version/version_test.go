@@ -26,3 +26,17 @@ func TestVersionDefaultsToDevInAnUnstampedBuild(t *testing.T) {
 		t.Errorf("Version() = %q, want %q when no -ldflags stamp is applied", Version(), "dev")
 	}
 }
+
+// CLI-062: Source is what a client and a core are compared by. Unstamped,
+// it is the commit, which is "unknown" in an unstamped build.
+func TestCLI062SourceFallsBackToTheCommit(t *testing.T) {
+	for _, c := range []struct{ source, commit, want string }{
+		{"", "unknown", "unknown"},
+		{"", "684ae3cd1f1e", "684ae3cd1f1e"},
+		{"4d75b88a0c11", "65e78e6aaaaa", "4d75b88a0c11"},
+	} {
+		if got := sourceOf(c.source, c.commit); got != c.want {
+			t.Errorf("sourceOf(%q, %q) = %q, want %q", c.source, c.commit, got, c.want)
+		}
+	}
+}

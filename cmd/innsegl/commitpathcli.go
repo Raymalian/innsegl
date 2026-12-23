@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"innsegl.dev/innsegl/internal/client"
 	"innsegl.dev/innsegl/internal/commitpath"
 	"innsegl.dev/innsegl/internal/gateway"
 	"innsegl.dev/innsegl/internal/mcp"
@@ -53,7 +54,15 @@ func hookCommand(args []string, stdout, stderr io.Writer) int {
 				return os.Getenv(key)
 			}
 		}
-		return runHookSession(os.Stdin, stdout, stderr, getenv, postToGateway(getenv))
+		// CLI-062: a session hears once that the client and the core are
+		// built from different code. No home directory: nothing is asked.
+		var ask skewAsker
+		if home, err := os.UserHomeDir(); err == nil {
+			ask = func(ctx context.Context, session string) client.Skew {
+				return client.SkewToTell(ctx, client.ClientPaths(home), session)
+			}
+		}
+		return runHookSessionTelling(os.Stdin, stdout, stderr, getenv, postToGateway(getenv), ask)
 	}
 	if len(args) == 2 && args[0] == "pre-tool-use" && args[1] == "--codex" {
 		return runCodexPreToolUse(os.Stdin, stdout, stderr, os.Getenv)

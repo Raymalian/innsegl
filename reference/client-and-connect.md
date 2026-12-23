@@ -358,6 +358,27 @@ says `"secrets_sealed": true` when both are.
   enrolment replaces the device proof.
 - On Linux both stay private files, 0600.
 
+### A client and a core on different code
+
+The client and the core are updated by separate commands, so one can be
+ahead of the other. They are compared by the last commit that changed the
+runtime's sources: `make build-binary` stamps the client with it and the
+core's image carries it, so a merge commit or a change to documentation
+alone is not a difference.
+
+| Where | What is said |
+|---|---|
+| `innsegl status` | one line, `versions  WARN  this client is built from <commit> and the core from <commit>: run …`. The exit status does not change |
+| a session | the same line, once: shown to the person by the harness, and given to the agent as context so it can say it. Again only when either commit has changed. Never a stop |
+| `GET /_client/status` | `"source"` and `"core_source"` |
+
+The client service reads the core's commit with the status it already
+reads each minute, and the session hook asks the service on its loopback
+address (`POST /_client/skew?session=<id>`). What the hook prints is fixed
+text and two names checked to be commits. Nothing is said when either side
+cannot be known: a build with no stamp, a build from changed files, a core
+that has not answered.
+
 ### Sessions that bypass innsegl
 
 The service never locks the machine down, so a session can reach the
@@ -515,6 +536,13 @@ terminal, changes nothing: the command says so and exits 24.
   store, or one that refuses, leaves private files; `connect` leaves a
   sealed proxy CA alone). The Secure Enclave half is in
   `machinekey_darwin_test.go`.
+- `internal/client/skew_test.go`, `internal/client/skewtell_test.go`,
+  `cmd/innsegl/statusskew_test.go`, `cmd/innsegl/hookskew_test.go`,
+  `test/deploy/clientsource_test.go` (CLI-062, PROPOSED: different code is
+  found and the same code, an unstamped build and an older core are not;
+  `status` warns and still exits 0; the service tells a session once and
+  again when a commit changes; the hook prints the harness's JSON and is
+  silent for subagents; the client build carries the images' commit)
 - `internal/client/settingshooks_test.go` (CLI-034, CLI-035, CLI-036,
   PROPOSED: connect replaces stale innsegl hook entries and keeps foreign
   ones; disconnect removes every innsegl entry; the administrator command

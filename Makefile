@@ -565,6 +565,12 @@ GO_IMAGE_INPUTS := cmd internal migrations go.mod go.sum Dockerfile
 # local and never pushed, so the attestation was read by nothing.
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 GO_IMAGE_COMMIT := $(shell git log -1 --format=%h --abbrev=12 -- $(GO_IMAGE_INPUTS) 2>/dev/null)$(shell git diff --quiet HEAD -- $(GO_IMAGE_INPUTS) 2>/dev/null || echo -dirty)
+# A workstation's build carries the same commit as its source (CLI-062), so
+# `innsegl status` can tell a client and a core built from different code: a
+# client at a merge commit and a core built from the commit before it are the
+# same code. LDFLAGS is defined at the top; this adds to it here, where the
+# commit is known.
+LDFLAGS += -X $(VERSION_PKG).source=$(GO_IMAGE_COMMIT)
 
 # The other two images, stamped the same way (ADR-0070). innsegl-api's image is
 # the runtime plus the built UI, so it carries GO_IMAGE_COMMIT and this one;

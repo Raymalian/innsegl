@@ -84,6 +84,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		local = client.SocketPath(paths)
 	}
 	var unrouted []client.UnroutedSession
+	clientSource := ""
 	if svc, err := localClientStatus(ctx, local); err != nil {
 		line("client service", false, "not answering at "+local+"; start it: "+client.RestartCommand(runtime.GOOS))
 		_, refusedErr := os.Stat(paths.Refused)
@@ -120,6 +121,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 			line("certificate recovery", false, detail)
 		}
 		unrouted = svc.Unrouted
+		clientSource = svc.Source
 	}
 
 	body, err := client.FetchCoreStatus(ctx, paths, local)
@@ -131,6 +133,10 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 			line("core", false, "unreadable status: "+jerr.Error())
 		} else {
 			line("core", true, st.Version)
+			// CLI-062: the service and the core built from different code.
+			if skew := client.CodeDiffers(clientSource, st.Source, st.Version); skew.Differ {
+				fmt.Fprintf(tw, "versions\tWARN\t%s\n", skew.Line())
+			}
 			for _, c := range st.Components {
 				if c.Name == signprobe.ReportName && !c.Up {
 					// RM-339: one line, untabulated, that reads as a
@@ -188,6 +194,7 @@ type localStatus struct {
 	CertificateExpiresAt string                   `json:"certificate_expires_at"`
 	Unrouted             []client.UnroutedSession `json:"unrouted_sessions"`
 	Version              string                   `json:"version"`
+	Source               string                   `json:"source"`
 }
 
 // unroutedLines warns for each session whose model traffic did not pass
