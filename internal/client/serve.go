@@ -106,6 +106,12 @@ type Server struct {
 
 	// signing remembers whether a signing outage was told (RM-339).
 	signing signingWatch
+	// source is this build's source commit; coreSource the core's, as the
+	// signing watch last read it; skewTold which sessions heard of a
+	// difference (CLI-062, skewtell.go).
+	source     string
+	coreSource atomic.Pointer[string]
+	skewTold   skewTold
 
 	// The proxy (RM-329, connectproxy.go).
 	proxyCA     *proxyCA
@@ -176,7 +182,7 @@ func NewServerWith(paths Paths, logw io.Writer, opts ServerOptions) (*Server, er
 		return nil, fmt.Errorf("%s: %w", paths.Core, err)
 	}
 	s := &Server{
-		Now: time.Now, paths: paths, core: core, target: target, key: key,
+		Now: time.Now, paths: paths, core: core, target: target, key: key, source: version.Source(),
 		log:        log.New(logw, "innsegl client: ", log.LstdFlags),
 		statements: newStatementCache(DefaultMaxStatements),
 		provider:   provider, providerClient: opts.ProviderClient,
@@ -425,6 +431,10 @@ func (s *Server) Handler() http.Handler {
 			s.serveStatus(w, r)
 			return
 		}
+		if r.URL.Path == SkewPath {
+			s.serveSkew(w, r)
+			return
+		}
 		if r.URL.Path == CorePassPrefix || strings.HasPrefix(r.URL.Path, CorePassPrefix+"/") {
 			// The CLI's calls go over the socket (#600), never this address.
 			s.serveCorePassGone(w)
@@ -548,6 +558,11 @@ type Status struct {
 	// Version is the build this service runs, so `innsegl doctor` can tell
 	// a service still running an old binary (#588).
 	Version string `json:"version,omitempty"`
+	// Source is the commit this service's runtime sources last changed in
+	// (version.Source), compared with the core's (CodeDiffers).
+	Source string `json:"source,omitempty"`
+	// CoreSource is the core's, as last read; empty until it has answered.
+	CoreSource string `json:"core_source,omitempty"`
 	// MachineKey is where the machine key is held (RM-357):
 	// MachineKeyEnclave or MachineKeyFile.
 	MachineKey string `json:"machine_key,omitempty"`
@@ -584,7 +599,7 @@ func (s *Server) Status(ctx context.Context) Status {
 	st := Status{
 		InstallationID: s.core.InstallationID, CoreURL: s.core.CoreURL,
 		CertificateExpiresAt: s.Leaf().NotAfter, RenewAt: s.RenewAt(), CredentialRefused: s.revoked.Load(),
-		Outbox: s.outbox.status(), Version: version.String(), MachineKey: MachineKeyFile,
+		Outbox: s.outbox.status(), Version: version.String(), Source: s.source, MachineKey: MachineKeyFile,
 	}
 	if s.hardware.Load() {
 		st.MachineKey = MachineKeyEnclave
@@ -595,6 +610,9 @@ func (s *Server) Status(ctx context.Context) Status {
 	st.Unrouted = s.unroutedFindings()
 	st.Signing = s.signing.last.Load()
 	st.CoreReachable = s.reachable(ctx)
+	if cs := s.coreSource.Load(); cs != nil {
+		st.CoreSource = *cs
+	}
 	return st
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -121,7 +122,10 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 
 	// 2. The operator's machine applies it. Its own home, its own client
 	// service on its own port: never the operator's.
-	bin := buildInnsegl(t)
+	// CLI-062: this client says it is built from a commit that is never
+	// the core's, so the run below is a client and a core on different code.
+	const clientSource = "0123456789ab"
+	bin := buildInnsegl(t, clientSource)
 	home := t.TempDir()
 	paths := client.ClientPaths(home)
 	copyFile(t, devIdentity, paths.TrustIdentity)
@@ -158,6 +162,7 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	if e.Key.Hardware() && !cst.SecretsSealed {
 		t.Error("the machine key is in hardware and the client's other secrets are not sealed")
 	}
+	theSessionHearsOfTheDifferenceOnce(t, bin, home, listen, clientSource)
 	// A store unsealed at its init, or last unlocked by a core older than
 	// the reseal, has no commitment to its material, and the custodian
 	// refuses a reseal until one sealed-store unlock writes it (ADR-0082
@@ -300,4 +305,66 @@ func openWith(t *testing.T, ch api.CustodyChallenge, key *prfKey) cacustody.Mate
 		t.Fatalf("the key does not open the sealed material: %v", err)
 	}
 	return m
+}
+
+// theSessionHearsOfTheDifferenceOnce is CLI-062 against the running stack:
+// the client service reads what code the core runs, `innsegl status` warns
+// of the difference, and a session's hook says it once.
+func theSessionHearsOfTheDifferenceOnce(t *testing.T, bin, home, listen, clientSource string) {
+	t.Helper()
+	var st client.Status
+	deadline := time.Now().Add(30 * time.Second)
+	for st.CoreSource == "" && time.Now().Before(deadline) {
+		resp, err := http.Get("http://" + listen + "/_client/status") //nolint:noctx // one local probe
+		if err == nil {
+			if derr := json.NewDecoder(resp.Body).Decode(&st); derr != nil {
+				t.Logf("the client's status: %v", derr)
+			}
+			_ = resp.Body.Close()
+		}
+		if st.CoreSource == "" {
+			time.Sleep(time.Second)
+		}
+	}
+	t.Logf("the client says: source=%q core_source=%q", st.Source, st.CoreSource)
+	if st.Source != clientSource || st.CoreSource == "" {
+		t.Fatalf("the client service knows source %q and core source %q", st.Source, st.CoreSource)
+	}
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "INNSEGL_CORE_URL=http://"+listen, "INNSEGL_CAPTURE_ONLY=1")
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			// status exits by what is down; only what it printed is read.
+			t.Logf("innsegl %s: %v", strings.Join(args, " "), err)
+		}
+		return string(out)
+	}
+	status := run("", "status")
+	var warned string
+	for _, l := range strings.Split(status, "\n") {
+		if strings.HasPrefix(l, "versions") {
+			warned = l
+		}
+	}
+	t.Logf("innsegl status says: %s", warned)
+	if !strings.Contains(warned, "WARN") || !strings.Contains(warned, clientSource) || !strings.Contains(warned, st.CoreSource[:7]) {
+		t.Errorf("innsegl status does not warn of the difference:\n%s", status)
+	}
+	event := `{"session_id":"0b0f1d2e-6f5a-4c1b-9d38-5f2a7c9e4b10","cwd":"` + t.TempDir() + `","hook_event_name":"UserPromptSubmit"}`
+	first := run(event, "hook", "session")
+	t.Logf("the hook prints: %s", strings.TrimSpace(first))
+	var said struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	if err := json.Unmarshal([]byte(first), &said); err != nil || !strings.Contains(said.SystemMessage, clientSource) {
+		t.Errorf("the hook did not say the difference: %q (%v)", first, err)
+	}
+	if again := run(event, "hook", "session"); again != "" {
+		t.Errorf("the hook said it twice: %q", again)
+	}
 }

@@ -29,7 +29,7 @@ make link DIR=<path to a git repository>
 |---|---|---|
 | `innsegl hook pre-tool-use` | the harness, before a Bash tool call | in a linked repository, for a `git commit`, prefixes the command with `INNSEGL_TOOL_USE_ID` and places the signing config inside the git invocation as `-c` options, using this same binary as `gpg.x509.program` |
 | `innsegl hook post-tool-use` | the harness, after every tool call | in a linked repository, on a hosted client: snapshots the working tree as the tool call left it and sends it to the core's mirror (see below) |
-| `innsegl hook session` | the harness, on session start, user prompt, subagent start, cwd change, session end | tells the gateway the session's working directory; at session end, also sends a linked repository's branch to the core's mirror |
+| `innsegl hook session` | the harness, on session start, user prompt, subagent start, cwd change, session end | tells the gateway the session's working directory; at session end, also sends a linked repository's branch to the core's mirror; on session start and user prompt, says once that the client and the core are built from different code ([client-and-connect.md](client-and-connect.md)) |
 | `innsegl git-hook prepare-commit-msg` | git | asks the core for the trailers `Agent-Identity`, `Agent-Run`, `Agent-Task` and writes them into the message |
 | `innsegl git-hook post-commit` | git | after a commit innsegl signed for an agent, sends its branch to the core's mirror (see below); always exits 0 |
 | `innsegl git-hook reference-transaction` | git, on every ref update | in an agent session, refuses a branch update that would add an unsigned commit (see below) |

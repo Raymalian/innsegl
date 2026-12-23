@@ -423,7 +423,10 @@ func (k *prfKey) identity(t *testing.T, salt []byte, p unlockkey.Purpose) *age.X
 // ---------------------------------------------------------------------------
 
 // buildInnsegl builds this checkout's CLI, the one the operator runs.
-func buildInnsegl(t *testing.T) string {
+//
+// The build is stamped as made from the source commit given (CLI-062), as
+// `make build-binary` stamps it.
+func buildInnsegl(t *testing.T, source string) string {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -432,7 +435,8 @@ func buildInnsegl(t *testing.T) string {
 	bin := filepath.Join(t.TempDir(), "innsegl")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/innsegl")
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin,
+		"-ldflags", "-X innsegl.dev/innsegl/internal/version.source="+source, "./cmd/innsegl")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building the CLI: %v\n%s", err, out)

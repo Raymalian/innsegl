@@ -79,8 +79,10 @@ Claude Code reaches the model through it, so this prompt would fail.
 // is where the gateway learns each session's working directory
 // (internal/gateway/workspaceregistry.go).
 //
-// It prints nothing to stdout and exits 0, like `hook pre-tool-use`: the
-// gateway is the gate, not this hook. One exception: before a user turn,
+// It exits 0, like `hook pre-tool-use`: the gateway is the gate, not this
+// hook. It prints nothing to stdout but one thing: the notice that the
+// client and the core are built from different code (CLI-062, tellSkew).
+// One exception to exit 0: before a user turn,
 // when the gateway cannot be reached at all, it stops the prompt (exit 2)
 // with a message saying what is down and how to get out -- the request would
 // fail anyway, with nothing but "connection refused". A gateway that took the
@@ -93,8 +95,19 @@ Claude Code reaches the model through it, so this prompt would fail.
 func runHookSession(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	post func(url string, body []byte) error,
 ) int {
+	return runHookSessionTelling(stdin, stdout, stderr, getenv, post, nil)
+}
+
+// skewAsker answers whether this session is to be told of a difference
+// between the client's code and the core's (client.SkewToTell).
+type skewAsker func(ctx context.Context, session string) client.Skew
+
+// runHookSessionTelling is runHookSession with the question of what to
+// tell the session; nil asks nothing.
+func runHookSessionTelling(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
+	post func(url string, body []byte) error, ask skewAsker,
+) int {
 	captureOnly := getenv("INNSEGL_CAPTURE_ONLY") == "1"
-	_ = stdout // never written: a hook's stdout can be read as instructions
 	ctx, cancel := context.WithTimeout(context.Background(), sessionHookTimeout)
 	defer cancel()
 	var in struct {
@@ -194,7 +207,33 @@ func runHookSession(stdin io.Reader, stdout, stderr io.Writer, getenv func(strin
 	default:
 		fmt.Fprintf(stderr, "innsegl hook session: stating the working directory: %v\n", err)
 	}
+	if ask != nil && in.AgentID == "" && (in.HookEventName == "SessionStart" || in.HookEventName == "UserPromptSubmit") {
+		tellSkew(stdout, stderr, in.HookEventName, ask(ctx, in.SessionID))
+	}
 	return exitOK
+}
+
+// tellSkew prints, for a session that is to hear it, that the client and
+// the core are built from different code: the harness's hook output, a
+// message it shows the person and the same line as context, so the agent
+// can say it. A hook's stdout is read by the model, so what is printed is
+// fixed text around two names checked to be commits (client.Skew.Line),
+// and nothing a core, a file or a prompt chose.
+func tellSkew(stdout, stderr io.Writer, event string, skew client.Skew) {
+	line := skew.Line()
+	if line == "" {
+		return
+	}
+	out := map[string]any{
+		"systemMessage": "innsegl: " + line,
+		"hookSpecificOutput": map[string]string{
+			"hookEventName":     event,
+			"additionalContext": "innsegl, a notice for the user of this session, to pass on once: " + line,
+		},
+	}
+	if err := json.NewEncoder(stdout).Encode(out); err != nil {
+		fmt.Fprintf(stderr, "innsegl hook session: saying the version difference: %v\n", err)
+	}
 }
 
 // isTimeout reports whether err is the gateway taking too long rather than

@@ -109,6 +109,8 @@ func (s *Server) signingState(ctx context.Context) (up bool, detail string, ok b
 		return false, "", false
 	}
 	var st struct {
+		Version    string `json:"version"`
+		Source     string `json:"source"`
 		Components []struct {
 			Name   string `json:"name"`
 			Up     bool   `json:"up"`
@@ -118,6 +120,9 @@ func (s *Server) signingState(ctx context.Context) (up bool, detail string, ok b
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st); err != nil {
 		return false, "", false
 	}
+	// CLI-062: the same answer says what code the core runs. A core too old
+	// to name its source has the commit in its version line.
+	s.coreSource.Store(new(coreSourceOf(st.Source, st.Version)))
 	for _, c := range st.Components {
 		if c.Name == signprobe.ReportName {
 			return c.Up, c.Detail, true
