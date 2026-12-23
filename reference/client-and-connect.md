@@ -379,6 +379,14 @@ text and two names checked to be commits. Nothing is said when either side
 cannot be known: a build with no stamp, a build from changed files, a core
 that has not answered.
 
+That the two still work together is tested on every change:
+`scripts/version-skew.sh <previous-commit>` (`make version-skew OLD=…`,
+OPS-236, PROPOSED) starts the previous commit's core with this commit's
+client, then the reverse. Each side enrols a machine, starts the client
+service, reads the core's status through it, renews the certificate and
+unlocks the key store. A recorded request and a signed commit are not part
+of that run.
+
 ### Sessions that bypass innsegl
 
 The service never locks the machine down, so a session can reach the
