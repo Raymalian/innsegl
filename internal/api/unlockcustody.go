@@ -355,11 +355,24 @@ func (s *Server) verifiedCustodyFinish(w http.ResponseWriter, r *http.Request, k
 	if parsed == nil {
 		return refuse(status, message)
 	}
-	key, err := s.authStore.unlockKey(ctx, credentialIDString(parsed.RawID))
-	if err != nil || key.UserID != userID || key.RevokedAt != nil {
+	// The challenge named every key of theirs that was active at begin, and
+	// the library holds the person to that whole list, so the person it
+	// checks carries each of them. The one that answered must be theirs and
+	// not revoked.
+	mine, err := s.authStore.unlockKeys(ctx, userID)
+	at := slices.IndexFunc(mine, func(k unlockKeyRow) bool { return bytes.Equal(k.Credential.ID, parsed.RawID) })
+	if err != nil || at < 0 || mine[at].RevokedAt != nil {
 		return refuse(http.StatusUnauthorized, "the assertion is not from an active unlock key of yours")
 	}
-	user := dbUser{id: unlockUserHandle(userID), credentials: []webauthn.Credential{key.Credential}}
+	key := mine[at]
+	user := dbUser{id: unlockUserHandle(userID)}
+	for _, k := range mine {
+		if slices.ContainsFunc(pending.Session.AllowedCredentialIDs, func(id []byte) bool {
+			return bytes.Equal(id, k.Credential.ID)
+		}) {
+			user.credentials = append(user.credentials, k.Credential)
+		}
+	}
 	cred, err := s.webAuthn.ValidateLogin(user, pending.Session, parsed)
 	if err != nil {
 		return refuse(http.StatusUnauthorized, "the security key's assertion did not verify: "+err.Error())
