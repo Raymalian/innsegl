@@ -70,6 +70,18 @@ in_dev() {
     INNSEGL_DEVSTACK_IDENTITY="$work/identity.txt" "$@")
 }
 
+# The services run as uid 1000 and write to folders under the home, which
+# make creates as the user running it. On a Linux host where that user is
+# not uid 1000 the core cannot write them and does not start (measured on a
+# CI runner: "mkdir /agentlog/gateway-incomplete: permission denied"). The
+# home here is thrown away, so there the stack's folders are made writable
+# by anyone. On macOS the runtime maps ownership and nothing is changed.
+stack_umask=$(umask)
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 1000 ]; then
+  stack_umask=000
+  say "this user is not uid 1000: the throwaway home is made writable by the services"
+fi
+
 # down: remove the development stack, by its own targets and then by name.
 down() {
   for clone in "$work/old" "$work/new"; do
@@ -90,7 +102,8 @@ down() {
 }
 cleanup() {
   down
-  rm -rf "$work" "$short"
+  # A file a service wrote as its own user may not be removable here.
+  rm -rf "$work" "$short" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -118,8 +131,8 @@ pair() {
   # A hosted core with key custody on: what an enrolled client talks to.
   printf 'INNSEGL_GATEWAY_CLIENT_AUTH=spiffe\nINNSEGL_CA_CUSTODY=on\nINNSEGL_CA_CUSTODY_RECIPIENTS=%s\n' \
     "$recipient" >>"$core/deploy/compose/.env"
-  if ! in_dev "$core" make start >"$log.start.log" 2>&1 ||
-    ! in_dev "$core" make update >"$log.update.log" 2>&1; then
+  if ! (umask "$stack_umask" && in_dev "$core" make start) >"$log.start.log" 2>&1 ||
+    ! (umask "$stack_umask" && in_dev "$core" make update) >"$log.update.log" 2>&1; then
     say "$label: FAILED, the core did not start"
     tail -n 40 "$log.start.log" "$log.update.log" 2>/dev/null || true
     failed="$failed $label"
