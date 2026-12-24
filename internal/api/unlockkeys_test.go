@@ -1027,3 +1027,24 @@ func TestAPI041TheLimiterRefillsOverTime(t *testing.T) {
 		t.Error("no token back after one refill period")
 	}
 }
+
+// A person with two active unlock keys unlocks with either. The challenge
+// names both, and the finish has to accept the one that answered.
+func TestAUTH014APersonWithTwoActiveKeysUnlocksWithEither(t *testing.T) {
+	host := newHostIdentity(t)
+	f := newFakeCustodian(t, host)
+	h := newUnlockHarness(t, roleOwner, f.srv.URL)
+	blue, green := newPRFKey(t), newPRFKey(t)
+	kb := h.mustEnrol(t, blue, "blue key")
+	kg := h.mustEnrol(t, green, "green key")
+	f.reseal(t, host.Recipient().String(), kb.CustodyRecipient, kg.CustodyRecipient)
+
+	for name, key := range map[string]*prfKey{"the first key": blue, "the second key": green} {
+		if a := h.unlockWith(t, key); a.status != http.StatusOK {
+			t.Errorf("unlock with %s of two: %d %s", name, a.status, a.body)
+		}
+	}
+	if n := f.unlockCalls(); n != 2 {
+		t.Errorf("the custodian was asked to unlock %d time(s), want 2", n)
+	}
+}
