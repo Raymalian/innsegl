@@ -60,15 +60,17 @@ work=$(mktemp -d /tmp/innsegl-skew.XXXXXX)
 # answered on macOS.
 short=$(mktemp -d /tmp/sk.XXXXXX)
 
+home="$work/home"
+state="$work/state"
 # in_dev DIR COMMAND...: run in a clone, as a development stack, under the
 # throwaway home. Every make and every go test below goes through it.
 in_dev() {
   dir=$1
   shift
-  (cd "$dir" && env HOME="$work/home" TMPDIR="$short" INNSEGL_STACK=dev INNSEGL_IMAGE_SOURCE=build \
+  (cd "$dir" && env HOME="$home" TMPDIR="$short" INNSEGL_STACK=dev INNSEGL_IMAGE_SOURCE=build \
     DOCKER_HOST="$docker_host" DOCKER_CONFIG="$docker_config" \
     GOCACHE="$gocache" GOMODCACHE="$gomodcache" GOPATH="$gopath" \
-    INNSEGL_DEVSTACK_E2E=1 INNSEGL_DEVSTACK_STATE="$work/state" \
+    INNSEGL_DEVSTACK_E2E=1 INNSEGL_DEVSTACK_STATE="$state" \
     INNSEGL_DEVSTACK_IDENTITY="$work/identity.txt" "$@")
 }
 
@@ -125,8 +127,11 @@ pair() {
   label=$3
   log="$work/$label"
   say "$label: starting"
-  rm -rf "${work:?}/home" "${work:?}/state"
-  mkdir -p "$work/home" "$work/state"
+  # A home of its own for each round: the services of the round before
+  # wrote files there as their own user, which this user may not remove.
+  home="$work/home.$label"
+  state="$work/state.$label"
+  mkdir -p "$home" "$state"
   rm -f "$work/identity.txt"
   age-keygen -o "$work/identity.txt" 2>/dev/null
   recipient=$(age-keygen -y "$work/identity.txt")
