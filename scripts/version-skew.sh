@@ -12,7 +12,9 @@
 #
 # "The client of a commit" is that commit's own test/devstack run: it
 # enrols a machine, starts the client service, reads the core through it,
-# renews the certificate and unlocks the key store.
+# renews the certificate and unlocks the key store; then a session of that
+# machine is recorded by the core and its commit signed and verified, with
+# a stand-in for the model.
 #
 #   scripts/version-skew.sh <previous-commit>
 #
@@ -58,15 +60,17 @@ work=$(mktemp -d /tmp/innsegl-skew.XXXXXX)
 # answered on macOS.
 short=$(mktemp -d /tmp/sk.XXXXXX)
 
+home="$work/home"
+state="$work/state"
 # in_dev DIR COMMAND...: run in a clone, as a development stack, under the
 # throwaway home. Every make and every go test below goes through it.
 in_dev() {
   dir=$1
   shift
-  (cd "$dir" && env HOME="$work/home" TMPDIR="$short" INNSEGL_STACK=dev INNSEGL_IMAGE_SOURCE=build \
+  (cd "$dir" && env HOME="$home" TMPDIR="$short" INNSEGL_STACK=dev INNSEGL_IMAGE_SOURCE=build \
     DOCKER_HOST="$docker_host" DOCKER_CONFIG="$docker_config" \
     GOCACHE="$gocache" GOMODCACHE="$gomodcache" GOPATH="$gopath" \
-    INNSEGL_DEVSTACK_E2E=1 INNSEGL_DEVSTACK_STATE="$work/state" \
+    INNSEGL_DEVSTACK_E2E=1 INNSEGL_DEVSTACK_STATE="$state" \
     INNSEGL_DEVSTACK_IDENTITY="$work/identity.txt" "$@")
 }
 
@@ -123,8 +127,11 @@ pair() {
   label=$3
   log="$work/$label"
   say "$label: starting"
-  rm -rf "${work:?}/home" "${work:?}/state"
-  mkdir -p "$work/home" "$work/state"
+  # A home of its own for each round: the services of the round before
+  # wrote files there as their own user, which this user may not remove.
+  home="$work/home.$label"
+  state="$work/state.$label"
+  mkdir -p "$home" "$state"
   rm -f "$work/identity.txt"
   age-keygen -o "$work/identity.txt" 2>/dev/null
   recipient=$(age-keygen -y "$work/identity.txt")
@@ -141,7 +148,7 @@ pair() {
   fi
   if in_dev "$client" go test ./test/devstack/ -run OPS209 -count=1 -p 1 -v >"$log.client.log" 2>&1; then
     say "$label: passed"
-    grep -E 'the client says|innsegl status says|the client renewed' "$log.client.log" | cut -c1-240 || true
+    grep -E 'the client says|innsegl status says|the client renewed|the client signed|the ledger recorded' "$log.client.log" | cut -c1-240 || true
   else
     say "$label: FAILED"
     tail -n 60 "$log.client.log"

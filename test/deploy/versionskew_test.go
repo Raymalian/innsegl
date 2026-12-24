@@ -56,7 +56,8 @@ func TestOPS236TheScriptOnlyTouchesItsOwnDevStack(t *testing.T) {
 	_, text := versionSkewScript(t)
 	for _, want := range []string{
 		"INNSEGL_STACK=dev",
-		`HOME="$work/home"`,
+		`HOME="$home"`,
+		`home="$work/home"`,
 		"a development stack is already up",
 	} {
 		if !strings.Contains(text, want) {
@@ -101,5 +102,39 @@ func TestOPS236CIRunsBothDirections(t *testing.T) {
 		if !strings.Contains(job, want) {
 			t.Errorf("the version-skew job lacks %q", want)
 		}
+	}
+}
+
+// The run is of a whole session: the client's model request recorded by the
+// core, and its commit signed and verified. The dev-stack case does it, and
+// the script says so for each order.
+func TestOPS236TheRunRecordsARequestAndSignsACommit(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(deploytest.RepoRoot(t), "test", "devstack", "unlock_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "theSessionIsRecordedAndItsCommitSigned(t, ") {
+		t.Error("the dev-stack case the script runs has no recorded request and signed commit")
+	}
+	_, script := versionSkewScript(t)
+	for _, want := range []string{"the client signed", "the ledger recorded"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script does not report %q from the client's run", want)
+		}
+	}
+}
+
+// A round's services write files as their own user into the round's home,
+// which the user running the script may not be able to remove (measured on
+// a CI runner: "rm: cannot remove .../log/run-...: Permission denied", and
+// the second round never started). Each round has a home of its own, and
+// nothing between the rounds depends on removing one.
+func TestOPS236EachRoundHasItsOwnHome(t *testing.T) {
+	_, script := versionSkewScript(t)
+	if strings.Contains(script, `rm -rf "${work:?}/home"`) {
+		t.Error("the script removes one round's home before the next: a file a service wrote stops the run")
+	}
+	if !strings.Contains(script, `HOME="$home"`) || !strings.Contains(script, `home="$work/home.$label"`) {
+		t.Error("the script does not give each round a home of its own")
 	}
 }
