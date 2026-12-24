@@ -476,6 +476,24 @@ func freeLoopback(t *testing.T) string {
 	return addr
 }
 
+// shortHome is a home for the machine with a path as short as the system's
+// temporary folder allows. The client service's socket lives under it, and
+// a socket's address holds about a hundred bytes: under t.TempDir(), which
+// adds the test's long name, the service never answered on macOS (#792).
+func shortHome(t *testing.T) string {
+	t.Helper()
+	home, err := os.MkdirTemp("", "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if rerr := os.RemoveAll(home); rerr != nil {
+			t.Errorf("removing the machine's home: %v", rerr)
+		}
+	})
+	return home
+}
+
 // clientService is `innsegl client serve` for the test's own home.
 type clientService struct {
 	cmd    *exec.Cmd

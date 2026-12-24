@@ -310,6 +310,16 @@ Compose files in `deploy/compose/`: `spire.yml`, `sigstore.yml`,
 `innsegl.yml`; overlays `innsegl.custody.yml`, `sigstore.keycustody.yml`,
 `dev/*.yml`.
 
+Host folders. The services run as uid 1000 and write three folders of the
+host: `~/.innsegl/log`, `~/.innsegl/ca` and `~/innsegl-backups`. On Linux a
+folder keeps its host owner inside a container, so the stack expects to be
+started by the host user with uid 1000. `make start` and `make update` make
+the folders (`scripts/host-dirs.sh`) and ask whether the services can write
+them. A log folder they cannot write is refused before anything starts,
+with the `chown` that repairs it, because the core does not start without
+it; the other two are named in a warning (OPS-237, PROPOSED). On macOS the
+runtime maps owners and the question is the user's own.
+
 Trust volumes (`deploy/compose/trust-volumes.sh names`; prefix
 `innsegl-trust`, external to every project, label `dev.innsegl.trust-root`):
 
@@ -381,6 +391,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - `test/deploy/topology_test.go` (OPS-007, OPS-008), `adminlistener_test.go` (OPS-215), `buildonce_test.go`, `imagebundle_test.go`,
   `hostports_test.go`, `bindaddress_test.go` (OPS-127), `oneprocess*_test.go`,
   `volumeowner_test.go`, `destructivetag_test.go`, `awkportable_test.go` (OPS-134)
+- `test/deploy/hostdirs_test.go` (OPS-237)
 - `test/deploy/custody/devstack_test.go` (OPS-033, OPS-127, OPS-129),
   `trustroot_test.go` (OPS-031 to OPS-047)
 - `test/deploy/lifecycle/updateenv_test.go` (OPS-135),
