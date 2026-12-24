@@ -127,7 +127,7 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	// the core's, so the run below is a client and a core on different code.
 	const clientSource = "0123456789ab"
 	bin := buildInnsegl(t, clientSource)
-	home := t.TempDir()
+	home := shortHome(t)
 	paths := client.ClientPaths(home)
 	copyFile(t, devIdentity, paths.TrustIdentity)
 	var tok api.EnrolmentToken
