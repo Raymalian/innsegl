@@ -103,3 +103,22 @@ func TestOPS236CIRunsBothDirections(t *testing.T) {
 		}
 	}
 }
+
+// The run is of a whole session: the client's model request recorded by the
+// core, and its commit signed and verified. The dev-stack case does it, and
+// the script says so for each order.
+func TestOPS236TheRunRecordsARequestAndSignsACommit(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(deploytest.RepoRoot(t), "test", "devstack", "unlock_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "theSessionIsRecordedAndItsCommitSigned(t, ") {
+		t.Error("the dev-stack case the script runs has no recorded request and signed commit")
+	}
+	_, script := versionSkewScript(t)
+	for _, want := range []string{"the client signed", "the ledger recorded"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script does not report %q from the client's run", want)
+		}
+	}
+}

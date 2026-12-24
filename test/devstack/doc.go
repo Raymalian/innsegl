@@ -4,7 +4,8 @@
 // stack (`make dev-stack`, ADR-0072) and nothing else: OPS-208, the in-place
 // update rehearsal's checks, and OPS-209, a second unlock device that unlocks
 // the CA key store with the operator's machine out of the loop (#617,
-// ADR-0082).
+// ADR-0082), followed by OPS-236's session: a model request recorded and a
+// commit signed through that machine's client (#801).
 //
 // They talk to the stack the developer brought up, over its published
 // loopback ports, so they are opt-in: INNSEGL_DEVSTACK_E2E=1 runs them, and

@@ -143,6 +143,7 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	if err = client.WriteEnrolment(paths, e, listen); err != nil {
 		t.Fatal(err)
 	}
+	theModelIsNeverTheRealOne(t, paths)
 	// RM-357: on a Mac the key is in the Secure Enclave, and everything
 	// below (the client service, the mutual TLS to the core) runs on it.
 	t.Logf("the machine key is held in hardware: %v", e.Key.Hardware())
@@ -228,6 +229,10 @@ func TestOPS209AnUnlockKeyAloneUnlocksTheDevStack(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "the CA can sign") {
 		t.Errorf("ca-custody status after the key's unlock: exit %d\n%s", code, out)
 	}
+
+	// 6. OPS-236: a session of that machine is recorded, and its commit is
+	// signed by the CA the key unlocked.
+	theSessionIsRecordedAndItsCommitSigned(t, s, o, bin, home, listen)
 }
 
 // enrolUnlockKey is the account page's "Add a security key": the owner's

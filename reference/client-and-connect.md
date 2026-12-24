@@ -384,8 +384,11 @@ That the two still work together is tested on every change:
 OPS-236, PROPOSED) starts the previous commit's core with this commit's
 client, then the reverse. Each side enrols a machine, starts the client
 service, reads the core's status through it, renews the certificate and
-unlocks the key store. A recorded request and a signed commit are not part
-of that run.
+unlocks the key store. Then one session runs through the client: its model
+request is recorded by the core, its commit is signed, the core's own image
+verifies the commit, and the run is read back from the ledger. The model is
+a stand-in the run gives the development core for its own length; nothing
+is sent to a real one.
 
 ### Sessions that bypass innsegl
 

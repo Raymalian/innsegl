@@ -12,7 +12,9 @@
 #
 # "The client of a commit" is that commit's own test/devstack run: it
 # enrols a machine, starts the client service, reads the core through it,
-# renews the certificate and unlocks the key store.
+# renews the certificate and unlocks the key store; then a session of that
+# machine is recorded by the core and its commit signed and verified, with
+# a stand-in for the model.
 #
 #   scripts/version-skew.sh <previous-commit>
 #
@@ -141,7 +143,7 @@ pair() {
   fi
   if in_dev "$client" go test ./test/devstack/ -run OPS209 -count=1 -p 1 -v >"$log.client.log" 2>&1; then
     say "$label: passed"
-    grep -E 'the client says|innsegl status says|the client renewed' "$log.client.log" | cut -c1-240 || true
+    grep -E 'the client says|innsegl status says|the client renewed|the client signed|the ledger recorded' "$log.client.log" | cut -c1-240 || true
   else
     say "$label: FAILED"
     tail -n 60 "$log.client.log"
