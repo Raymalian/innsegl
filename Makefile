@@ -771,7 +771,9 @@ innsegl-here-services: deploy-gate innsegl-trust-volumes innsegl-images
 	@# 2026-10-02: the gateway could not write its CA certificate.
 	@# host-dirs.sh also names a folder that exists and cannot be written:
 	@# one the runtime made earlier, which mkdir passes over in silence.
-	@scripts/host-dirs.sh "$${INNSEGL_GATEWAY_CA_HOST_DIR:-$$HOME/.innsegl/ca}" "$${INNSEGL_LOG_DIR:-$$HOME/.innsegl/log}" \
+	@# The log folder is needed: without it the gateway does not start, and
+	@# the core with it (#805). That is refused here, before anything starts.
+	@scripts/host-dirs.sh "$${INNSEGL_GATEWAY_CA_HOST_DIR:-$$HOME/.innsegl/ca}" --needed "$${INNSEGL_LOG_DIR:-$$HOME/.innsegl/log}" \
 	  "$${INNSEGL_BACKUP_HOST_DIR:-$$HOME/innsegl-backups}"
 	INNSEGL_SPIRE_JWT_ISSUER='$(INNSEGL_SPIRE_JWT_ISSUER)' \
 	  deploy/compose/spire/register.sh

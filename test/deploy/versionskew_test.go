@@ -138,3 +138,15 @@ func TestOPS236EachRoundHasItsOwnHome(t *testing.T) {
 		t.Error("the script does not give each round a home of its own")
 	}
 }
+
+// #792: the machine's home in the dev-stack case is short, so the client
+// service's socket fits a socket address on macOS.
+func TestOPS209TheMachinesHomeIsShort(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(deploytest.RepoRoot(t), "test", "devstack", "unlock_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "home := t.TempDir()") {
+		t.Error("the machine's home is under t.TempDir(): with the test's name in it the socket path is too long on macOS")
+	}
+}
