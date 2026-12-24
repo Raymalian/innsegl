@@ -564,15 +564,17 @@ fi
 # the runtime, owned by root. `mkdir -p` passed over it in silence, and no
 # verified backup was copied to the host for as long as nobody ran the
 # freshness report.
+# The services are taken to run as this user, so the case is the same on a
+# host whose user is not theirs (test/deploy OPS-237 covers that one).
 hd="$(mktemp -d)"
-out="$("${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
+out="$(HOST_DIRS_SERVICE_UID="$(id -u)" "${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
 if [ "${rc}" -eq 0 ] && [ -d "${hd}/a" ] && [ -d "${hd}/b/c" ] && [ -z "${out}" ]; then
   ok "HOST-DIRS-a folders that are missing are made, and nothing is said"
 else
   bad "HOST-DIRS-a folders that are missing are made, and nothing is said" "exit ${rc}: ${out}"
 fi
 chmod 555 "${hd}/a"
-out="$("${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
+out="$(HOST_DIRS_SERVICE_UID="$(id -u)" "${ROOT}/scripts/host-dirs.sh" "${hd}/a" "${hd}/b/c" 2>&1)"; rc=$?
 if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q "WARNING.*${hd}/a" &&
    printf '%s' "${out}" | grep -q 'chown' && ! printf '%s' "${out}" | grep -q "${hd}/b/c"; then
   ok "HOST-DIRS-b a folder that cannot be written is named with the fix, and nothing is blocked"
