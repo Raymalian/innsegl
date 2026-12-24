@@ -172,8 +172,14 @@ func sendAndDrainGREC(t *testing.T, addr string, client *http.Client, sessionID,
 		t.Fatalf("request through the gateway: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+	reply, err := io.ReadAll(resp.Body)
+	if err != nil {
 		t.Fatalf("drain response: %v", err)
+	}
+	// #737: a request the gateway did not relay records nothing, and the
+	// case that waits for its recording must say that, not "timed out".
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the gateway answered HTTP %d, want 200: %s", resp.StatusCode, reply)
 	}
 }
 
@@ -260,14 +266,17 @@ func newGRECUpstream(t *testing.T, replies ...func(t *testing.T, w http.Response
 // ---------------------------------------------------------------------------
 
 // waitForToolCallEvents polls f's own chain until runID carries at least
-// want tool_call events, or fails t after thirty seconds — recording is
+// want tool_call events, or fails t after forty-five seconds — recording is
 // always asynchronous (record.go's own doc comment, "witness, never a
 // gate"), so every assertion below waits for it this way rather than
 // assuming a drained response means the recording behind it has already
 // landed.
 func waitForToolCallEvents(t *testing.T, f *gwIdentityFixture, runID string, want int) []event.Fields {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	// Longer than one recording attempt may take (the gateway's own bound
+	// is 30 seconds): an attempt that fails says so in the gateway's
+	// output before this gives up, and that output is printed (#737).
+	deadline := time.Now().Add(45 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		recs, err := f.store.EventsForRun(ctx, runID)

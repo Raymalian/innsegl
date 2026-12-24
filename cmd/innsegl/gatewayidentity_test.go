@@ -17,6 +17,7 @@ package main
 // claims through this same stack, per #380's own acceptance criteria.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -273,7 +274,17 @@ func startGWIdentityGateway(t *testing.T, dsn, upstreamURL string, upstreamClien
 		"-ca-key-dir", keyDir, "-ca-cert-dir", certDir,
 	}
 	done := make(chan int, 1)
-	go func() { done <- runGateway(ctx, args, io.Discard, io.Discard, deps) }()
+	// What the gateway itself said is kept and printed when the case
+	// fails (#737): a recording that fails is reported there and nowhere
+	// else, and a failure with that thrown away cannot be told from a
+	// recording that is late.
+	said := &lockedBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the gateway's own output:\n%s", said.String())
+		}
+	})
+	go func() { done <- runGateway(ctx, args, said, said, deps) }()
 
 	select {
 	case addr = <-addrCh:
@@ -1052,4 +1063,22 @@ func TestSessionEndHandlerTakesASubagentsEnd(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("a malformed agent id answered %d, want 400", rec.Code)
 	}
+}
+
+// lockedBuffer is a buffer two goroutines can write to and a third read.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
