@@ -18,7 +18,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/pelletier/go-toml/v2 v2.4.3
-	github.com/spiffe/go-spiffe/v2 v2.10.0
+	github.com/spiffe/go-spiffe/v2 v2.11.0
 	github.com/spiffe/spire-api-sdk v1.15.3
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0
