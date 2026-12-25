@@ -58,6 +58,12 @@ x-openssl-image: &openssl-image
 x-spire-socat-image: &spire-socat-image
   alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
 
+# spire-attestor-filter's carrier (#606): an HTTP proxy that passes the two
+# reads the workload attestor needs and refuses the rest. Pinned by digest,
+# like every other image here.
+x-attestor-filter-image: &attestor-filter-image
+  haproxy:3.2.29-alpine@sha256:b0277d2d1dd31051fc74fe5f81b3ed1c9df10046b43a5ec3cf7eb3ce1e7a7d62
+
 # The issuer claim on every JWT-SVID and the issuer in the OIDC discovery
 # document. Doc 05 §3 names oidc.innsegl.dev as the production issuer; override
 # only when serving the provider from somewhere else.
@@ -229,6 +235,49 @@ services:
     restart: "no"
 
   # --------------------------------------------------------------------------
+  # spire-attestor-filter — the one holder of the container runtime's socket
+  # (#606).
+  #
+  # Whoever holds that socket can start a container with the host's disk in
+  # it, so holding it is holding the host. The workload attestor needs two
+  # reads from it: a container's details and its image's. This service holds
+  # the socket and passes those and the client's version handshake; spire/attestor-filter.cfg is the whole rule,
+  # and OPS-239 measures it in front of a real runtime.
+  #
+  # WHAT IT IS GIVEN, and nothing more: no network at all, so nothing reaches
+  # it but through the socket it puts on spire-attestor-socket; no capability;
+  # a read-only root. It runs as uid 0 because the runtime's socket is owned
+  # by root; uid 0 with no capability still opens a file root owns, and that
+  # is the one thing here that needs it.
+  # --------------------------------------------------------------------------
+  spire-attestor-filter:
+    image: *attestor-filter-image
+    container_name: innsegl-spire-attestor-filter
+    command: ["haproxy", "-W", "-db", "-f", "/usr/local/etc/haproxy/haproxy.cfg"]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./spire/attestor-filter.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - spire-attestor-socket:/run/attestor
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/attestor/docker.sock"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    # The hash of what it reads at start, set by scripts/compose-up.py: a
+    # changed rule file recreates it (OPS-165).
+    labels:
+      dev.innsegl.inputs: ${INNSEGL_INPUTS_SPIRE_ATTESTOR_FILTER:-}
+
+  # --------------------------------------------------------------------------
   # spire-agent — node and workload attestation.
   #
   # This container is privileged in two specific, named ways. Both are load
@@ -240,22 +289,15 @@ services:
   #                      attestation fails. The host namespace is also what
   #                      makes /proc/<pid>/exe readable, which is where
   #                      unix:path and unix:sha256 come from.
-  #   docker.sock (ro)   the docker workload attestor reads container labels
-  #                      and image identity from the Docker API.
+  #   SYS_PTRACE         see cap_add below.
   #
-  # About that `:ro` — MEASURED, because it is easy to believe otherwise: a
-  # read-only bind mount of a *Unix socket* restricts nothing. Connecting to a
-  # socket is not writing to the file, and every Docker API call still goes
-  # through. Probed on 2026-08-28 through a `:ro` mount:
-  #   POST /v1.45/containers/create -> HTTP 201
-  # So `:ro` here is documentation of intent, not a control. Full Docker API
-  # access is what this container has, and the honest way to narrow it is an
-  # allowlisting socket proxy in front of the daemon — a component doc 05 §1
-  # does not name, so it is named here as follow-up rather than smuggled in.
-  #
-  # The cost is stated plainly in agent.conf: anything that can reach the
-  # Docker socket can impersonate any run on this node. Doc 05 §2 is the
-  # answer — "SPIRE hosts are the most restricted machines in the deployment".
+  # IT DOES NOT HOLD THE RUNTIME'S SOCKET (#606). The docker workload attestor
+  # reads a container's labels and image identity from the runtime's API, and
+  # that is all it reads. It dials spire-attestor-filter's socket, which
+  # answers those reads and refuses everything else. Before #606 the agent
+  # mounted the runtime's socket itself, read-only, which restricted nothing:
+  # connecting to a socket is not writing to the file. Probed on 2026-08-28
+  # through a `:ro` mount: POST /v1.45/containers/create -> HTTP 201.
   #
   # NETWORKS: innsegl-spire-node only. The agent has no route to the OIDC
   # frontend and no route to the admin network.
@@ -267,6 +309,8 @@ services:
       spire-bootstrap:
         condition: service_completed_successfully
       spire-server:
+        condition: service_healthy
+      spire-attestor-filter:
         condition: service_healthy
     command: ["-config", "/run/spire/conf/agent.conf", "-expandEnv"]
     networks:
@@ -281,7 +325,9 @@ services:
       # Doc 05 §1: "Workload API socket volume-shared with `demo-agent`".
       # This is that volume. Every workload that needs an SVID mounts it.
       - spire-agent-socket:/run/spire/agent-sockets
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The filter's socket, not the runtime's (#606). Read-only here says
+      # who owns the volume; what limits the agent is the filter's rule file.
+      - spire-attestor-socket:/run/attestor:ro
     # SYS_PTRACE is what makes readlink(/proc/<workload pid>/exe) succeed across
     # container boundaries, and therefore what makes unix:path and unix:sha256
     # available at all. Without it the unix attestor does not merely lose two
@@ -460,3 +506,6 @@ volumes:
   # MOUNTED BY: spire-agent (rw) and every attested workload: spire-oidc today,
   # demo-agent and the agent runs of later epics.
   spire-agent-socket:
+  # The filtered runtime socket (#606).
+  # MOUNTED BY: spire-attestor-filter (rw), spire-agent (ro).
+  spire-attestor-socket:

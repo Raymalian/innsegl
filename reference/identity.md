@@ -79,6 +79,8 @@ Fulcio and Rekor answer, not that the CA can sign.
 | `innsegl-identity-init` | generates the identity secret |
 | trust volume `<prefix>-identity-secret` | the pseudonymisation secret |
 | `innsegl-spire-server`, `innsegl-spire-agent`, `innsegl-spire-oidc` | SPIRE (`deploy/compose/spire.yml`) |
+| `innsegl-spire-attestor-filter` | the one holder of the container runtime's socket. It has no network and passes the agent two reads, a container's details and an image's (`deploy/compose/spire/attestor-filter.cfg`) |
+| volume `spire-attestor-socket` | the filter's socket, which the agent's workload attestor dials |
 
 The gateway's identity guard (`internal/gateway/registrar.go`,
 `lifecycle.go`, `guard.go`) registers runs from traffic. See [gateway.md](gateway.md).
@@ -111,6 +113,8 @@ Engine error classes (`internal/mcp/errors.go`, protected): `ATTESTATION_FAILED`
 - `cmd/innsegl/serve_test.go`, `servewiring_test.go` (MCP-058 to MCP-060),
   `servealso_test.go` (CLI-011, CLI-012)
 - `internal/spire/*_test.go` (SPI-001 to SPI-023)
+- `test/deploy/attestorfilter/` (OPS-238: only the filter holds the runtime's socket; OPS-239: the filter
+  answers a container's and an image's details and refuses every other request, in front of a real runtime)
 - `internal/identity/pseudonym_test.go` (MCP-001, PRI-001, PRI-002)
 - `internal/gateway/registrar_test.go`, `lifecycle_test.go` (GID-001, GID-002, GID-010, GID-011)
 - `test/contract/contract_test.go` (MCP and SPI contract)
