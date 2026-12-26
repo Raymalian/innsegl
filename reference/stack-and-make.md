@@ -225,6 +225,7 @@ service once, because the label was empty before.
 | `rekor` | its signing key and index credentials |
 | `fulcio` | `serve.yaml`, CA key and password (`sigstore-fulcio-kms` under custody) |
 | `spire-server`, `spire-agent`, `spire-oidc` | their `.conf` files, the authz policy, their keys |
+| `spire-attestor-filter` | its rule file, `spire/attestor-filter.cfg` |
 
 Every target that runs compose over the trust volumes (`innsegl-backup`,
 `innsegl-verify`, `innsegl-init`, the `ca-custody-*` targets, ...) runs

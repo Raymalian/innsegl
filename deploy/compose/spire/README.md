@@ -5,6 +5,11 @@ The three SPIRE services of doc 05 §1, wired the way that document requires:
 attestation) and `spire-oidc` (the JWT-SVID → OIDC bridge Fulcio validates
 against). Built by RM-014 (#22).
 
+A fourth service, `spire-attestor-filter`, holds the container runtime's socket
+so the agent does not (#606). It has no network and no capability, and
+`attestor-filter.cfg` is its whole rule: a container's details and an image's are
+answered, every other request is refused.
+
 Everything here is configuration and its reasoning; the reasoning lives next to
 the setting it explains, so read `../spire.yml`, `server.conf`, `agent.conf`,
 `oidc-discovery-provider.conf` and `bootstrap.sh` rather than a summary of them.
