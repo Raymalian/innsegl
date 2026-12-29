@@ -18,6 +18,12 @@ updates:
     groups:
       web-packages:
         patterns: ["*"]
+    # The browser driver has to be the release of the browser image the
+    # visual job runs in, and the committed baselines were drawn with it. The
+    # three move together, by hand. GH-015 fails when they differ or when
+    # this entry is missing.
+    ignore:
+      - dependency-name: "@playwright/test"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

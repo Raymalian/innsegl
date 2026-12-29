@@ -201,3 +201,44 @@ func TestGH014TheHeldBackCheckCatchesAMissingRule(t *testing.T) {
 		}
 	}
 }
+
+// GH-015 (proposed for doc 07) — the browser driver is not moved by a
+// dependency update on its own.
+//
+// MEASURED: a grouped update moved the driver package one release ahead of
+// the browser image the visual job runs in. The job refuses that mismatch,
+// the check is not a required one, and main went red. The driver, the image
+// digest and the committed baselines move together, by hand.
+func TestGH015TheBotLeavesTheBrowserDriverToTheImage(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(filepath.Join(root, ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := os.ReadFile(filepath.Join(root, "web", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := regexp.MustCompile(`image: mcr\.microsoft\.com/playwright:v([0-9.]+)-`).FindStringSubmatch(string(ci))
+	if image == nil {
+		t.Skip("no job runs in a pinned browser image")
+	}
+	driver := regexp.MustCompile(`"@playwright/test": "([0-9.]+)"`).FindStringSubmatch(string(pkg))
+	if driver == nil {
+		t.Fatal("web/package.json does not pin @playwright/test to one exact version")
+	}
+	if driver[1] != image[1] {
+		t.Errorf("the driver is %s and the browser image is %s; they move together", driver[1], image[1])
+	}
+	at := strings.Index(string(cfg), `- dependency-name: "@playwright/test"`)
+	if at < 0 || !strings.Contains(string(cfg)[:at], "ignore:") {
+		t.Errorf("dependabot.yml has no ignore entry for @playwright/test, so an update moves the driver away from the image")
+	}
+}
