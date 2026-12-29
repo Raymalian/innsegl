@@ -448,8 +448,13 @@ func (s *Server) Handler() http.Handler {
 		capabilities := r.URL.Path == "/_client/capabilities"
 		offline := false
 		if err := s.checkRequestCertificate(r.Context()); err != nil {
+			// Every model request, of either harness: an outage that
+			// outlasts the certificate journals what an outage within
+			// its life does. Only Codex's were let through before, and
+			// a Claude Code session was refused for as long as the core
+			// stayed out of reach.
 			offline = (r.Method == http.MethodGet && capabilities ||
-				r.Method == http.MethodPost && (responsesPath(r.URL.Path) || r.URL.Path == SessionStatementPath)) &&
+				r.Method == http.MethodPost && (isModelPath(r.URL.Path) || r.URL.Path == SessionStatementPath)) &&
 				s.canJournalDuringRecovery()
 			if !offline {
 				http.Error(w, err.Error(), http.StatusForbidden)

@@ -60,6 +60,9 @@ services:
     # workload observes it.
     restart: "no"
 
+  spire-attestor-filter:
+    container_name: ${INNSEGL_CHAOS_KILL_STACK:?set by test/chaos/killharness_test.go to innsegl-kill9-<pid>; this overlay must never build a stack under a shared name}-spire-attestor-filter
+
   spire-agent:
     container_name: ${INNSEGL_CHAOS_KILL_STACK:?set by test/chaos/killharness_test.go to innsegl-kill9-<pid>; this overlay must never build a stack under a shared name}-spire-agent
     # And this one.

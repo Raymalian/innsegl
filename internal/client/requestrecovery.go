@@ -63,7 +63,13 @@ func (s *Server) checkRequestCertificate(ctx context.Context) error {
 			message += "; recovery failed: " + st.Error
 		}
 		if !st.NextRetry.IsZero() {
-			message += "; next automatic retry at " + st.NextRetry.UTC().Format(time.RFC3339)
+			// How long from now comes first: the time alone is in UTC,
+			// and read against a local clock it looked hours away.
+			wait := "now"
+			if d := st.NextRetry.Sub(s.Now()).Round(time.Second); d > 0 {
+				wait = "in " + d.String()
+			}
+			message += "; next automatic retry " + wait + " (at " + st.NextRetry.UTC().Format(time.RFC3339) + ")"
 		}
 		if st.Action != "" {
 			message += "; " + st.Action
