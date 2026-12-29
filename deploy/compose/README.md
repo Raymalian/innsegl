@@ -668,6 +668,11 @@ no further. Every Makefile target that starts a container, `make start` and
 `make update` included, refuses an unapproved checkout. See
 [reference/deploy-approval.md](../../reference/deploy-approval.md).
 
+**A dependency update** is the one commit admitted without this system's own
+signature (ADR-0101): the dependency bot's, with a good signature of the
+hosting platform from the key pinned in `deploy/trust/`. The host needs
+`gpgv` for that check.
+
 **Verification cannot be skipped.** No flag or environment variable turns it
 off. A host can only verify commits signed under trust roots it holds, so a
 deployment verifies its own history; a host whose trust roots differ refuses

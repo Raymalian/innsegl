@@ -76,6 +76,15 @@ does not (OPS-223). There is no setting that passes the gate.
 mounted read-only, and the core's own certificate authority, log and trust
 history. The host needs Docker and no Go toolchain.
 
+Only `VERDICT: VERIFIED` is admitted, with one exception (ADR-0101): a
+dependency update. It is written by the dependency bot and signed by the
+hosting platform, so the verifier calls it `UNATTRIBUTED`. The update admits
+it when `scripts/dependency-bot-commit.sh` finds the bot as author, the
+hosting platform as committer and a good signature from a key in
+`deploy/trust/dependency-bot-signer.asc`. Both the script and the key file
+are read from the checkout already deployed. Any other unattributed commit
+is refused.
+
 `innsegl-update` is the stronger check: it decides with the copy of the
 script that is already deployed, before the new code is there.
 
@@ -98,6 +107,7 @@ The scripts are what `innsegl update` runs; they are not typed by hand.
 | `scripts/deploy-approval.sh newest <from> <to>` | host | the newest approved commit of the first-parent line |
 | `innsegl-update` | host | update to the newest approved commit and no further; refuse when nothing new is approved. Ends with `make update`. With no new commit at all it still runs `make update` at the commit already deployed, so a changed setting in the compose `.env` is applied and a stopped service is started; `make update` says "already up to date" when nothing differs |
 | `scripts/verify-commit-here.sh <commit>` | host | verify one commit of the checkout with the running core's image. Exit status is the verifier's; 4 when the core is not running |
+| `scripts/dependency-bot-commit.sh <repository> <commit>` | host | exit 0 when the commit is a dependency update with a good signature from a pinned key; 1 with the reason when it is not |
 
 ## Setting it up
 
@@ -159,11 +169,29 @@ No setting turns the check off or names another approvers file.
 - `scripts/client-pull-selftest.sh`: a client moves only to an approved commit
 - `cmd/innsegl/updatecli_test.go`: which steps `innsegl update` runs, in which order, and that a failed step stops the rest
 - `scripts/innsegl-update-selftest.sh` cases 10 to 15
+- `scripts/innsegl-update-selftest.sh` cases 17 to 22: a dependency update is admitted with the pinned key and refused with another key, another author, no signature or a failed verdict; the shipped key checks a real dependency update
 - `scripts/verify-commit-here-selftest.sh`: the image, the mounts and the settings the verifier is run with
 - `scripts/update-selftest.sh`: the update stops before anything when the commit is not approved
 - `test/deploy/imageworkflow_test.go` OPS-223: every target that starts a container passes the gate
 
 ## Needs
 
-git 2.34 or later and `ssh-keygen` on the host. SSH from the approver's
-machine to the host for `innsegl update server`.
+git 2.34 or later, `ssh-keygen` and `gpgv` on the host. SSH from the
+approver's machine to the host for `innsegl update server`.
+
+## A host whose update command is older than ADR-0101
+
+Such a host refuses at the first dependency update, and the copy of the
+command it runs is the one that refuses. It takes the newer copy once. On
+the host, after the commit has been approved, with `<checkout>` the
+deployment's checkout and `<commit>` the approved commit:
+
+```bash
+git -C <checkout> fetch origin main
+git -C <checkout> worktree add --detach /tmp/innsegl-newer <commit>
+INNSEGL_UPDATE_REPO=<checkout> INNSEGL_VERIFY_REPO=<checkout> /tmp/innsegl-newer/scripts/innsegl-update.sh
+git -C <checkout> worktree remove /tmp/innsegl-newer
+```
+
+The newer copy runs every gate: the approval, the fast-forward, the merge
+commits and the signatures. After it the host updates as usual.
