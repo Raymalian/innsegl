@@ -213,8 +213,9 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		fprintf(stderr, "innsegl doctor: this machine is not connected to a core (%v)\n", err)
 		return exitDoctorFailing
 	}
-	d := &doctor{deps: deps, out: stdout, paths: paths, identity: *identity, settings: *settings,
+	d := &doctor{deps: deps, paths: paths, identity: *identity, settings: *settings,
 		local: client.SocketPath(paths)}
+	d.out = deviceTimes{w: stdout, zone: d.now().Location()}
 	if len(repos) == 0 && deps.cwd != "" {
 		repos = repoList{deps.cwd}
 	}
