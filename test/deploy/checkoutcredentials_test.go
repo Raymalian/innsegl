@@ -120,3 +120,84 @@ func TestGH013DependabotCoversEveryEcosystemWeekly(t *testing.T) {
 		t.Errorf("dependabot.yml npm entry does not point at /web")
 	}
 }
+
+// GH-014 (proposed for doc 07) — an image stage held back on purpose is not
+// moved by a dependency update.
+//
+// MEASURED twice: a dependency update moved the backup stage from the base
+// release it is held at to the next one, which no longer packages the
+// database major the backup needs. The image did not build, and the update
+// could not merge. A stage is held back when the same base image is used at
+// two different releases in the Dockerfile; the bot then has to be told to
+// leave that image's release alone. Digest updates within a release stay.
+func TestGH014TheBotLeavesAHeldBackBaseImageAtItsRelease(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	df, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(filepath.Join(root, ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?([a-z0-9./-]+):([A-Za-z0-9._-]+)@sha256:`)
+	tags := map[string]map[string]bool{}
+	for _, m := range from.FindAllStringSubmatch(string(df), -1) {
+		if tags[m[1]] == nil {
+			tags[m[1]] = map[string]bool{}
+		}
+		tags[m[1]][m[2]] = true
+	}
+	held := 0
+	for image, seen := range tags {
+		if len(seen) < 2 {
+			continue
+		}
+		held++
+		if missing := heldBackImageNotIgnored(string(cfg), image); missing != "" {
+			t.Errorf("the Dockerfile holds a stage of %s back at an older release, and dependabot.yml %s", image, missing)
+		}
+	}
+	if held == 0 {
+		t.Skip("no base image is used at two releases, so nothing is held back")
+	}
+}
+
+// heldBackImageNotIgnored says what dependabot.yml lacks for the bot to leave
+// image's release alone, or "" when nothing is missing.
+func heldBackImageNotIgnored(cfg, image string) string {
+	at := strings.Index(cfg, `- dependency-name: "`+image+`"`)
+	if at < 0 || !strings.Contains(cfg[:at], "ignore:") {
+		return "has no ignore entry for it"
+	}
+	entry := cfg[at:]
+	if next := strings.Index(entry[1:], "- dependency-name:"); next >= 0 {
+		entry = entry[:next+1]
+	}
+	for _, kind := range []string{"version-update:semver-major", "version-update:semver-minor"} {
+		if !strings.Contains(entry, `"`+kind+`"`) {
+			return "does not ignore " + kind + " for it"
+		}
+	}
+	return ""
+}
+
+func TestGH014TheHeldBackCheckCatchesAMissingRule(t *testing.T) {
+	const good = "    ignore:\n      - dependency-name: \"alpine\"\n        update-types: [\"version-update:semver-major\", \"version-update:semver-minor\"]\n"
+	if got := heldBackImageNotIgnored(good, "alpine"); got != "" {
+		t.Errorf("a complete rule is reported as %q", got)
+	}
+	for _, bad := range []string{
+		"",
+		"    ignore:\n      - dependency-name: \"node\"\n        update-types: [\"version-update:semver-major\", \"version-update:semver-minor\"]\n",
+		"    ignore:\n      - dependency-name: \"alpine\"\n        update-types: [\"version-update:semver-major\"]\n",
+		"      - dependency-name: \"alpine\"\n        update-types: [\"version-update:semver-major\", \"version-update:semver-minor\"]\n",
+	} {
+		if heldBackImageNotIgnored(bad, "alpine") == "" {
+			t.Errorf("an incomplete rule passed: %q", bad)
+		}
+	}
+}

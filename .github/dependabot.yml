@@ -32,3 +32,12 @@ updates:
     groups:
       images:
         patterns: ["*"]
+    # The backup stage is held back at an older Alpine release on purpose
+    # (see the Dockerfile): the next release no longer packages the database
+    # major the backup needs. The bot cannot skip one stage, so it leaves
+    # Alpine's release alone in every stage and still proposes a new digest
+    # within a release. Moving a stage to a new Alpine release is done by
+    # hand. GH-014 fails when a stage is held back and this entry is missing.
+    ignore:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
