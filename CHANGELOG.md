@@ -76,6 +76,9 @@ Deprecations are announced here one minor release ahead of removal.
 
 ### Changed
 
+- `innsegl status`, `innsegl doctor` and the client service's certificate
+  refusal show times in this machine's time zone, with the offset, instead of
+  UTC. What innsegl records, and what it sends to the core, stays in UTC.
 - **The core container is `innsegl-core`** (RM-346, #594), renamed from
   `innsegl-mcp` (`innsegl-dev-core` on a dev stack). `docker exec` and
   `docker logs` lines name the new container. The old name stays a DNS alias

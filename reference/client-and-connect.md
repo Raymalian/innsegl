@@ -103,6 +103,13 @@ wrote). `innsegl status` takes `-v`: print each finding (unrouted sessions,
 branches the mirror is behind on) whole, with what to do. Without it a
 finding is one short line, and the last line names `-v`.
 
+`innsegl status`, `innsegl doctor` and the client service's certificate
+refusal (the 403 a harness prints) show times in this machine's time zone,
+with the offset: `2026-12-29T10:57:12+01:00`. Nothing is configured. What
+innsegl records, and what it sends to the core, stays in UTC. The two commands
+read the zone each time; the service reads it once, so restart it after the
+machine's zone changes.
+
 A core whose server certificate is publicly trusted (ACME, ADR-0081) is
 recorded in `core.json` as `"server_certificate": "public"`; the client then
 trusts the system's roots for it as well as the core's own CA. `innsegl
@@ -510,6 +517,8 @@ terminal, changes nothing: the command says so and exits 24.
   `scripts/link-bin-selftest.sh` (OPS-171, PROPOSED)
 - `internal/clientjournal/entry_test.go` (JRN-001)
 - `internal/client/unrouted_test.go`, `cmd/innsegl/status_test.go` (HAR-022)
+- `cmd/innsegl/devicetime_test.go`, `internal/client/requestrecovery_test.go`:
+  times on this machine's clock
 - `internal/client/signingwatch_test.go`, `cmd/innsegl/status_test.go` (SIG-015, PROPOSED)
 - `internal/accounts/enrol_test.go` (KEY-001 to KEY-005)
 - `internal/client/hostos_test.go` (CLI-024, CLI-026, PROPOSED: the log hint

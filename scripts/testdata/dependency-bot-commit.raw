@@ -1,0 +1,37 @@
+tree 3425b884a0ebba1f9e645e1e19866fb839ba187f
+parent d0030ac1e2873632d3f769de5e75fb83378ac41b
+author dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com> 1798188121 +0000
+committer GitHub <noreply@github.com> 1798188121 +0000
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJrLixZCRC1aQ7uu5UhlAAA+O8QAAuHzyOkbrK5Ceuolp/8gmoK
+ QIZcELn4SP2Uk2ioRXUMqWv625MAnKS7Itbzq910dP2cIzdfgxMbsauh2PiR0Z7H
+ GSPBLzvSKTkRJuj3fWWXaUvVL+ZaC7DYJpnZX30SpwmcL1R6PT494jvXvsq7mVTd
+ ySI+jakOTzMFlThISfkSsSQfG5UjdFRofVKQ6Kpao4Lij1rbZtb0oPqyD/dJRv39
+ 7O5sJVZ55f3bs2nhknwXcRF4csc7h50u7ha6OppDMorEU7WAC9jBRjgzlOB29me5
+ WmhushYfr8lNSa4hi8CK3Kf/78T9e3iHVp68v/KmnIXm4MJzO6/z93h8AEWDfnS3
+ lxKhuUiVHtKzb6WJ6xp/MwIYaY9s4iEqnSYSg1pmr9v3SdM0EUbvnyj6CMfEMKva
+ eLGNEB/wJBrBO/7UtPGIUOte25/lPB8CADdcCaLYwKGsT5SQpliONH18V4i1gOfD
+ YoxnKGxBfHPJRaSv7i+l/unc7LTLVX2yBTd0GkrBeFH9e0x9pt/e6c25i6dddy7G
+ tPlWAZyA/+8uC9gYE/xJv5rVTltUBHIMBqax0PLXLN5hkzbfphlQRVEGb62zXQGx
+ KyJFgNsYfdQvgBwZbJfWQSRF8rWIpw0qGEXr/7kLJeB+jMIHPm+QPQZKihY9xeN2
+ Zj5Jab/UACL1Yulj9OCq
+ =+yda
+ -----END PGP SIGNATURE-----
+ 
+
+chore(deps): bump github.com/fxamacker/cbor/v2 from 2.9.6 to 2.10.0
+
+Bumps [github.com/fxamacker/cbor/v2](https://github.com/fxamacker/cbor) from 2.9.6 to 2.10.0.
+- [Release notes](https://github.com/fxamacker/cbor/releases)
+- [Commits](https://github.com/fxamacker/cbor/compare/v2.9.6...v2.10.0)
+
+---
+updated-dependencies:
+- dependency-name: github.com/fxamacker/cbor/v2
+  dependency-version: 2.10.0
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>

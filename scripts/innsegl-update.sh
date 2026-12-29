@@ -17,7 +17,11 @@
 #   * a first-parent commit on `main` that is not a merge commit — this
 #     project's `main` only ever moves by a PR's merge commit; a commit
 #     pushed straight to `main` is refused, sight unseen;
-#   * a commit whose signature `innsegl verify` cannot confirm;
+#   * a commit whose signature `innsegl verify` cannot confirm. One kind of
+#     commit it calls unattributed is admitted (ADR-0101): a dependency
+#     update, written by the dependency bot and signed by the hosting platform
+#     with a key pinned in this checkout. Anything else unattributed is
+#     refused;
 #   * on a host with an approvers file (ADR-0089): anything past the newest
 #     commit an approver signed for. origin/main may be ahead of it; the
 #     update goes to the approved commit and no further. With nothing
@@ -102,6 +106,9 @@ DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make update}"
 # not the one in the commits being judged.
 APPROVAL="$(resolve_self)/scripts/deploy-approval.sh"
 VERIFY_CMD="${INNSEGL_UPDATE_VERIFY_CMD:-$(resolve_self)/scripts/verify-commit-here.sh}"
+# As the approval check: this checkout's own copy, with this checkout's own
+# pinned key. A commit being judged brings neither.
+BOT_COMMIT="$(resolve_self)/scripts/dependency-bot-commit.sh"
 SPIRE_ISSUER="${INNSEGL_SPIRE_JWT_ISSUER:-http://spire-oidc:8080}"
 
 # --- args --------------------------------------------------------------------
@@ -328,6 +335,22 @@ for sha in $ALL_NEW; do
   out="$( (cd "$REPO" && sh -c "$VERIFY_CMD $sha") 2>&1)" || true
   case "$out" in
     *"VERDICT: VERIFIED"*) : ;;
+    *"VERDICT: UNATTRIBUTED"*)
+      # ADR-0101. A dependency update claims no agent, so there is nothing
+      # for the verifier to confirm. It is admitted on the hosting platform's
+      # signature, checked against the key pinned here, and on nothing less.
+      if why="$("$BOT_COMMIT" "$REPO" "$sha" 2>&1)"; then
+        echo "innsegl-update: $(git -C "$REPO" rev-parse --short "$sha") is a dependency update, signed by the hosting platform with a pinned key."
+      else
+        subject="$(git -C "$REPO" log -1 --format='%s' "$sha")"
+        {
+          echo "innsegl-update: $(git -C "$REPO" rev-parse --short "$sha") ($subject) is unattributed,"
+          echo "  and it is not a dependency update signed with a pinned key:"
+          printf '%s\n' "$why" | sed 's/^/  /'
+        } >&2
+        refuse "an unattributed commit is admitted only as a signed dependency update: $(git -C "$REPO" rev-parse --short "$sha")"
+      fi
+      ;;
     *)
       subject="$(git -C "$REPO" log -1 --format='%s' "$sha")"
       {
