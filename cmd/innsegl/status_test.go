@@ -60,7 +60,9 @@ func statusFixtureLocal(t *testing.T, components string, serviceUp bool, localBo
 	if !serviceUp {
 		socket = filepath.Join(f.home, "none.sock") // nothing listens
 	}
-	return statusDeps{home: f.home, socket: socket}
+	// Times are shown in the clock's zone: UTC here, so a test reads the same
+	// on every developer's machine.
+	return statusDeps{home: f.home, socket: socket, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // CLI-019 (PROPOSED for doc 07) — with the client service down, status says

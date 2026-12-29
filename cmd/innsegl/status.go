@@ -32,7 +32,8 @@ type statusDeps struct {
 	// socket overrides the client service's CLI socket; empty means the
 	// enrolment's own (client.SocketPath).
 	socket string
-	// now is the clock; nil is time.Now.
+	// now is this machine's clock, and its zone is the one times are shown
+	// in; nil is time.Now.
 	now func() time.Time
 }
 
@@ -67,8 +68,13 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		return exitConnectFailed
 	}
 
+	now := deps.now
+	if now == nil {
+		now = time.Now
+	}
 	var down []string
-	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	tw := deviceTimes{w: table, zone: now().Location()}
 	line := func(name string, up bool, detail string) {
 		state := "up"
 		if !up {
@@ -172,12 +178,12 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		}
 	}
 	found := unroutedLines(tw, unrouted, *verbose)
-	trustBackupLine(tw, paths, deps.now)
+	trustBackupLine(tw, paths, now)
 	found = mirrorBehindLines(tw, paths, *verbose) || found
 	if found && !*verbose {
 		fmt.Fprintf(tw, "\t\teach finding in full, and what to do: innsegl status -v\n")
 	}
-	if err := tw.Flush(); err != nil {
+	if err := table.Flush(); err != nil {
 		return exitConnectFailed
 	}
 	if len(down) > 0 {
@@ -254,9 +260,6 @@ const trustBackupStale = 48 * time.Hour
 // backup is. Missing or stale is a WARN line; like the trust lines above, it
 // does not change the exit status.
 func trustBackupLine(tw io.Writer, paths client.Paths, now func() time.Time) {
-	if now == nil {
-		now = time.Now
-	}
 	newest, err := (&trustbackup.Store{Dir: paths.TrustBackups}).Latest()
 	if err != nil {
 		fmt.Fprintf(tw, "trust backup\tWARN\tno local copy in %s; the client service fetches it on the "+
