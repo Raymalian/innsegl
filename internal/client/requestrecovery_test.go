@@ -213,3 +213,49 @@ func TestRCV005ExpiredCodexDoesNotFallBackAfterRecoveryRefusal(t *testing.T) {
 		core.Close()
 	}
 }
+
+// RCV-002: the core is unreachable for longer than the certificate lasts. A
+// Claude Code request is then forwarded to the provider and journaled, as it
+// is while the certificate is still good (JRN-002). An outage that outlasts
+// the certificate must not stop the session.
+func TestRCV002ExpiredClaudeRequestJournalsDuringCoreDialFailure(t *testing.T) {
+	core, paths := enrolled(t)
+	core.Close()
+	p := newProvider(t)
+	srv, front, _ := startJournalClient(t, paths, p, ServerOptions{})
+	expiry := srv.Leaf().NotAfter
+	srv.Now = func() time.Time { return expiry.Add(time.Minute) }
+
+	if status := scPost(t, front.URL+SessionStatementPath, repoStatement(jrnRepoSession), nil); status != http.StatusAccepted {
+		t.Fatalf("offline workspace statement: got %d, want 202", status)
+	}
+	status, _, body := postJSON(t, front.URL+"/v1/messages?beta=true", `{"messages":[{"role":"user","content":"hi"}]}`,
+		modelHeaders(jrnRepoSession))
+	if status != http.StatusOK || body != jrnSSE {
+		t.Fatalf("a Claude Code request during the outage: %d %q, want the provider's reply", status, body)
+	}
+	if p.hits.Load() != 1 {
+		t.Fatalf("the provider saw %d requests, want 1", p.hits.Load())
+	}
+	if queued := srv.outbox.status().Items; queued != 1 {
+		t.Fatalf("%d exchanges kept for the core, want 1", queued)
+	}
+}
+
+// RCV-005: the refusal says how long until the next retry, not only a time
+// in UTC that a reader sets against a local clock.
+func TestRCV005RequestSaysHowLongUntilTheNextRetry(t *testing.T) {
+	_, paths := enrolled(t)
+	s, err := NewServer(paths, &syncWriter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	s.Now = func() time.Time { return now }
+	s.revoked.Store(true)
+	s.recovery.Store(&RecoveryStatus{State: "retrying", Error: "VPN connection lost", NextRetry: now.Add(4 * time.Minute)})
+	want := "next automatic retry in 4m0s (at " + now.Add(4*time.Minute).Format(time.RFC3339) + ")"
+	if body := certificateRequest(t, s, "provider").Body.String(); !strings.Contains(body, want) {
+		t.Errorf("the refusal %q does not say %q", body, want)
+	}
+}
