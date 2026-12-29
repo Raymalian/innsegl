@@ -18,6 +18,12 @@ updates:
     groups:
       web-packages:
         patterns: ["*"]
+    # The browser driver has to be the release of the browser image the
+    # visual job runs in, and the committed baselines were drawn with it. The
+    # three move together, by hand. GH-015 fails when they differ or when
+    # this entry is missing.
+    ignore:
+      - dependency-name: "@playwright/test"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
@@ -32,3 +38,12 @@ updates:
     groups:
       images:
         patterns: ["*"]
+    # The backup stage is held back at an older Alpine release on purpose
+    # (see the Dockerfile): the next release no longer packages the database
+    # major the backup needs. The bot cannot skip one stage, so it leaves
+    # Alpine's release alone in every stage and still proposes a new digest
+    # within a release. Moving a stage to a new Alpine release is done by
+    # hand. GH-014 fails when a stage is held back and this entry is missing.
+    ignore:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
