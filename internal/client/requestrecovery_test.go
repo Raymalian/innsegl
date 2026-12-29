@@ -63,6 +63,34 @@ func TestRCV005RequestExplainsRecoveryFailureAndRetry(t *testing.T) {
 	}
 }
 
+// RCV-005: the refusal is read in the harness by the person at this machine,
+// so its times are on that machine's clock, with the offset.
+func TestRCV005RefusalShowsTimesOnThisMachinesClock(t *testing.T) {
+	_, paths := enrolled(t)
+	s, err := NewServer(paths, &syncWriter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone := time.FixedZone("CET", 60*60)
+	expired := s.Leaf().NotAfter
+	now := expired.Add(time.Hour).In(zone)
+	next := now.Add(time.Minute)
+	s.Now = func() time.Time { return now }
+	s.recovery.Store(&RecoveryStatus{State: "retrying", Error: "network is unreachable", NextRetry: next.UTC()})
+	w := certificateRequest(t, s, "provider")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("an expired certificate answered %d: %s", w.Code, w.Body)
+	}
+	for _, want := range []string{
+		"certificate expired at " + expired.In(zone).Format(time.RFC3339),
+		"next automatic retry in 1m0s (at " + next.Format(time.RFC3339) + ")",
+	} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("the refusal lacks %q: %s", want, w.Body)
+		}
+	}
+}
+
 // RCV-002/005: a request wakes recovery without waiting for the background
 // loop, while subsequent requests respect the published retry delay.
 func TestRCV002RequestStartsRecoveryAndHonorsBackoff(t *testing.T) {
@@ -242,8 +270,8 @@ func TestRCV002ExpiredClaudeRequestJournalsDuringCoreDialFailure(t *testing.T) {
 	}
 }
 
-// RCV-005: the refusal says how long until the next retry, not only a time
-// in UTC that a reader sets against a local clock.
+// RCV-005: the refusal says how long until the next retry, not only the time
+// of it.
 func TestRCV005RequestSaysHowLongUntilTheNextRetry(t *testing.T) {
 	_, paths := enrolled(t)
 	s, err := NewServer(paths, &syncWriter{})

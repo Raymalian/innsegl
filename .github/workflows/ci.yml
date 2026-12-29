@@ -160,7 +160,7 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           # Pinned to the version the repository is developed against.
           version: v2.13.2
@@ -481,7 +481,8 @@ jobs:
       # fast-forward and redeploy. Hermetic: a throwaway "remote" and "clone"
       # built inside a temp directory, with the verifier and the deploy
       # command both faked. No Docker, no go, no network, and nothing here
-      # ever touches ~/.innsegl-update or a real checkout.
+      # ever touches ~/.innsegl-update or a real checkout. ADR-0101: the
+      # dependency-update cases sign with throwaway keys and check with gpgv.
       - name: innsegl-update fetches, gates and redeploys, or refuses with no change
         run: ./scripts/innsegl-update-selftest.sh
       # ADR-0070. A deployment host loads images built elsewhere only when
