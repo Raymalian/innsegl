@@ -41,11 +41,17 @@
 #      older one, not to the head of origin/main
 #  13. the deploy command is `make update` by default
 #  16. a remote moved back to an older approved commit -> refused, no deploy
+#  17. a dependency update the hosting platform signed  -> updates (ADR-0101)
+#  18. the same, signed with a key that is not pinned   -> refused, no deploy
+#  19. the same, from an author that is not the bot     -> refused, no deploy
+#  20. the same, with no signature at all               -> refused, no deploy
+#  21. the same, with a failed verdict                  -> refused, no deploy
+#  22. the pinned key checks a real dependency update
 #
 # USAGE
 #   scripts/innsegl-update-selftest.sh
 #
-# Needs bash and git. No Docker, no MCP, no network, no go: verify and deploy
+# Needs bash, git, gpg and gpgv. No Docker, no MCP, no network, no go: verify and deploy
 # are both fakes, so nothing here builds or runs the real innsegl binary.
 
 set -uo pipefail
@@ -130,6 +136,13 @@ if [ -n "${INNSEGL_TEST_VERIFY_FAIL:-}" ] && [ "$sha" = "$INNSEGL_TEST_VERIFY_FA
   echo "  VERDICT: FAILED"
   exit 3
 fi
+case " ${INNSEGL_TEST_VERIFY_UNATTRIBUTED:-} " in
+  *" $sha "*)
+    echo "innsegl verify (fake)"
+    echo
+    echo "  VERDICT: UNATTRIBUTED"
+    exit 5 ;;
+esac
 echo "innsegl verify (fake)"
 echo
 echo "  VERDICT: VERIFIED"
@@ -160,6 +173,8 @@ run_update() {
     INNSEGL_TEST_DEPLOY_CALLS="$DEPLOY_CALLS" \
     INNSEGL_TEST_VERIFY_CALLS="$VERIFY_CALLS" \
     INNSEGL_TEST_VERIFY_FAIL="${VERIFY_FAIL_SHA:-}" \
+    INNSEGL_TEST_VERIFY_UNATTRIBUTED="${VERIFY_UNATTRIBUTED_SHAS:-}" \
+    INNSEGL_UPDATE_BOT_SIGNER="${BOT_SIGNER:-}" \
     "$UPDATE" "$@" 2>&1)"
   RUN_STATUS=$?
 }
@@ -538,6 +553,142 @@ else
 $RUN_OUT"
 fi
 rm -f "$HOST_HOME/.innsegl/approvers"
+
+# ===========================================================================
+echo
+echo "cases 17 to 22 — a dependency update signed by the hosting platform (ADR-0101)"
+# ===========================================================================
+BOT_AUTHOR_NAME='dependabot[bot]'
+BOT_AUTHOR_EMAIL='49699333+dependabot[bot]@users.noreply.github.com'
+PLATFORM_NAME='GitHub'
+PLATFORM_EMAIL='noreply@github.com'
+
+new_signer() {  # new_signer <name> — a throwaway signing key; prints its public key file
+  local home="$TMP/gpg-$1"
+  mkdir -m 700 "$home"
+  GNUPGHOME="$home" gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+    --quick-generate-key "selftest $1 <$1@innsegl.invalid>" rsa2048 sign never >/dev/null 2>&1
+  GNUPGHOME="$home" gpg --batch --quiet --armor --export > "$home/public.asc"
+  printf '%s\n' "$home/public.asc"
+}
+PINNED_KEY="$(new_signer pinned)"
+OTHER_KEY="$(new_signer other)"
+
+# setup_bot_case <name> <author-name> <author-email> <signer-name|none> — as
+# setup_pr_case, but the feature commit is written by <author>, committed by
+# the hosting platform and, unless "none", signed with that signer's key. The
+# signature is put into the commit object by hand, so no git signing setting
+# of this machine takes part.
+setup_bot_case() {
+  local name="$1" an="$2" ae="$3" signer="$4" raw sig obj
+  PR_REMOTE="$TMP/$name-remote"
+  PR_CLONE="$TMP/$name-clone"
+  new_repo "$PR_REMOTE"
+  commit_file "$PR_REMOTE" seed.txt one seed
+  PR_BASE="$(git -C "$PR_REMOTE" rev-parse main)"
+  clone_of "$PR_REMOTE" "$PR_CLONE"
+
+  git -C "$PR_REMOTE" checkout -q -b feature
+  GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" \
+    GIT_COMMITTER_NAME="$PLATFORM_NAME" GIT_COMMITTER_EMAIL="$PLATFORM_EMAIL" \
+    commit_file "$PR_REMOTE" go.mod bumped "chore(deps): bump a module"
+  if [ "$signer" != none ]; then
+    raw="$TMP/$name-raw"; sig="$TMP/$name-sig"; obj="$TMP/$name-obj"
+    git -C "$PR_REMOTE" cat-file commit HEAD > "$raw"
+    GNUPGHOME="$TMP/gpg-$signer" gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+      --armor --detach-sign --output "$sig" "$raw"
+    awk -v sig="$sig" '
+      !done && /^$/ {
+        first = 1
+        while ((getline line < sig) > 0) { print (first ? "gpgsig " : " ") line; first = 0 }
+        done = 1
+      }
+      { print }' "$raw" > "$obj"
+    git -C "$PR_REMOTE" reset -q --hard "$(git -C "$PR_REMOTE" hash-object -t commit -w "$obj")"
+  fi
+  PR_CHILD="$(git -C "$PR_REMOTE" rev-parse feature)"
+  git -C "$PR_REMOTE" checkout -q main
+  git -C "$PR_REMOTE" merge -q --no-ff --no-edit -m "Merge feature into main" feature
+  PR_MERGE="$(git -C "$PR_REMOTE" rev-parse main)"
+}
+
+refused_unchanged() {  # the last run was refused, deployed nothing and moved nothing
+  [ "$RUN_STATUS" -eq 1 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 0 ] &&
+    [ "$(git -C "$PR_CLONE" rev-parse main)" = "$PR_BASE" ]
+}
+
+BOT_SIGNER="$PINNED_KEY"
+
+setup_bot_case case17 "$BOT_AUTHOR_NAME" "$BOT_AUTHOR_EMAIL" pinned
+VERIFY_UNATTRIBUTED_SHAS="$PR_CHILD"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state17" --yes
+if [ "$RUN_STATUS" -eq 0 ] && [ "$(ncalls "$DEPLOY_CALLS")" -eq 1 ] && [ "$(git -C "$PR_CLONE" rev-parse main)" = "$PR_MERGE" ] &&
+   printf '%s' "$RUN_OUT" | grep -q "dependency update"; then
+  ok "17. a dependency update signed with the pinned key is deployed, and the update says so"
+else
+  bad "17. a dependency update signed with the pinned key is deployed, and the update says so" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_bot_case case18 "$BOT_AUTHOR_NAME" "$BOT_AUTHOR_EMAIL" other
+VERIFY_UNATTRIBUTED_SHAS="$PR_CHILD"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state18" --yes
+if refused_unchanged && printf '%s' "$RUN_OUT" | grep -q "pinned"; then
+  ok "18. a dependency update signed with a key that is not pinned is refused"
+else
+  bad "18. a dependency update signed with a key that is not pinned is refused" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_bot_case case19 "Someone Else" "someone@innsegl.invalid" pinned
+VERIFY_UNATTRIBUTED_SHAS="$PR_CHILD"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state19" --yes
+if refused_unchanged && printf '%s' "$RUN_OUT" | grep -q "dependency bot"; then
+  ok "19. a commit the pinned key signed for another author is refused"
+else
+  bad "19. a commit the pinned key signed for another author is refused" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_bot_case case20 "$BOT_AUTHOR_NAME" "$BOT_AUTHOR_EMAIL" none
+VERIFY_UNATTRIBUTED_SHAS="$PR_CHILD"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state20" --yes
+if refused_unchanged && printf '%s' "$RUN_OUT" | grep -q "pinned"; then
+  ok "20. an unsigned commit under the bot's name is refused"
+else
+  bad "20. an unsigned commit under the bot's name is refused" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+
+setup_bot_case case21 "$BOT_AUTHOR_NAME" "$BOT_AUTHOR_EMAIL" pinned
+VERIFY_UNATTRIBUTED_SHAS=""
+VERIFY_FAIL_SHA="$PR_CHILD"
+: > "$DEPLOY_CALLS"
+run_update "$PR_CLONE" "$TMP/state21" --yes
+if refused_unchanged; then
+  ok "21. a failed verdict is refused, whoever signed the commit"
+else
+  bad "21. a failed verdict is refused, whoever signed the commit" "status=$RUN_STATUS
+$RUN_OUT"
+fi
+VERIFY_FAIL_SHA=""
+BOT_SIGNER=""
+
+# MEASURED: this is a dependency update as it reached main, byte for byte. Its
+# message ends without a newline, which is why the signed text is taken from
+# git and never rebuilt with a line tool.
+REAL="$TMP/real-commit"
+new_repo "$REAL"
+REAL_SHA="$(git -C "$REAL" hash-object -t commit -w "$ROOT/scripts/testdata/dependency-bot-commit.raw")"
+if REAL_OUT="$("$ROOT/scripts/dependency-bot-commit.sh" "$REAL" "$REAL_SHA" 2>&1)"; then
+  ok "22. the pinned key checks a real dependency update"
+else
+  bad "22. the pinned key checks a real dependency update" "$REAL_OUT"
+fi
 
 if grep -q '^DEPLOY_CMD="${INNSEGL_UPDATE_DEPLOY_CMD:-make update}"$' "$UPDATE"; then
   ok "13. the deploy command is make update by default"

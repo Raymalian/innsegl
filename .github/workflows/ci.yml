@@ -481,7 +481,8 @@ jobs:
       # fast-forward and redeploy. Hermetic: a throwaway "remote" and "clone"
       # built inside a temp directory, with the verifier and the deploy
       # command both faked. No Docker, no go, no network, and nothing here
-      # ever touches ~/.innsegl-update or a real checkout.
+      # ever touches ~/.innsegl-update or a real checkout. ADR-0101: the
+      # dependency-update cases sign with throwaway keys and check with gpgv.
       - name: innsegl-update fetches, gates and redeploys, or refuses with no change
         run: ./scripts/innsegl-update-selftest.sh
       # ADR-0070. A deployment host loads images built elsewhere only when

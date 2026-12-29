@@ -123,6 +123,7 @@ maintainer ask "why is it like this?"
 | [0098](0098-a-setting-reaches-a-step-through-what-is-rendered-with-it.md) | A setting reaches a step through what is rendered with it | accepted | 2026-12-22 |
 | [0099](0099-the-ca-bootstrap-is-the-fourth-image.md) | The CA bootstrap is the fourth image | accepted | 2026-12-22 |
 | [0100](0100-client-secrets-are-sealed-by-the-hardware-store.md) | The client's secrets at rest are sealed by the hardware store | accepted | 2026-12-23 |
+| [0101](0101-an-update-admits-a-dependency-update-the-hosting-platform-signed.md) | An update admits a dependency update the hosting platform signed | accepted | 2026-12-29 |
 
 ## Open items
 
