@@ -27,6 +27,8 @@ services:
     container_name: innsegl-dev-spire-server
   spire-admin-relay:
     container_name: innsegl-dev-spire-admin-relay
+  spire-attestor-filter:
+    container_name: innsegl-dev-spire-attestor-filter
   spire-agent:
     container_name: innsegl-dev-spire-agent
   spire-oidc:

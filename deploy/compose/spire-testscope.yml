@@ -77,6 +77,9 @@ services:
   spire-server:
     container_name: ${INNSEGL_SPIRE_TEST_STACK:?set by the test harness to innsegl-<suite>test-<pid>; this overlay must never build a stack under a shared name}-spire-server
 
+  spire-attestor-filter:
+    container_name: ${INNSEGL_SPIRE_TEST_STACK:?set by the test harness to innsegl-<suite>test-<pid>; this overlay must never build a stack under a shared name}-spire-attestor-filter
+
   spire-agent:
     container_name: ${INNSEGL_SPIRE_TEST_STACK:?set by the test harness to innsegl-<suite>test-<pid>; this overlay must never build a stack under a shared name}-spire-agent
 
