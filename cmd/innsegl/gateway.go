@@ -957,6 +957,18 @@ func openGateway(ctx context.Context, o gatewayOptions, log *serveLog) (servedGa
 		// ordering: a guard added inside Guards reaches this command line
 		// for free, with nothing here to remember to update.
 		Guards: gateway.Guards(rateLimit, identityGuard, witnesses...),
+		// GW-021, #737: a reply the upstream cut short is forwarded as a
+		// short 200, and the tool calls in the part that never arrived are
+		// never observed. Said here, by side and size, with nothing of the
+		// reply.
+		OnReplyCut: func(cut gateway.ReplyCut) {
+			if cut.Side != gateway.ReplyCutByUpstream {
+				// A caller that leaves mid-reply is ordinary.
+				return
+			}
+			log.warn("a model reply was cut short: what it still held was not relayed and not observed",
+				"side", string(cut.Side), "relayed_bytes", cut.Relayed, "err", cut.Err)
+		},
 	}
 	// The gateway sees a subagent finish (its final reply ends the turn and
 	// asks for no tool) and marks it, as SubagentStop does from the hook.
