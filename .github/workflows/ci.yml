@@ -222,6 +222,11 @@ jobs:
       # ~/.claude.json.
       - name: install.sh merges, never clobbers, and undoes exactly what it added
         run: ./scripts/install-selftest.sh
+      # ADR-0102. Every command the hardening step would run on a host is a
+      # recorder here: nothing reads or changes the runner's SSH server or
+      # firewall.
+      - name: the host-hardening step never locks its user out
+        run: ./scripts/harden-host-selftest.sh
 
   client-build:
     name: client build and restart

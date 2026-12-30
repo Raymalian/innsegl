@@ -8,11 +8,15 @@
 #   1. Checks the prerequisites — including that the innsegl binary this
 #      checkout builds (`make build`) exists — and refuses before touching
 #      anything if one is missing.
-#   2. Brings the stack up (`make start`, or $INNSEGL_INSTALL_START_CMD).
-#   3. Builds the innsegl binary.
-#   4. Links each DIR argument (`$INNSEGL_BIN_PATH link DIR`, or
+#   2. Hardens this host (`scripts/harden-host.sh`, ADR-0102): on a Linux
+#      server, SSH password and root login off, and an inbound firewall on.
+#      It says each change as it makes it, leaves a host that is already
+#      hardened alone, and never risks a lockout. `--no-harden` skips it.
+#   3. Brings the stack up (`make start`, or $INNSEGL_INSTALL_START_CMD).
+#   4. Builds the innsegl binary.
+#   5. Links each DIR argument (`$INNSEGL_BIN_PATH link DIR`, or
 #      $INNSEGL_INSTALL_LINK_CMD).
-#   5. Prints the dashboard URL, the one-time setup link while no account
+#   6. Prints the dashboard URL, the one-time setup link while no account
 #      exists, and how a machine connects.
 #
 # IT WRITES NO HARNESS SETTINGS. Every machine that runs agents, the core
@@ -23,8 +27,9 @@
 # out; that, and --hardened, --egress-control, --pause and --resume, moved to
 # `innsegl connect`, and naming one here says so.
 #
-# `--dry-run` runs step 1 (so a missing prerequisite is still caught) and then
-# only prints what steps 2-4 would run; nothing on disk changes.
+# `--dry-run` runs step 1 (so a missing prerequisite is still caught), asks
+# step 2 what it would change, and then only prints what steps 3-5 would
+# run; nothing on disk changes.
 #
 # Agents' commits are signed through the gateway (ADR-0059), and a human
 # commits with plain git, so nothing is put on PATH.
@@ -42,7 +47,7 @@
 # --uninstall, and it never installs that wiring — only removes it.
 #
 # USAGE
-#   install.sh [--local-client] [--dry-run] [--uninstall] [--uninstall-legacy] [DIR...]
+#   install.sh [--local-client] [--no-harden] [--dry-run] [--uninstall] [--uninstall-legacy] [DIR...]
 #
 # See scripts/install-selftest.sh for what this is tested against, and
 # deploy/compose/README.md for what the stack this brings up actually is.
@@ -61,6 +66,8 @@ BUILD_CMD="${INNSEGL_INSTALL_BUILD_CMD:-make build}"
 # the one-time setup link rather than leaving the operator to run
 # `innsegl admin-credential enrol-code` and build the URL by hand.
 SETUP_LINK_CMD="${INNSEGL_INSTALL_SETUP_LINK_CMD:-scripts/setup-link.sh}"
+# ADR-0102: the host's SSH server and inbound firewall.
+HARDEN_CMD="${INNSEGL_INSTALL_HARDEN_CMD:-scripts/harden-host.sh}"
 
 # The compiled innsegl binary this checkout's `make build` produces.
 INNSEGL_BIN_PATH="${INNSEGL_BIN_PATH:-$ROOT/innsegl}"
@@ -82,21 +89,23 @@ LEGACY_MCP_URL="${INNSEGL_INSTALL_LEGACY_MCP_URL:-http://127.0.0.1:28080/}"
 
 DRY_RUN=0
 LOCAL_CLIENT=0
+HARDEN=1
 UNINSTALL=0
 UNINSTALL_LEGACY=0
 DIRS=()
 
 usage() {
   cat <<'EOF'
-usage: install.sh [--local-client] [--dry-run] [--uninstall] [--uninstall-legacy] [DIR...]
+usage: install.sh [--local-client] [--no-harden] [--dry-run] [--uninstall] [--uninstall-legacy] [DIR...]
 
-Installs the innsegl server: brings the stack up, builds the innsegl
-binary, and makes each DIR signable. Every machine that runs agents, this
+Installs the innsegl server: hardens this host, brings the stack up, builds
+the innsegl binary, and makes each DIR signable. Every machine that runs agents, this
 one included, connects to it with `innsegl connect`, which writes that
 machine's managed settings, runs its client service, and can pause, update
 or remove them.
 
   --local-client         also say how to connect THIS machine to the core
+  --no-harden            leave this host's SSH server and firewall as they are
   --dry-run              print what would change; touch nothing
   --uninstall            remove the innsegl-commit symlink an older install added
   --uninstall-legacy     also remove the OLD hook-and-MCP wiring (opt-in)
@@ -114,6 +123,7 @@ parse_args() {
     case "$1" in
       --dry-run) DRY_RUN=1; shift ;;
       --local-client) LOCAL_CLIENT=1; shift ;;
+      --no-harden) HARDEN=0; shift ;;
       --uninstall) UNINSTALL=1; shift ;;
       --uninstall-legacy) UNINSTALL_LEGACY=1; shift ;;
       --hardened) moved --hardened "innsegl connect ... --hardened" ;;
@@ -531,8 +541,24 @@ main() {
 
   check_prereqs
 
+  # ADR-0102: before anything listens. The step prints every change it
+  # makes; what it could not safely do is a WARNING line, and never stops
+  # the install: a core on a host it could not harden still records.
+  if [ "$HARDEN" -eq 0 ]; then
+    echo "==> this host was not hardened (--no-harden): its SSH server and firewall are as you left them"
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    echo "==> hardening this host: what would change (--no-harden skips this step)"
+    ( cd "$ROOT" && eval "$HARDEN_CMD --dry-run" ) || true
+  else
+    echo "==> hardening this host: SSH and the inbound firewall (--no-harden skips this step)"
+    run_step "$HARDEN_CMD" || echo "install.sh: the hardening step failed; this host is as it was. Run scripts/harden-host.sh to see why." >&2
+  fi
+
   echo "==> bringing the stack up"
   run_step "$START_CMD"
+  if [ "$HARDEN" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+    run_step "$HARDEN_CMD --ports" || true
+  fi
 
   echo "==> building the innsegl binary"
   run_step "$BUILD_CMD"

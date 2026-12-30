@@ -124,6 +124,7 @@ maintainer ask "why is it like this?"
 | [0099](0099-the-ca-bootstrap-is-the-fourth-image.md) | The CA bootstrap is the fourth image | accepted | 2026-12-22 |
 | [0100](0100-client-secrets-are-sealed-by-the-hardware-store.md) | The client's secrets at rest are sealed by the hardware store | accepted | 2026-12-23 |
 | [0101](0101-an-update-admits-a-dependency-update-the-hosting-platform-signed.md) | An update admits a dependency update the hosting platform signed | accepted | 2026-12-29 |
+| [0102](0102-the-installer-hardens-the-core-host.md) | The installer hardens the core host | accepted | 2026-12-30 |
 
 ## Open items
 
