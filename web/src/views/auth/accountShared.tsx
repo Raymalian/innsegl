@@ -113,7 +113,16 @@ export function AccountSection({
 
 /** Copies one value. Says "Copied" only once the clipboard accepted it:
  * an unverified claim is worse than an admitted failure (P2). */
-export function CopyButton({ value, label }: { readonly value: string; readonly label: string }) {
+export function CopyButton({
+  value,
+  label,
+  className = smallButton,
+}: {
+  readonly value: string;
+  readonly label: string;
+  /** The button's own classes; the small button unless a block needs a larger one. */
+  readonly className?: string;
+}) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -126,7 +135,7 @@ export function CopyButton({ value, label }: { readonly value: string; readonly 
     }
   };
   return (
-    <button type="button" onClick={() => void copy()} className={smallButton}>
+    <button type="button" onClick={() => void copy()} className={className}>
       {copied ? strings.account.copied : label}
     </button>
   );

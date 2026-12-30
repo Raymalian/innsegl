@@ -121,22 +121,30 @@ for (const mode of ["light", "dark"] as const) {
       });
     });
 
-    test(`the account page (${mode})`, async ({ page }) => {
-      // A fixed instant: the page shows ages ("4 days ago"), and a picture
-      // taken against the real clock changes every day.
-      await page.clock.install({ time: new Date("2026-10-03T12:00:00Z") });
-      await installAccountMocks(page);
-      await page.goto("/account");
-      await expect(page.getByText("MacBook", { exact: true })).toBeVisible();
-  // RM-333: every section loads its own read; wait for the last ones.
-  await expect(page.getByText("This browser")).toBeVisible();
-  await expect(page.getByRole("link", { name: "claude-code" })).toBeVisible();
-      await page.evaluate(() => document.fonts.ready);
+    // FE-162: the account page is one area per address; a picture of each
+    // that carries its own layout.
+    for (const area of [
+      { name: "profile", path: "/account", loaded: "Copy user ID" },
+      { name: "sign-in", path: "/account/sign-in", loaded: "This browser" },
+      { name: "unlock", path: "/account/unlock", loaded: "What it is for" },
+      { name: "machines", path: "/account/machines", loaded: "claude-code" },
+    ] as const) {
+      test(`the account page, ${area.name} (${mode})`, async ({ page }) => {
+        // A fixed instant: the page shows ages ("4 days ago"), and a picture
+        // taken against the real clock changes every day.
+        await page.clock.install({ time: new Date("2026-10-03T12:00:00Z") });
+        await installAccountMocks(page);
+        await page.goto(area.path);
+        await expect(
+          page.getByText(area.loaded, { exact: true }).or(page.getByRole("button", { name: area.loaded })).first(),
+        ).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
 
-      await expect(page).toHaveScreenshot(`account-page-${mode}.png`, {
-        fullPage: true,
-        animations: "disabled",
+        await expect(page).toHaveScreenshot(`account-${area.name}-${mode}.png`, {
+          fullPage: true,
+          animations: "disabled",
+        });
       });
-    });
+    }
   });
 }

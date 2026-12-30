@@ -76,7 +76,7 @@ export const fieldInput =
  * the emphasis strength a page-level decision earns (public-verify's own
  * submitButton is the lighter, in-flow version of this same shape). */
 export const primaryButton =
-  "self-start rounded-sm border-[length:var(--innsegl-border-width-hairline)] border-solid border-accent-line bg-accent-emphasis px-4 py-2 font-medium text-ink-on-emphasis whitespace-nowrap disabled:opacity-60";
+  "self-start inline-flex min-h-[2.75rem] items-center rounded-md border-[length:var(--innsegl-border-width-hairline)] border-solid border-accent-line bg-accent-emphasis px-5 py-2 text-prose font-semibold text-ink-on-emphasis whitespace-nowrap disabled:opacity-60";
 
 /** The header's sign-out control, and the account-name link beside it —
  * small, quiet, chrome rather than a page-level decision. */
@@ -102,7 +102,7 @@ export const card = `${hairline} flex flex-col gap-4 rounded-md border-line bg-s
 
 /** A quiet, secondary action beside the page's one primary button —
  * rename, cancel, "use a recovery code". */
-export const secondaryButton = `${hairline} self-start rounded-sm border-line bg-surface px-3 py-1.5 text-micro text-ink ${stateTransition} ${focusRing} hover:bg-hover disabled:opacity-60`;
+export const secondaryButton = `${hairline} self-start inline-flex min-h-[2.75rem] items-center rounded-md border-line-strong bg-surface px-4 py-2 text-body font-medium text-ink whitespace-nowrap ${stateTransition} ${focusRing} hover:bg-hover disabled:opacity-60`;
 
 /** A link-styled button — "Rename", "Use a recovery code" — where the
  * action is a secondary word among others rather than its own control. */
@@ -143,7 +143,7 @@ export const orgList = "flex flex-col gap-2";
 export const orgRow = "flex flex-wrap items-baseline gap-2";
 
 /** A small quiet control: copy, add a passkey, cancel. */
-export const smallButton = `${hairline} self-start inline-flex items-center gap-1 rounded-sm border-line bg-surface px-2 py-0.5 text-micro text-ink ${stateTransition} ${focusRing} hover:bg-hover disabled:opacity-60`;
+export const smallButton = `${hairline} self-start inline-flex min-h-[2.5rem] items-center gap-1 rounded-md border-line-strong bg-surface px-3 py-1 text-body text-ink whitespace-nowrap ${stateTransition} ${focusRing} hover:bg-hover disabled:opacity-60`;
 
 /** Role, kind — a neutral word on a pill, never a verdict. */
 export const neutralPill = `${badgeBase} ${hairline} border-line bg-sunken text-ink-secondary`;
@@ -188,3 +188,22 @@ export const scrollingTablePanel = `${tablePanel} ${tableScroll} relative`;
  * label, and the chosen one carries the accent. */
 export const kindChoice =
   "flex cursor-pointer items-start gap-3 rounded-md border-[length:var(--innsegl-border-width-hairline)] border-solid border-line-strong bg-raised p-3 has-[:checked]:border-accent-line has-[:checked]:bg-accent-surface";
+
+/* ── FE-162: the account page is a menu and one area at a time. ─────────── */
+
+/** The menu beside the open area; stacked above it on a narrow screen. */
+export const accountLayout = "flex flex-col gap-6 md:flex-row md:items-start md:gap-8";
+export const areaMenu = "flex shrink-0 flex-wrap gap-1 md:w-[14rem] md:flex-col";
+export const areaLink = `flex min-h-[2.75rem] items-center rounded-md px-3 py-2 text-prose text-ink-secondary ${stateTransition} ${focusRing} hover:bg-hover aria-[current]:bg-accent-surface aria-[current]:font-semibold aria-[current]:text-accent`;
+export const areaBody = "flex min-w-0 max-w-[48rem] flex-1 flex-col gap-6";
+export const areaLeadText = "max-w-prose text-prose leading-prose text-ink-secondary";
+
+/** FE-164: one thing per row — a passkey, a key — as a card, not a table
+ * line: its name large, what is known about it in words, its actions at
+ * full size on the trailing edge. */
+export const itemList = "flex flex-col gap-3";
+export const itemRow = `${hairline} flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border-line bg-surface p-4`;
+export const itemMain = "flex min-w-[12rem] flex-1 flex-col gap-1";
+export const itemTitle = "flex flex-wrap items-center gap-2 text-prose font-semibold text-ink";
+export const itemFacts = "text-body text-ink-secondary";
+export const itemActions = "flex flex-wrap items-center gap-2";

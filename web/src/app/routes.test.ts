@@ -12,6 +12,9 @@ import { describe, expect, it } from "vitest";
 import {
   VIEWS,
   emptyRunsFilters,
+  ACCOUNT_AREAS,
+  accountAreaOf,
+  accountPath,
   isAccountPath,
   isSetupPath,
   parseRoute,
@@ -222,10 +225,35 @@ describe("#445: /setup and /account, deliberately outside VIEWS/Route", () => {
     expect(setupCodeFrom("/setup?code=")).toBe("");
   });
 
-  it("isAccountPath matches only /account", () => {
+  it("isAccountPath matches /account and its named areas only", () => {
     expect(isAccountPath("/account")).toBe(true);
     expect(isAccountPath("/account?notice=recovery-signin")).toBe(true);
+    expect(isAccountPath("/account/sign-in")).toBe(true);
+    expect(isAccountPath("/account/no-such-area")).toBe(false);
+    expect(isAccountPath("/account/sign-in/deeper")).toBe(false);
     expect(isAccountPath("/")).toBe(false);
     expect(isAccountPath("/setup")).toBe(false);
+  });
+
+  it("FE-162: the account page has six areas, each one level under /account", () => {
+    expect([...ACCOUNT_AREAS]).toEqual([
+      "profile",
+      "sign-in",
+      "unlock",
+      "machines",
+      "members",
+      "organisation",
+    ]);
+    expect(accountAreaOf("/account")).toBe("profile");
+    expect(accountAreaOf("/account?notice=sso-linked")).toBe("profile");
+    expect(accountAreaOf("/account/unlock")).toBe("unlock");
+    expect(accountAreaOf("/account/nope")).toBeNull();
+    expect(accountAreaOf("/runs")).toBeNull();
+    expect(accountPath("profile")).toBe("/account");
+    for (const area of ACCOUNT_AREAS) {
+      expect(accountAreaOf(accountPath(area))).toBe(area);
+      // doc 06 §3: no nesting deeper than view → detail.
+      expect(accountPath(area).split("/").filter(Boolean).length).toBeLessThanOrEqual(2);
+    }
   });
 });

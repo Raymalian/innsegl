@@ -53,7 +53,7 @@ describe("FE-158 the cannot-sign banner on every page", () => {
     render(<CannotSignBanner />);
     expect(await screen.findByText(strings.banner.title)).toBeInTheDocument();
     expect(screen.getByText(strings.banner.reason("the store is sealed"))).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: strings.banner.action })).toHaveAttribute("href", "/account?unlock");
+    expect(screen.getByRole("link", { name: strings.banner.action })).toHaveAttribute("href", "/account/unlock?unlock");
   });
 
   it.each([
@@ -82,7 +82,7 @@ describe("FE-158 the cannot-sign banner on every page", () => {
   it("keeps out of the way on the unlock page, and goes when an unlock is reported", async () => {
     let custody: unknown = LOCKED;
     install("owner", true, () => custody);
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     render(<CannotSignBanner />);
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText(strings.banner.title)).toBeNull();

@@ -70,9 +70,18 @@ type AccountUpdate struct {
 // the new passkey will carry. The answer is the same ceremonyResponse
 // enrolment returns; .../finish takes the same finishRequest and answers the
 // AccountPasskey it added.
+//
+// Kind is where the person wants the passkey kept. Empty leaves the choice
+// to the browser. PasskeyKindSecurityKey asks for a hardware security key:
+// a browser's own dialog keeps that choice behind a second menu.
 type PasskeyBeginRequest struct {
 	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
 }
+
+// PasskeyKindSecurityKey is the one named place a new passkey can be asked
+// to go.
+const PasskeyKindSecurityKey = "security_key"
 
 // PasskeyRename is PATCH /api/v1/account/passkeys/{id}'s body.
 type PasskeyRename struct {

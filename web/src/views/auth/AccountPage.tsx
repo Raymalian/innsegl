@@ -24,7 +24,8 @@
 
 import { useEffect, useId, useState, type FormEvent } from "react";
 
-import { navigate } from "../../app/router";
+import { Link, navigate, usePath } from "../../app/router";
+import { ACCOUNT_AREAS, accountAreaOf, accountPath, type AccountArea } from "../../app/routes";
 import {
   AgentsSection,
   MachinesSection,
@@ -48,13 +49,24 @@ import {
   signOutOtherSessions,
   updateAccount,
   type AddPasskeyStep,
+  type PasskeyKind,
   type WebAuthnBrowser,
 } from "./client";
 import { formatDate, formatDateTime } from "./format";
 import { strings } from "./strings";
 import type { Account, AccountPasskey } from "./types";
 import {
-  accountShell,
+  accountLayout,
+  itemActions,
+  itemFacts,
+  itemList,
+  itemMain,
+  itemRow,
+  itemTitle,
+  areaBody,
+  areaLeadText,
+  areaLink,
+  areaMenu,
   card,
   cell,
   columnHeader,
@@ -71,7 +83,6 @@ import {
   identityGrid,
   identityName,
   inlineLinkButton,
-  introText,
   mutedText,
   noticeBase,
   noticeBody,
@@ -87,7 +98,6 @@ import {
   secondaryText,
   section,
   sectionHeading,
-  smallButton,
   srOnly,
   table,
   scrollingTablePanel,
@@ -122,7 +132,7 @@ function initialSSONotice(): { readonly text: string; readonly refused: boolean 
 }
 
 export function AccountPage({ browser = realBrowser() }: AccountPageProps) {
-  const headingId = useId();
+  const area = accountAreaOf(usePath()) ?? "profile";
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [showRecoverySignInNotice] = useState(initialNoticeFlag);
   const [ssoNotice] = useState(initialSSONotice);
@@ -146,58 +156,81 @@ export function AccountPage({ browser = realBrowser() }: AccountPageProps) {
   // A refresh of /account?notice=… would otherwise show the banner again
   // forever; the state above already captured whether to show it once.
   useEffect(() => {
-    if (showRecoverySignInNotice || ssoNotice !== null) navigate("/account", { replace: true });
+    // Each notice lands on the area it is about: a recovery sign-in on the
+    // passkeys it asks for, an organisation's sign-in on its own page.
+    if (showRecoverySignInNotice) navigate(accountPath("sign-in"), { replace: true });
+    else if (ssoNotice !== null) navigate(accountPath("organisation"), { replace: true });
   }, [showRecoverySignInNotice, ssoNotice]);
 
   return (
-    <section aria-labelledby={headingId} className={accountShell}>
-      <header className={pageIntro}>
-        <h1 id={headingId} className={pageHeading}>
-          {strings.account.heading}
-        </h1>
-        <p className={introText}>{strings.account.summary}</p>
-      </header>
+    <div className={accountLayout}>
+      <nav aria-label={strings.account.areaNav}>
+        <ul className={areaMenu}>
+          {ACCOUNT_AREAS.map((item) => (
+            <li key={item}>
+              <Link to={accountPath(item)} className={areaLink}>
+                {strings.account.areas[item]}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
 
-      {ssoNotice !== null && (
-        <p
-          role={ssoNotice.refused ? "alert" : "status"}
-          className={ssoNotice.refused ? `${noticeBase} ${degraded}` : `${noticeBase} ${mutedText}`}
-        >
-          <span className={noticeBody}>{ssoNotice.text}</span>
-        </p>
-      )}
+      {/* A plain block: named after its heading it would be a second region
+        * called "Machines" around the one the machines table is. */}
+      <div className={areaBody}>
+        <header className={pageIntro}>
+          <h1 className={pageHeading}>
+            {strings.account.areas[area]}
+          </h1>
+          <p className={areaLeadText}>{strings.account.areaLead[area]}</p>
+        </header>
 
-      {load.status === "loading" && <p className={proseText}>{strings.session.checking}</p>}
+        {ssoNotice !== null && (
+          <p
+            role={ssoNotice.refused ? "alert" : "status"}
+            className={ssoNotice.refused ? `${noticeBase} ${degraded}` : `${noticeBase} ${mutedText}`}
+          >
+            <span className={noticeBody}>{ssoNotice.text}</span>
+          </p>
+        )}
 
-      {load.status === "failed" && (
-        <p role="alert" className={`${noticeBase} ${degraded}`}>
-          <span className={noticeBody}>{load.message}</span>
-        </p>
-      )}
+        {load.status === "loading" && <p className={proseText}>{strings.session.checking}</p>}
 
-      {load.status === "loaded" && (
-        <AccountLoaded
-          account={load.account}
-          reload={reload}
-          browser={browser}
-          showRecoverySignInNotice={showRecoverySignInNotice}
-        />
-      )}
-    </section>
+        {load.status === "failed" && (
+          <p role="alert" className={`${noticeBase} ${degraded}`}>
+            <span className={noticeBody}>{load.message}</span>
+          </p>
+        )}
+
+        {load.status === "loaded" && (
+          <AccountLoaded
+            area={area}
+            account={load.account}
+            reload={reload}
+            browser={browser}
+            showRecoverySignInNotice={showRecoverySignInNotice}
+          />
+        )}
+      </div>
+    </div>
   );
 }
 
 function AccountLoaded({
+  area,
   account,
   reload,
   browser,
   showRecoverySignInNotice,
 }: {
+  readonly area: AccountArea;
   readonly account: Account;
   readonly reload: () => void;
   readonly browser: WebAuthnBrowser;
   readonly showRecoverySignInNotice: boolean;
 }) {
+  const organisations = account.organisations;
   return (
     <>
       {showRecoverySignInNotice && (
@@ -209,22 +242,36 @@ function AccountLoaded({
         </p>
       )}
 
-      <ProfileSection account={account} reload={reload} />
-      <UnlockKeys organisations={account.organisations} browser={browser} />
-      <PrivilegesSection organisations={account.organisations} />
-      <MachinesSection organisations={account.organisations} browser={browser} />
-      <MembersSection organisations={account.organisations} browser={browser} />
-      <OrganisationSignInSection
-        organisations={account.organisations}
-        signIns={account.sign_ins}
-        browser={browser}
-        reload={reload}
-      />
-      <RepositoriesSection multiOrg={account.organisations.length > 1} />
-      <AgentsSection />
-      <PasskeysSection account={account} reload={reload} browser={browser} />
-      <RecoverySection account={account} reload={reload} browser={browser} />
-      <SessionsSection />
+      {area === "profile" && (
+        <>
+          <ProfileSection account={account} reload={reload} />
+          <PrivilegesSection organisations={organisations} />
+        </>
+      )}
+      {area === "sign-in" && (
+        <>
+          <PasskeysSection account={account} reload={reload} browser={browser} />
+          <RecoverySection account={account} reload={reload} browser={browser} />
+          <SessionsSection />
+        </>
+      )}
+      {area === "unlock" && <UnlockKeys organisations={organisations} browser={browser} />}
+      {area === "machines" && (
+        <>
+          <MachinesSection organisations={organisations} browser={browser} />
+          <RepositoriesSection multiOrg={organisations.length > 1} />
+          <AgentsSection />
+        </>
+      )}
+      {area === "members" && <MembersSection organisations={organisations} browser={browser} />}
+      {area === "organisation" && (
+        <OrganisationSignInSection
+          organisations={organisations}
+          signIns={account.sign_ins}
+          browser={browser}
+          reload={reload}
+        />
+      )}
     </>
   );
 }
@@ -387,7 +434,6 @@ function PasskeysSection({
   readonly browser: WebAuthnBrowser;
 }) {
   const headingId = useId();
-  const tableHeadingId = useId();
   const [rows, setRows] = useState<Record<string, RowPhase>>({});
   const rowOf = (id: string): RowPhase => rows[id] ?? { status: "idle" };
   const setRow = (id: string, phase: RowPhase) => setRows((prev) => ({ ...prev, [id]: phase }));
@@ -427,142 +473,115 @@ function PasskeysSection({
 
   return (
     <section aria-labelledby={headingId} className={section}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={headingId} className={sectionHeading}>
-          {strings.account.passkeysHeading}
-        </h2>
-      </div>
+      <h2 id={headingId} className={sectionHeading}>
+        {strings.account.passkeysHeading}
+      </h2>
 
-      <div className={scrollingTablePanel}>
-        <table className={table}>
-          <caption className={srOnly} id={tableHeadingId}>
-            {strings.account.passkeysHeading}
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col" className={columnHeader}>
-                {strings.account.passkeyNameHeader}
-              </th>
-              <th scope="col" className={columnHeader}>
-                {strings.account.passkeyAddedHeader}
-              </th>
-              <th scope="col" className={columnHeader}>
-                {strings.account.passkeyLastUsedHeader}
-              </th>
-              <th scope="col" className={columnHeader}>
-                <span className={srOnly}>{strings.account.passkeyActionsHeader}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {account.passkeys.map((passkey) => {
-              const phase = rowOf(passkey.id);
-              return (
-                <tr key={passkey.id}>
-                  <th scope="row" className={rowHeader}>
-                    {phase.status === "renaming" || phase.status === "renaming-working" ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void rename(passkey);
-                        }}
-                        className="flex items-center gap-2"
-                      >
-                        <label htmlFor={`${passkey.id}-rename`} className={srOnly}>
-                          {strings.account.passkeyNameHeader}
-                        </label>
-                        <input
-                          id={`${passkey.id}-rename`}
-                          type="text"
-                          required
-                          autoComplete="off"
-                          value={phase.name}
-                          onChange={(event) =>
-                            setRow(passkey.id, { status: "renaming", name: event.target.value })
-                          }
-                          className={`${fieldInput} ${focusRing}`}
-                        />
-                        <button
-                          type="submit"
-                          disabled={phase.status === "renaming-working"}
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {strings.account.saveButton}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRow(passkey.id, { status: "idle" })}
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {strings.account.cancelButton}
-                        </button>
-                      </form>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="whitespace-nowrap">{passkey.name === "" ? strings.account.unnamedPasskey : passkey.name}</span>
-                        {passkey.current && <span className={currentBadge}>{strings.account.currentDevice}</span>}
-                      </div>
-                    )}
-                  </th>
-                  <td className={`${cell} whitespace-nowrap`}>{formatDate(passkey.created_at)}</td>
-                  <td className={`${cell} whitespace-nowrap`}>
-                    {passkey.last_used_at === null
-                      ? strings.account.passkeyNeverUsed
-                      : formatDate(passkey.last_used_at)}
-                  </td>
-                  <td className={cell}>
-                    {phase.status === "confirming-remove" ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={secondaryText}>{strings.account.removeConfirmPrompt}</span>
-                        <button
-                          type="button"
-                          onClick={() => void remove(passkey)}
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {strings.account.removeConfirmButton}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRow(passkey.id, { status: "idle" })}
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {strings.account.removeCancelButton}
-                        </button>
-                      </div>
-                    ) : phase.status === "renaming" || phase.status === "renaming-working" ? null : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRow(passkey.id, { status: "renaming", name: passkey.name })
-                          }
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {strings.account.renameButton}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={lastOne || phase.status === "removing"}
-                          title={lastOne ? strings.account.removeLastTooltip : undefined}
-                          onClick={() => setRow(passkey.id, { status: "confirming-remove" })}
-                          className={`${secondaryButton} ${focusRing}`}
-                        >
-                          {phase.status === "removing" ? strings.account.removeWorking : strings.account.removeButton}
-                        </button>
-                      </div>
-                    )}
-                    {phase.status === "row-failed" && (
-                      <p role="alert" className={`mt-2 ${mutedText}`}>
-                        {phase.message}
-                      </p>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <ul className={itemList}>
+        {account.passkeys.map((passkey) => {
+          const phase = rowOf(passkey.id);
+          const renaming = phase.status === "renaming" || phase.status === "renaming-working";
+          return (
+            <li key={passkey.id} className={itemRow}>
+              <div className={itemMain}>
+                {renaming ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void rename(passkey);
+                    }}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <label htmlFor={`${passkey.id}-rename`} className={srOnly}>
+                      {strings.account.passkeyNameHeader}
+                    </label>
+                    <input
+                      id={`${passkey.id}-rename`}
+                      type="text"
+                      required
+                      autoComplete="off"
+                      value={phase.name}
+                      onChange={(event) =>
+                        setRow(passkey.id, { status: "renaming", name: event.target.value })
+                      }
+                      className={`${fieldInput} ${focusRing} min-w-[10rem] flex-1`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={phase.status === "renaming-working"}
+                      className={`${secondaryButton} ${focusRing}`}
+                    >
+                      {strings.account.saveButton}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRow(passkey.id, { status: "idle" })}
+                      className={`${secondaryButton} ${focusRing}`}
+                    >
+                      {strings.account.cancelButton}
+                    </button>
+                  </form>
+                ) : (
+                  <div className={itemTitle}>
+                    <span>{passkey.name === "" ? strings.account.unnamedPasskey : passkey.name}</span>
+                    {passkey.current && <span className={currentBadge}>{strings.account.currentDevice}</span>}
+                  </div>
+                )}
+                <span className={itemFacts}>
+                  {strings.account.passkeyFacts(
+                    formatDate(passkey.created_at),
+                    passkey.last_used_at === null ? null : formatDate(passkey.last_used_at),
+                  )}
+                </span>
+                {phase.status === "row-failed" && (
+                  <p role="alert" className={mutedText}>
+                    {phase.message}
+                  </p>
+                )}
+              </div>
+
+              {phase.status === "confirming-remove" ? (
+                <div className={itemActions}>
+                  <span className={secondaryText}>{strings.account.removeConfirmPrompt}</span>
+                  <button
+                    type="button"
+                    onClick={() => void remove(passkey)}
+                    className={`${secondaryButton} ${focusRing}`}
+                  >
+                    {strings.account.removeConfirmButton}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRow(passkey.id, { status: "idle" })}
+                    className={`${secondaryButton} ${focusRing}`}
+                  >
+                    {strings.account.removeCancelButton}
+                  </button>
+                </div>
+              ) : renaming ? null : (
+                <div className={itemActions}>
+                  <button
+                    type="button"
+                    onClick={() => setRow(passkey.id, { status: "renaming", name: passkey.name })}
+                    className={`${secondaryButton} ${focusRing}`}
+                  >
+                    {strings.account.renameButton}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={lastOne || phase.status === "removing"}
+                    title={lastOne ? strings.account.removeLastTooltip : undefined}
+                    onClick={() => setRow(passkey.id, { status: "confirming-remove" })}
+                    className={`${secondaryButton} ${focusRing}`}
+                  >
+                    {phase.status === "removing" ? strings.account.removeWorking : strings.account.removeButton}
+                  </button>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
 
       <AddPasskeySection account={account} reload={reload} browser={browser} />
     </section>
@@ -593,17 +612,27 @@ function AddPasskeySection({
 }) {
   const nameId = useId();
   const nameHintId = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<PasskeyKind | null>(null);
   const [name, setName] = useState(() => defaultPasskeyName(account.passkeys.length));
+  const openFor = (kind: PasskeyKind) => {
+    setName(kind === "security_key" ? strings.account.addKeyDefaultName : defaultPasskeyName(account.passkeys.length));
+    setOpen(kind);
+  };
   const [phase, setPhase] = useState<AddPhase>({ status: "idle" });
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPhase({ status: "working", step: null });
     try {
-      await addPasskey(name.trim(), browser, undefined, (step) => setPhase({ status: "working", step }));
+      await addPasskey(
+        name.trim(),
+        browser,
+        undefined,
+        (step) => setPhase({ status: "working", step }),
+        open ?? "any",
+      );
       setPhase({ status: "idle" });
-      setOpen(false);
+      setOpen(null);
       setName(defaultPasskeyName(account.passkeys.length + 1));
       reload();
     } catch (err) {
@@ -611,16 +640,24 @@ function AddPasskeySection({
     }
   };
 
-  if (!open) {
+  if (open === null) {
     return (
-      <button type="button" onClick={() => setOpen(true)} className={smallButton}>
-        {strings.account.addOpenButton}
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => openFor("any")} className={`${primaryButton} ${focusRing}`}>
+          {strings.account.addOpenButton}
+        </button>
+        {/* FE-166: its own button, because a browser's passkey dialog keeps
+          * the security key behind a second menu that people do not find. */}
+        <button type="button" onClick={() => openFor("security_key")} className={`${secondaryButton} ${focusRing}`}>
+          {strings.account.addKeyOpenButton}
+        </button>
+      </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className={`${card} gap-3`}>
+      {open === "security_key" && <p className={itemFacts}>{strings.account.addKeyHint}</p>}
       <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-2">
         <div className={`${fieldStack} min-w-[12rem] flex-1 sm:max-w-xs`}>
           <label htmlFor={nameId} className={`text-micro ${fieldLabel}`}>
@@ -647,7 +684,7 @@ function AddPasskeySection({
         <button
           type="button"
           onClick={() => {
-            setOpen(false);
+            setOpen(null);
             setPhase({ status: "idle" });
           }}
           className={`${secondaryButton.replace("self-start", "self-end")} ${focusRing}`}

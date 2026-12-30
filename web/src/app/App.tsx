@@ -38,6 +38,11 @@ import { AccountPage } from "../views/auth";
 import { strings as authStrings } from "../views/auth/strings";
 import { CannotSignBanner } from "../views/unlock/CannotSignBanner";
 
+/** One view in the top bar: a full-height target with the open one
+ * underlined in the accent. */
+const navLink =
+  "block border-b-2 border-transparent px-3 py-3 text-ink-secondary hover:text-ink aria-[current]:border-accent-line aria-[current]:font-semibold aria-[current]:text-ink";
+
 /** Where the main region begins, and where the skip link lands. */
 const MAIN_ID = "main";
 
@@ -110,26 +115,41 @@ export function App({ views = {}, heartbeat, alerts, account }: AppProps) {
         {strings.labels.app.skipToContent}
       </a>
 
-      <header className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2">
+      <header className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-surface px-4">
         {/* The mark and the wordmark are one thing, so they are one element:
           * the seal never wraps away from the word it belongs to. The seal is
           * silent — see AppMark.tsx — so this span reads "Innsegl" once. */}
-        <span className={wordmark}>
+        <span className={`${wordmark} py-3`}>
           <AppMark />
           {strings.labels.app.name}
         </span>
+        {/* FE-163: doc 06 §3's flat navigation as its top bar, not a rail.
+          * A rail beside the page left no room for the account page's own
+          * menu; one bar on every view does. The open view is underlined
+          * and announced (aria-current), never only coloured. Below `lg` it
+          * is a row of its own under the wordmark, so it never squeezes. */}
+        <nav
+          aria-label={strings.labels.nav.region}
+          className="order-last basis-full lg:order-none lg:basis-0 lg:flex-1"
+        >
+          <ul className="flex flex-wrap gap-x-1">
+            {NAV_VIEWS.map((view) => (
+              <li key={view}>
+                <Link to={navRoute(view)} className={navLink}>
+                  {strings.labels.views[view]}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
         {/* doc 06 §3.1's anchoring heartbeat, and the ONLY rendering of it in
           * the product: "Anchoring heartbeat in the persistent header (all
-          * views) ... never hidden". The overview's body carried a second copy
-          * until FE-114; see views/overview/Overview.tsx for what that cost.
-          *
-          * Pushed to the trailing edge rather than left against the wordmark:
-          * it is a standing readout of how far behind the public record the
-          * ledger is, not a subtitle of the product name. */}
+          * views) ... never hidden". A standing readout of how far behind
+          * the public record the ledger is. */}
         <div
           role="status"
           aria-label={strings.labels.header.anchoring}
-          className="min-w-0 text-micro text-ink-secondary sm:flex-1 sm:text-right"
+          className="min-w-0 flex-1 text-right text-micro text-ink-secondary lg:flex-none"
         >
           {heartbeat}
         </div>
@@ -146,26 +166,8 @@ export function App({ views = {}, heartbeat, alerts, account }: AppProps) {
         * and links to the unlock page. */}
       <CannotSignBanner />
 
-      <div className={`mx-auto flex w-full ${contentWidthClass(route)} flex-wrap gap-4 p-4`}>
-        <nav
-          aria-label={strings.labels.nav.region}
-          className="w-full shrink-0 sm:w-[12rem]"
-        >
-          <ul className="flex flex-wrap gap-1 sm:flex-col">
-            {NAV_VIEWS.map((view) => (
-              <li key={view}>
-                <Link
-                  to={navRoute(view)}
-                  className="block rounded-sm px-3 py-2 text-ink-secondary hover:bg-hover aria-[current]:bg-accent-surface aria-[current]:text-accent"
-                >
-                  {strings.labels.views[view]}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </nav>
-
-        <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1">
+      <div className={`mx-auto w-full ${contentWidthClass(route)} px-4 py-6`}>
+        <main id={MAIN_ID} tabIndex={-1} className="min-w-0">
           {onAccountPage ? (
             <AccountPage />
           ) : View ? (

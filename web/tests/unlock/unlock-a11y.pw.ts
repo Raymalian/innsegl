@@ -37,9 +37,9 @@ async function axe(page: Page): Promise<void> {
 
 test("FE-154: the cannot-sign banner and the unlock page pass axe, and the page takes focus", async ({ page }) => {
   await lockedCA(page);
-  await page.goto("/account");
+  await page.goto("/account/unlock");
   await expect(page.getByText("The CA cannot sign")).toBeVisible();
-  await expect(page.getByRole("table", { name: "Unlock keys" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Unlock keys" })).toBeVisible();
   await axe(page);
 
   await page.getByRole("link", { name: "Unlock with a security key" }).click();

@@ -9,7 +9,7 @@
  * (GET /api/v1/auth/session, which names their memberships); the server
  * refuses them GET /api/v1/account/ca-custody anyway. The status is read
  * again on every navigation, and when the unlock page reports an unlock
- * (custodyChangedEvent). The banner links to /account?unlock, and stays out
+ * (custodyChangedEvent). The banner links to /account/unlock?unlock, and stays out
  * of the way while that page is open.
  */
 
@@ -26,11 +26,11 @@ import { strings } from "./strings";
 export const custodyChangedEvent = "innsegl:custody-changed";
 
 /** Where the banner sends the reader: the unlock page. */
-export const unlockPath = "/account?unlock";
+export const unlockPath = "/account/unlock?unlock";
 
 function unlockPageOpen(path: string): boolean {
   const url = new URL(path, "http://dashboard.invalid");
-  return url.pathname === "/account" && url.searchParams.has("unlock");
+  return url.pathname === "/account/unlock" && url.searchParams.has("unlock");
 }
 
 export function CannotSignBanner() {

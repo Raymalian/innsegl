@@ -114,13 +114,17 @@ describe("FE-154 the unlock-keys section", () => {
       ],
     });
     renderKeys();
-    const table = await screen.findByRole("table", { name: strings.section.heading });
-    const rows = within(table).getAllByRole("row");
-    expect(within(rows[1]!).getByText("Desk key")).toBeInTheDocument();
-    expect(within(rows[1]!).getByText(strings.section.states["pending"]!)).toBeInTheDocument();
-    expect(within(rows[2]!).getByText(strings.section.states["revoked"]!)).toBeInTheDocument();
+    // FE-165: one card row per key in a list, not a table.
+    const list = await screen.findByRole("list", { name: strings.section.heading });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText("Desk key")).toBeInTheDocument();
+    expect(within(rows[0]!).getByText(strings.section.states["pending"]!)).toBeInTheDocument();
+    expect(within(rows[0]!).getByText(/^Added .*, never used$/)).toBeInTheDocument();
+    expect(within(rows[1]!).getByText(strings.section.states["revoked"]!)).toBeInTheDocument();
     // A revoked key has no revoke control.
-    expect(within(rows[2]!).queryByRole("button", { name: strings.section.revokeButton })).toBeNull();
+    expect(within(rows[1]!).queryByRole("button", { name: strings.section.revokeButton })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
     // No key is active: the operator-machine command, with the pending key's recipient.
     expect(screen.getByText(strings.section.activationNote)).toBeInTheDocument();
     expect(
@@ -128,9 +132,53 @@ describe("FE-154 the unlock-keys section", () => {
     ).toBeInTheDocument();
   });
 
+  it("FE-165: says what an unlock key is for before it lists any", async () => {
+    renderKeys();
+    const what = await screen.findByRole("region", { name: strings.section.whatHeading });
+    const points = within(what).getAllByRole("listitem");
+    expect(points.map((p) => within(p).getByRole("heading").textContent)).toEqual(
+      strings.section.whatPoints.map((p) => p.title),
+    );
+    // The one thing people get wrong: it is not a way to sign in.
+    expect(within(what).getByText(strings.section.notSignIn)).toBeInTheDocument();
+    expect(within(what).getByRole("link", { name: strings.section.signInLink })).toHaveAttribute(
+      "href",
+      "/account/sign-in",
+    );
+  });
+
+  it("FE-161: a pending key has its own steps, with its command at the step that is next", async () => {
+    fetchKeys.mockResolvedValue({
+      custody: { enabled: true, reachable: true },
+      keys: [key({ id: "k1", label: "Desk key", state: "pending" })],
+    });
+    renderKeys();
+    const heading = await screen.findByRole("heading", { name: strings.section.stepsHeadingFor("Desk key") });
+    const steps = within(heading.closest("div")!.parentElement!).getAllByRole("listitem");
+    expect(steps).toHaveLength(3);
+    // Added is done; applying is next and carries the command and its copy button.
+    expect(within(steps[0]!).getByText(strings.section.stepDone.trim())).toBeInTheDocument();
+    expect(within(steps[1]!).getByText(strings.section.stepNext.trim())).toBeInTheDocument();
+    expect(
+      within(steps[1]!).getByText(strings.section.activationCommand(key({}).custody_recipient)),
+    ).toBeInTheDocument();
+    expect(within(steps[1]!).getByRole("button", { name: strings.section.copyCommand })).toBeInTheDocument();
+  });
+
+  it("FE-161: with no key yet the steps say what follows, and offer nothing to copy", async () => {
+    fetchKeys.mockResolvedValue({ custody: { enabled: true, reachable: true }, keys: [] });
+    renderKeys();
+    expect(await screen.findByRole("heading", { name: strings.section.stepsHeading })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: strings.section.copyCommand })).toBeNull();
+    // The three prompts of adding a key are spelled out before it starts.
+    for (const prompt of strings.section.addPrompts) {
+      expect(screen.getByText(prompt)).toBeInTheDocument();
+    }
+  });
+
   it("drops the activation note once a key is active", async () => {
     renderKeys();
-    await screen.findByRole("table", { name: strings.section.heading });
+    await screen.findByRole("list", { name: strings.section.heading });
     expect(screen.queryByText(strings.section.activationNote)).toBeNull();
   });
 
@@ -145,8 +193,7 @@ describe("FE-154 the unlock-keys section", () => {
     const user = userEvent.setup();
     enrol.mockResolvedValue(key({ id: "k3", label: "Travel key", state: "pending" }));
     renderKeys();
-    await user.click(await screen.findByRole("button", { name: strings.section.addOpenButton }));
-    const label = screen.getByLabelText(strings.section.addLabel);
+    const label = await screen.findByLabelText(strings.section.addLabel);
     await user.clear(label);
     await user.type(label, "Travel key");
     await user.click(screen.getByRole("button", { name: strings.section.addButton }));
@@ -159,16 +206,37 @@ describe("FE-154 the unlock-keys section", () => {
     const user = userEvent.setup();
     enrol.mockRejectedValue(new api.NoPRFError("no prf"));
     renderKeys();
-    await user.click(await screen.findByRole("button", { name: strings.section.addOpenButton }));
-    await user.click(screen.getByRole("button", { name: strings.section.addButton }));
+    await user.click(await screen.findByRole("button", { name: strings.section.addButton }));
     expect(await screen.findByText(strings.support.noPRF)).toBeInTheDocument();
   });
 
-  it("FE-156: Safari is told to use Chrome, Edge or Firefox, and cannot start", async () => {
+  it("FE-160: a failed prompt is named, and an unexpected error is shown as the browser gave it", async () => {
     const user = userEvent.setup();
+    const add = async () => {
+      await user.click(await screen.findByRole("button", { name: strings.section.addButton }));
+    };
+    renderKeys();
+
+    enrol.mockRejectedValueOnce(new api.EnrolStepError("second-touch", "NotAllowedError", "NotAllowedError: timed out"));
+    await add();
+    expect(await screen.findByText(strings.support.stepClosed("second-touch"))).toBeInTheDocument();
+    expect(strings.support.stepClosed("second-touch")).toMatch(/second/);
+
+    enrol.mockRejectedValueOnce(new api.EnrolStepError("create", "InvalidStateError", "InvalidStateError: excluded"));
+    await add();
+    expect(await screen.findByText(strings.support.alreadyAdded)).toBeInTheDocument();
+
+    enrol.mockRejectedValueOnce(new api.EnrolStepError("create", "UnknownError", "UnknownError: the key said no"));
+    await add();
+    expect(
+      await screen.findByText(strings.support.stepFailed("create", "UnknownError: the key said no")),
+    ).toBeInTheDocument();
+    expect(strings.support.stepFailed("create", "UnknownError: the key said no")).toContain("UnknownError: the key said no");
+  });
+
+  it("FE-156: Safari is told to use Chrome, Edge or Firefox, and cannot start", async () => {
     renderKeys("owner", SAFARI);
-    await user.click(await screen.findByRole("button", { name: strings.section.addOpenButton }));
-    expect(screen.getByText(strings.support.webkit)).toBeInTheDocument();
+    expect(await screen.findByText(strings.support.webkit)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: strings.section.addButton })).toBeDisabled();
   });
 
@@ -191,13 +259,13 @@ describe("FE-154 the unlock page", () => {
   it("shows no banner of its own, whatever the CA reports", async () => {
     fetchStatus.mockResolvedValue(LOCKED);
     renderKeys();
-    await screen.findByRole("table", { name: strings.section.heading });
+    await screen.findByRole("list", { name: strings.section.heading });
     expect(screen.queryByText(strings.banner.title)).toBeNull();
   });
 
   it("unlocks from the page ?unlock opens, and tells the banner", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     unlock.mockResolvedValue(SIGNING);
     const told = vi.fn();
     window.addEventListener(custodyChangedEvent, told);
@@ -211,15 +279,25 @@ describe("FE-154 the unlock page", () => {
   });
 
   it("opens the unlock page from ?unlock in the address", async () => {
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     fetchStatus.mockResolvedValue(LOCKED);
     renderKeys();
     expect(await screen.findByRole("region", { name: strings.unlock.heading })).toBeInTheDocument();
   });
 
+  it("FE-162: closing the unlock page stays on the Emergency unlock area", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/account/unlock?unlock");
+    fetchStatus.mockResolvedValue(LOCKED);
+    renderKeys();
+    await screen.findByRole("region", { name: strings.unlock.heading });
+    await user.click(screen.getByRole("button", { name: strings.unlock.close }));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/account/unlock"));
+  });
+
   it("says when the material is not sealed to the key", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     unlock.mockRejectedValue(new api.NotSealedToThisKeyError("no"));
     renderKeys();
     await user.click(await screen.findByRole("button", { name: strings.unlock.button }));
@@ -228,7 +306,7 @@ describe("FE-154 the unlock page", () => {
 
   it("FE-156: says when the key returned no PRF, and Safari cannot start", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     unlock.mockRejectedValue(new api.NoPRFError("no"));
     renderKeys();
     await user.click(await screen.findByRole("button", { name: strings.unlock.button }));
@@ -236,7 +314,7 @@ describe("FE-154 the unlock page", () => {
   });
 
   it("FE-156: Safari sees the browser note on the unlock page and no button to start", async () => {
-    window.history.replaceState(null, "", "/account?unlock");
+    window.history.replaceState(null, "", "/account/unlock?unlock");
     fetchStatus.mockResolvedValue(LOCKED);
     renderKeys("owner", SAFARI);
     const page = await screen.findByRole("region", { name: strings.unlock.heading });

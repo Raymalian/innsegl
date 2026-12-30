@@ -439,6 +439,11 @@ export async function updateAccount(
  * account's own passkey confirming it, then the new one being created. */
 export type AddPasskeyStep = "confirm" | "create";
 
+/** Where a new passkey is kept: wherever the browser offers, or on a
+ * hardware security key, which the server then asks the browser for by
+ * name (internal/api's PasskeyKindSecurityKey). */
+export type PasskeyKind = "any" | "security_key";
+
 /**
  * The whole "add a passkey while signed in" ceremony. #602: begin also
  * asks one of the account's own passkeys to confirm it (`confirm`), which
@@ -451,8 +456,13 @@ export async function addPasskey(
   browser: WebAuthnBrowser,
   base: string = DEFAULT_API_BASE,
   onStep: (step: AddPasskeyStep) => void = () => {},
+  kind: PasskeyKind = "any",
 ): Promise<AccountPasskey> {
-  const body = await postJSON(base, "/account/passkeys/begin", { name });
+  const body = await postJSON(
+    base,
+    "/account/passkeys/begin",
+    kind === "any" ? { name } : { name, kind },
+  );
   const begin = asCeremonyOptions(body);
   if (!browser.supported) {
     throw new Error("this browser has no passkey support");
