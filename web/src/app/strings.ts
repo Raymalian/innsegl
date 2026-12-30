@@ -68,6 +68,11 @@ export const en = {
        * notification menu. */
       alert: "Alert",
     },
+    /** FE-172: shown when the server serves a newer build than this tab. */
+    newVersion: {
+      title: "A newer version of the dashboard is ready",
+      action: "Reload",
+    },
     theme: {
       region: "Theme",
       system: "Follow the system",
@@ -84,6 +89,8 @@ export const en = {
     },
   },
   sentences: {
+    /** FE-172: the line under the newer-version bar's title. */
+    newVersion: "This tab is still showing the older one. Reload to get the new one.",
     placeholder: {
       unbuilt: "This view is not built yet.",
       /** doc 06 P2: a placeholder must never be mistakable for evidence. */
