@@ -65,6 +65,9 @@ export const strings = {
       otherLogIndex: "A recorded commit's log entry sits at a different log index.",
       noTelemetryWitness: "A recorded tool call has no result in the harness's own telemetry.",
       commitNotSigned: "A commit was made with no signature recorded for it.",
+      identityNotRemoved: "A run ended, and its identity entry was not removed.",
+      identityMissing: "A run is active, and it has no identity entry.",
+      identityDuplicated: "A run has more than one identity entry.",
       unknownDetail: "A ledger claim has no external proof.",
       unanchored: (first: string, last: string) =>
         `Positions ${first}–${last} are sealed but could not be anchored in the transparency log.`,
@@ -112,6 +115,27 @@ export const strings = {
         "The transparency log holds a signature made under one of this ledger's identities, and the ledger has no record of it. An identity may have signed something outside innsegl.",
       todoDetail:
         "Look up the log entry and what it signed. If nobody can account for it, treat that identity as compromised. Resolve only once you know who made the signature.",
+    },
+    identityNotRemoved: {
+      title: "Ended runs whose identity entry was not removed",
+      whatDetail:
+        "The ledger shows the run retired or lapsed, and the identity service still holds an entry for it. Nothing the run did is missing from the record. The entry is a leftover: until it is removed, the run's identity could still be issued a credential.",
+      todoDetail:
+        "Check whether the entry is still there. A run that was restored and went back to work explains the alert. If the run is over and the entry remains, remove the entry, then resolve.",
+    },
+    identityMissing: {
+      title: "Active runs with no identity entry",
+      whatDetail:
+        "The ledger shows the run registered and still active, and the identity service holds no entry for it. The run cannot get a credential, so it cannot sign a commit.",
+      todoDetail:
+        "Check whether the run is still working. If it is, register it again so its entry is restored. If it is over, retire it, then resolve.",
+    },
+    identityDuplicated: {
+      title: "Runs with more than one identity entry",
+      whatDetail:
+        "The identity service holds more than one entry for one run. A run is allowed exactly one. The extra entry is identity that no ledger record granted.",
+      todoDetail:
+        "Find out what created the second entry before you resolve. Remove the extra entry, and treat it as a security finding if nothing in the ledger explains it.",
     },
     other: {
       title: "Other disagreements",
