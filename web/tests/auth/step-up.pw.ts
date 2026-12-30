@@ -224,10 +224,10 @@ test.describe("FE-157: security changes ask for a fresh passkey", () => {
     const violations = await watchViolations(page);
     const key = await addSecurityKey(page, { prf: false });
     const api = new MockAPI();
-    await open(page, api, "/account");
+    await open(page, api, "/account/sign-in");
 
     const passkeys = page.getByRole("region", { name: "Passkeys" });
-    const phone = passkeys.getByRole("row").filter({ hasText: "Phone" });
+    const phone = passkeys.getByRole("listitem").filter({ hasText: "Phone" });
     await phone.getByRole("button", { name: "Remove", exact: true }).click();
     await expect(phone.getByText(/One of your passkeys confirms it\./)).toBeVisible();
     await phone.scrollIntoViewIfNeeded();
@@ -278,9 +278,9 @@ test.describe("FE-158: the cannot-sign banner is on every page", () => {
     await expect(banner).toBeVisible();
 
     const link = banner.getByRole("link", { name: "Unlock with a security key" });
-    await expect(link).toHaveAttribute("href", "/account?unlock");
+    await expect(link).toHaveAttribute("href", "/account/unlock?unlock");
     await link.click();
-    await expect(page).toHaveURL(/\/account\?unlock$/);
+    await expect(page).toHaveURL(/\/account\/unlock\?unlock$/);
     await expect(page.getByRole("region", { name: "Unlock the CA key store" })).toBeVisible();
     await expect(banner).toHaveCount(0);
     expect(await violations()).toEqual([]);

@@ -102,10 +102,9 @@ for (const mode of ["light", "dark"] as const) {
     test("account: every rendered text pair clears WCAG 2.1 AA, token and menu open", async ({ page }) => {
       await installFakePasskey(page);
       await installAccountMocks(page);
-      await page.goto("/account");
+      await page.goto("/account/machines");
       await page.getByRole("button", { name: "Continue with passkey" }).click();
       await expect(page.getByRole("button", { name: "Copy command" })).toBeVisible();
-      await expect(page.getByText("This browser")).toBeVisible();
       await page.getByRole("button", { name: "Dev Operator" }).click();
       await expect(page.getByRole("menu")).toBeVisible();
 
@@ -115,6 +114,32 @@ for (const mode of ["light", "dark"] as const) {
       });
       expect(violations, formatViolations(violations)).toEqual([]);
     });
+  });
+
+  // FE-162: the other areas of the account page, each on its own address.
+  test.describe(`FE-100: rendered contrast, the account areas (${mode})`, () => {
+    test.use({ colorScheme: mode });
+
+    for (const [path, loaded] of [
+      ["/account", "Copy user ID"],
+      ["/account/sign-in", "This browser"],
+      ["/account/unlock", "Emergency unlock"],
+      ["/account/members", "Members"],
+      ["/account/organisation", "Organisation"],
+    ] as const) {
+      test(`${path}: every rendered text pair clears WCAG 2.1 AA`, async ({ page }) => {
+        await installFakePasskey(page);
+        await installAccountMocks(page);
+        await page.goto(path);
+        await expect(page.getByText(loaded, { exact: true }).or(page.getByRole("button", { name: loaded })).first()).toBeVisible();
+
+        const violations = await page.evaluate(scanRenderedContrast, {
+          rootSelector: "body",
+          minAreaPx2: MIN_AREA_PX2,
+        });
+        expect(violations, formatViolations(violations)).toEqual([]);
+      });
+    }
   });
 
   test.describe(`FE-100: rendered contrast, component scenarios (${mode})`, () => {

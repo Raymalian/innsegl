@@ -46,6 +46,14 @@ import type {
 import {
   card,
   cell,
+  factName,
+  factPair,
+  factRow,
+  itemFacts,
+  itemList,
+  itemMain,
+  itemRow,
+  itemTitle,
   chip,
   chipCount,
   chipList,
@@ -259,111 +267,77 @@ export function MachinesSection({
 
   const machines = load.status === "loaded" ? load.data.machines : [];
   const caFingerprint = load.status === "loaded" ? load.data.ca_fingerprint : "";
-  const anyManageable = machines.some((m) => m.can_manage && m.status !== "revoked");
   const canConnect = manageable.length > 0 && load.status !== "unavailable";
 
   return (
-    <AccountSection heading={a.machinesHeading} intro={a.machinesIntro}>
+    <AccountSection heading={a.machinesHeading} intro={a.machinesIntro} lead>
       <SectionStatus load={load} />
 
-      {load.status === "loaded" && (
-        <div className={scrollingTablePanel}>
-          {machines.length === 0 ? (
-            <p className={`p-4 ${secondaryText}`}>{a.noMachines}</p>
-          ) : (
-            <table className={table}>
-              <caption className={srOnly}>{a.machinesHeading}</caption>
-              <thead>
-                <tr>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineNameHeader}
-                  </th>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineKindHeader}
-                  </th>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineStatusHeader}
-                  </th>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineReposHeader}
-                  </th>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineEnrolledHeader}
-                  </th>
-                  <th scope="col" className={columnHeader}>
-                    {a.machineLastActiveHeader}
-                  </th>
-                  {anyManageable && (
-                    <th scope="col" className={columnHeader}>
-                      <span className={srOnly}>{a.machineActionsHeader}</span>
-                    </th>
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {machines.map((machine) => {
-                  const phase = rowOf(machine.id);
-                  const active = latest(machine.last_renewed_at, machine.last_run_at);
-                  return (
-                    <tr key={machine.id}>
-                      <th scope="row" className={rowHeader}>
-                        <span className="block whitespace-nowrap">{machine.name}</span>
-                        {multiOrg && (
-                          <span className={`block text-micro ${mutedText}`}>
-                            {machine.organisation}
-                          </span>
-                        )}
-                      </th>
-                      <td className={cell}>{wordFor(a.machineKind, machine.kind)}</td>
-                      <td className={cell}>
-                        <span className={machineStatusPill[machine.status] ?? machineStatusFallback}>
-                          {wordFor(a.machineStatus, machine.status)}
-                        </span>
-                      </td>
-                      <td className={cell}>
-                        <ul className="flex flex-col gap-0.5">
-                          {machine.repos.map((repo) => (
-                            <li key={repo} className="whitespace-nowrap">
-                              {repo === "*" ? a.allRepositories : repo}
-                            </li>
-                          ))}
-                        </ul>
-                      </td>
-                      <td className={`${cell} whitespace-nowrap`}>{formatDate(machine.enrolled_at)}</td>
-                      <td className={`${cell} whitespace-nowrap`}>
+      {load.status === "loaded" &&
+        (machines.length === 0 ? (
+          <p className={secondaryText}>{a.noMachines}</p>
+        ) : (
+          <ul aria-label={a.machinesHeading} className={itemList}>
+            {machines.map((machine) => {
+              const phase = rowOf(machine.id);
+              const active = latest(machine.last_renewed_at, machine.last_run_at);
+              return (
+                <li key={machine.id} className={itemRow}>
+                  <div className={itemMain}>
+                    <div className={itemTitle}>
+                      <span>{machine.name}</span>
+                      <span className={machineStatusPill[machine.status] ?? machineStatusFallback}>
+                        {wordFor(a.machineStatus, machine.status)}
+                      </span>
+                    </div>
+                    {multiOrg && <span className={itemFacts}>{machine.organisation}</span>}
+                    <div className={factRow}>
+                      <span className={factPair}>
+                        <span className={factName}>{a.machineKindHeader}</span>
+                        <span>{wordFor(a.machineKind, machine.kind)}</span>
+                      </span>
+                      <span className={factPair}>
+                        <span className={factName}>{a.machineEnrolledHeader}</span>
+                        <span>{formatDate(machine.enrolled_at)}</span>
+                      </span>
+                      <span className={factPair}>
+                        <span className={factName}>{a.machineLastActiveHeader}</span>
                         {active === null ? (
-                          <span className={mutedText}>{a.notYet}</span>
+                          <span>{a.notYet}</span>
                         ) : (
                           <span title={formatDateTime(active)}>{lastSeenAgo(active, new Date())}</span>
                         )}
-                      </td>
-                      {anyManageable && (
-                        <td className={cell}>
-                          {machine.can_manage && machine.status !== "revoked" && (
-                            <MachineAction
-                              phase={phase}
-                              changes={machine.status === "suspended" ? ["resume", "revoke"] : ["suspend", "revoke"]}
-                              onAsk={(what) => setRow(machine.id, { status: "confirming", change: what })}
-                              onCancel={() => setRow(machine.id, { status: "idle" })}
-                              onConfirm={(what) => void change(machine, what)}
-                            />
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+                      </span>
+                    </div>
+                    <div className={factRow}>
+                      <span className={factName}>{a.machineReposHeader}</span>
+                      {machine.repos.map((repo) => (
+                        <span key={repo} className="break-all">
+                          {repo === "*" ? a.allRepositories : repo}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  {machine.can_manage && machine.status !== "revoked" && (
+                    <MachineAction
+                      phase={phase}
+                      changes={machine.status === "suspended" ? ["resume", "revoke"] : ["suspend", "revoke"]}
+                      onAsk={(what) => setRow(machine.id, { status: "confirming", change: what })}
+                      onCancel={() => setRow(machine.id, { status: "idle" })}
+                      onConfirm={(what) => void change(machine, what)}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
 
       {canConnect ? (
         <div className={card}>
           <div className="flex flex-col gap-1">
             <h3 className={subHeading}>{a.connectHeading}</h3>
-            <p className={`text-micro leading-prose ${secondaryText}`}>{a.connectIntro}</p>
+            <p className={`text-body leading-prose ${secondaryText}`}>{a.connectIntro}</p>
           </div>
           {connect.status === "minted" ? (
             <MintedToken token={connect.token} caFingerprint={caFingerprint} onDone={() => {
@@ -374,7 +348,7 @@ export function MachinesSection({
             <div className="flex flex-col gap-4">
               {manageable.length > 1 && (
                 <div className="flex flex-col gap-1">
-                  <label htmlFor={orgSelectId} className={`text-micro ${fieldLabel}`}>
+                  <label htmlFor={orgSelectId} className={`text-body ${fieldLabel}`}>
                     {a.connectOrganisationLabel}
                   </label>
                   <select
@@ -392,7 +366,7 @@ export function MachinesSection({
                 </div>
               )}
               <fieldset className="flex w-full flex-col gap-2">
-                <legend id={kindSelectId} className={`mb-2 text-micro ${fieldLabel}`}>
+                <legend id={kindSelectId} className={`mb-2 text-body ${fieldLabel}`}>
                   {a.connectKindLabel}
                 </legend>
                 <div
@@ -412,7 +386,7 @@ export function MachinesSection({
                       />
                       <span className="flex flex-col gap-0.5">
                         <span className="font-medium text-ink">{a.machineKind[k]}</span>
-                        <span className={`text-micro leading-prose ${secondaryText}`}>
+                        <span className={`text-body leading-prose ${secondaryText}`}>
                           {a.connectKindHelp[k]}
                         </span>
                       </span>
@@ -439,7 +413,7 @@ export function MachinesSection({
       ) : (
         load.status !== "unavailable" &&
         organisations.length > 0 && (
-          <p className={`text-micro ${secondaryText}`}>{a.connectNeedsRole}</p>
+          <p className={`text-body ${secondaryText}`}>{a.connectNeedsRole}</p>
         )
       )}
     </AccountSection>
@@ -463,7 +437,7 @@ function MachineAction({
     const copy = changeCopy[phase.change];
     return (
       <div className="flex min-w-[14rem] flex-col gap-2">
-        <span className={`text-micro ${secondaryText}`}>{copy.prompt}</span>
+        <span className={`text-body ${secondaryText}`}>{copy.prompt}</span>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -495,7 +469,7 @@ function MachineAction({
         ))}
       </div>
       {phase.status === "failed" && (
-        <p role="alert" className={`text-micro ${mutedText}`}>
+        <p role="alert" className={`text-body ${mutedText}`}>
           {phase.message}
         </p>
       )}
@@ -520,7 +494,7 @@ function MintedToken({
   return (
     <div className={secretBlock}>
       <div className="flex flex-col gap-1">
-        <span id={tokenLabelId} className={`text-micro ${fieldLabel}`}>
+        <span id={tokenLabelId} className={`text-body ${fieldLabel}`}>
           {a.tokenLabel}
         </span>
         <div className={secretRow}>
@@ -529,10 +503,10 @@ function MintedToken({
           </code>
           <CopyButton value={token.token} label={a.copyToken} />
         </div>
-        <span className={`text-micro ${secondaryText}`}>{a.tokenOnce}</span>
+        <span className={`text-body ${secondaryText}`}>{a.tokenOnce}</span>
       </div>
       <div className="flex flex-col gap-1">
-        <span id={commandLabelId} className={`text-micro ${fieldLabel}`}>
+        <span id={commandLabelId} className={`text-body ${fieldLabel}`}>
           {a.commandLabel}
         </span>
         <div className={secretRow}>
@@ -541,9 +515,9 @@ function MintedToken({
           </code>
           <CopyButton value={command} label={a.copyCommand} />
         </div>
-        {caFingerprint === "" && <span className={`text-micro ${secondaryText}`}>{a.connectCaNote}</span>}
+        {caFingerprint === "" && <span className={`text-body ${secondaryText}`}>{a.connectCaNote}</span>}
       </div>
-      <p className="text-micro">
+      <p className="text-body">
         <span className={fieldLabel}>{a.expiresLabel}</span>{" "}
         <span className={secondaryText}>{formatDateTime(token.expires_at)}</span>
       </p>
@@ -600,7 +574,7 @@ export function RepositoriesSection({ multiOrg }: { readonly multiOrg: boolean }
                         {repo.repo}
                       </Link>
                       {multiOrg && (
-                        <span className={`block text-micro ${mutedText}`}>{repo.organisation}</span>
+                        <span className={`block text-body ${mutedText}`}>{repo.organisation}</span>
                       )}
                     </th>
                     <td className={`${cell} ${numericCell} text-right`}>{repo.runs}</td>
@@ -653,7 +627,7 @@ export function AgentsSection() {
                     >
                       {t.agent_type}
                     </Link>
-                    <span className="text-micro">
+                    <span className="text-body">
                       <span className={chipCount}>{t.runs}</span>{" "}
                       <span className={secondaryText}>{a.agentTypeRuns}</span>
                     </span>
@@ -692,7 +666,7 @@ export function AgentsSection() {
                         <th scope="row" className={rowHeader}>
                           <Link
                             to={{ view: "run", runId: run.run_id }}
-                            className={`${link} whitespace-nowrap font-mono text-micro`}
+                            className={`${link} whitespace-nowrap font-mono text-body`}
                           >
                             {run.run_id}
                           </Link>

@@ -76,6 +76,12 @@ describe("FE-021 landmarks and structure", () => {
     expect(screen.getByRole("main")).toBeInTheDocument();
   });
 
+  it("FE-163: the views are a top bar inside the banner, so no menu sits beside the page", () => {
+    render(<App />);
+    const banner = screen.getByRole("banner");
+    expect(within(banner).getByRole("navigation", { name: en.labels.nav.region })).toBeInTheDocument();
+  });
+
   it("carries the wordmark doc 06 names, as text rather than as an image", () => {
     render(<App />);
     const banner = screen.getByRole("banner");

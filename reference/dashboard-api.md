@@ -107,12 +107,23 @@ with user verification; the same step-up the member and machine routes use.
 
 | Route | Does |
 |---|---|
-| `POST /api/v1/account/passkeys/begin` | `{name}` -> `publicKey` (the new passkey) and `confirm` (an assertion over your passkeys) |
+| `POST /api/v1/account/passkeys/begin` | `{name, kind}` -> `publicKey` (the new passkey) and `confirm` (an assertion over your passkeys). `kind` is optional: `security_key` asks the browser for a hardware security key; any other value is a 400 |
 | `POST /api/v1/account/passkeys/finish` | `{ceremony_id, confirmation, credential}` -> the passkey |
 | `POST /api/v1/account/passkeys/remove/begin\|finish` | `{id}`, after a fresh passkey; 409 for the last one |
 | `POST /api/v1/account/recovery-codes/begin\|finish` | after a fresh passkey: ten new codes, shown once; every earlier code is void |
 | `POST /api/v1/account/sso/link/begin\|finish`, `.../sign-ins/unlink/begin\|finish` | as above |
 | `POST /api/v1/account/unlock-keys/begin\|finish`, `.../revoke/begin\|finish` | as in [Unlock keys](#unlock-keys) |
+
+The account page is one address per area, with a menu between them:
+
+| Address | Area |
+|---|---|
+| `/account` | Profile: name, user ID, role and what it allows |
+| `/account/sign-in` | Passkeys, recovery codes, signed-in browsers |
+| `/account/unlock` | Unlock keys |
+| `/account/machines` | Machines, repositories, agent types |
+| `/account/members` | Members and invitations |
+| `/account/organisation` | The organisation's own sign-in |
 
 A session a recovery code opened adds a passkey without `confirm` for its
 first 10 minutes: the code it spent is the fresh factor, and a person who
@@ -175,7 +186,7 @@ When `GET /api/v1/account/ca-custody` reports `can_sign: false`, a banner
 says so on every page, to an owner or admin of the operator's organisation
 only (it reads their memberships from `GET /api/v1/auth/session`; nobody
 else's browser asks for the custodian's status), and links to the unlock
-page at `/account?unlock`: touch an
+page at `/account/unlock?unlock`: touch an
 active key, and the browser derives its identity from the PRF, opens
 `sealed` with the pinned `age-encryption` library (pure JavaScript, no
 eval or WebAssembly, loaded only on the first unlock), and sends the

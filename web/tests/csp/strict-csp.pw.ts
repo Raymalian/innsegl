@@ -149,7 +149,8 @@ test.describe("FE-155: the built dashboard under its own Content-Security-Policy
     const violations = await watchViolations(page);
     await installAccountMocks(page);
     await page.goto(origin + "/account");
-    await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Profile", level: 1 })).toBeVisible();
+    await page.getByRole("link", { name: "Sign-in", exact: true }).click();
     await expect(page.getByText("This browser")).toBeVisible();
     await settle(page);
     expect(await violations()).toEqual([]);
