@@ -212,3 +212,19 @@ export const itemActions = "flex flex-wrap items-center gap-2";
 export const factRow = "flex flex-wrap gap-x-5 gap-y-1 text-body text-ink-secondary";
 export const factPair = "flex flex-wrap items-baseline gap-x-2";
 export const factName = "text-ink-muted";
+
+/** A card of settings, one per row: its name, its value, and at most one
+ * full-size control on the trailing edge. */
+export const settingCard = `${hairline} flex flex-col rounded-md border-line bg-raised px-4`;
+export const settingRow =
+  "grid grid-cols-1 items-center gap-x-4 gap-y-2 border-b border-line py-4 last:border-b-0 sm:grid-cols-[9rem_minmax(0,1fr)_auto]";
+export const settingName = "text-body text-ink-muted";
+export const settingValue = "min-w-0 text-prose text-ink";
+export const settingAction = "justify-self-start sm:justify-self-end";
+
+/** Numbered steps a person is about to be taken through. The step under
+ * way is marked with the accent line and named to a screen reader. */
+export const stepList = "flex flex-col gap-3";
+export const stepItem =
+  "flex items-start gap-3 border-l-2 border-transparent pl-3 aria-[current]:border-accent-line";
+export const stepNumber = `${hairline} flex h-7 w-7 flex-none items-center justify-center rounded-full border-line-strong text-body font-semibold text-ink`;
