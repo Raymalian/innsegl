@@ -40,8 +40,13 @@
  * NO FILTERS AND NO PAGINATION. Those are §3.2's, and this is the last ten.
  */
 
-import { EmptyState, IdentifierChip, LoadingState, StatusBadge } from "../../components/common";
-import { routeToPath } from "../../app/routes";
+import {
+  EmptyState,
+  IdentifierChip,
+  LoadingState,
+  StatusBadge,
+} from "../../components/common";
+import { emptyRunsFilters, routeToPath } from "../../app/routes";
 import { activeFor, isIdle } from "../runs/activity";
 import { formatCount } from "./format";
 import { strings } from "./strings";
@@ -49,8 +54,10 @@ import {
   cell,
   cellText,
   columnHeader,
+  actionLink,
   listHeading,
   link,
+  sectionHeading,
   listNote,
   numericCell,
   rowHeader,
@@ -61,6 +68,11 @@ import {
   tableScroll,
 } from "./styles";
 import type { RunSummary } from "./types";
+
+const ALL_RUNS_PATH = routeToPath({
+  view: "runs",
+  filters: emptyRunsFilters(),
+});
 
 export interface RecentRunsProps {
   /** Null when the runs index did not answer: an absent list is not an empty
@@ -87,9 +99,12 @@ export function RecentRuns({ runs, pending = false, now }: RecentRunsProps) {
   const at = now ?? new Date();
   return (
     <section aria-label={strings.recentRuns.heading} className={tablePanel}>
-      <div className={tablePanelHeader}>
-        <h2 className={listHeading}>{strings.recentRuns.heading}</h2>
+      <div className={`${tablePanelHeader} items-center`}>
+        <h2 className={sectionHeading}>{strings.recentRuns.heading}</h2>
         <span className={listNote}>{strings.recentRuns.order}</span>
+        <a href={ALL_RUNS_PATH} className={`${actionLink} ml-auto`}>
+          {strings.recentRuns.allRuns}
+        </a>
       </div>
       {runs.length === 0 ? (
         <EmptyState
@@ -140,11 +155,20 @@ export function RecentRuns({ runs, pending = false, now }: RecentRunsProps) {
   );
 }
 
-function RunRow({ run, now }: { readonly run: RunSummary; readonly now: Date }) {
+function RunRow({
+  run,
+  now,
+}: {
+  readonly run: RunSummary;
+  readonly now: Date;
+}) {
   return (
     <tr>
       <td className={cell}>
-        <StatusBadge status={run.status} idle={isIdle(run.status, run.last_event_at, now)} />
+        <StatusBadge
+          status={run.status}
+          idle={isIdle(run.status, run.last_event_at, now)}
+        />
       </td>
       {/* doc 06 P4: mono, middle-truncated, copyable, linked to its view. */}
       <th scope="row" className={rowHeader}>

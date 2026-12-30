@@ -54,11 +54,24 @@ import { MetricCard } from "./MetricCard";
 import { PassRateCard } from "./PassRateCard";
 import { RecentRuns } from "./RecentRuns";
 import { strings } from "./strings";
-import { cardGrid, heading, link, mutedText, page, prose } from "./styles";
+import {
+  cardGrid,
+  heading,
+  link,
+  mutedText,
+  page,
+  prose,
+  summaryGrid,
+} from "./styles";
 import { TrustExpiryNotice } from "./TrustExpiryNotice";
 import { UnroutedNotice } from "./UnroutedNotice";
 import type { TrustExpiry, TrustProblem } from "./TrustExpiryNotice";
-import type { OverviewData, PassRate, RunSummary, WindowedCount } from "./types";
+import type {
+  OverviewData,
+  PassRate,
+  RunSummary,
+  WindowedCount,
+} from "./types";
 
 /** The alerts view lives at this path. */
 const ALERTS_PATH = "/alerts";
@@ -119,82 +132,89 @@ export function Overview({
       <TrustExpiryNotice expiries={trustExpiries} problems={trustProblems} />
       <UnroutedNotice sessions={data.unrouted_sessions} />
 
-      <section aria-label={strings.metrics.regionLabel} className={cardGrid}>
-        <MetricCard
-          id="active-agents"
-          label={strings.metrics.activeAgents.label}
-          value={formatCount(data.active_runs - (data.idle_runs ?? 0))}
-          description={strings.metrics.activeAgents.description}
-          definition={
-            <>
-              <p>{strings.metrics.activeAgents.meaning}</p>
-              <WithdrawnHorizon data={data} />
-            </>
-          }
-        >
-          <IdleBreakdown data={data} />
-          <WithdrawnBreakdown data={data} />
-        </MetricCard>
-        <MetricCard
-          id="runs-today"
-          label={strings.metrics.runsToday.label}
-          value={
-            runsToday !== undefined
-              ? formatCount(runsToday.count)
-              : runsTodayPending
-                ? strings.metrics.runsToday.pending
-                : strings.metrics.runsToday.unknown
-          }
-          description={
-            runsToday !== undefined
-              ? strings.metrics.runsToday.description
-              : runsTodayPending
-                ? strings.metrics.runsToday.pendingDescription
-                : strings.metrics.runsToday.unknownDescription
-          }
-          definition={
-            <p>
-              {runsToday !== undefined
-                ? strings.metrics.runsToday.meaning(formatAbsoluteUtc(runsToday.since))
+      <div className={summaryGrid}>
+        <PassRateCard
+          commitsRecorded={data.commits_recorded}
+          rate={passRate}
+          measuring={measuring}
+          now={at}
+          verifyHref={routeToPath({ view: "verify", commit: "", repo: "" })}
+        />
+        <section aria-label={strings.metrics.regionLabel} className={cardGrid}>
+          <MetricCard
+            id="active-agents"
+            label={strings.metrics.activeAgents.label}
+            value={formatCount(data.active_runs - (data.idle_runs ?? 0))}
+            description={strings.metrics.activeAgents.description}
+            definition={
+              <>
+                <p>{strings.metrics.activeAgents.meaning}</p>
+                <WithdrawnHorizon data={data} />
+              </>
+            }
+          >
+            <IdleBreakdown data={data} />
+            <WithdrawnBreakdown data={data} />
+          </MetricCard>
+          <MetricCard
+            id="runs-today"
+            label={strings.metrics.runsToday.label}
+            value={
+              runsToday !== undefined
+                ? formatCount(runsToday.count)
                 : runsTodayPending
-                  ? strings.metrics.runsToday.pendingMeaning
-                  : strings.metrics.runsToday.unknownMeaning}
-            </p>
-          }
-          tone={runsToday === undefined && !runsTodayPending ? "degraded" : "neutral"}
-        />
-        <MetricCard
-          id="commits"
-          label={strings.metrics.commits.label}
-          value={formatCount(data.commits_recorded)}
-          description={strings.metrics.commits.description}
-          definition={<p>{strings.metrics.commits.meaning}</p>}
-        />
-        <MetricCard
-          id="open-alerts"
-          label={strings.metrics.openAlerts.label}
-          value={formatCount(data.open_alerts)}
-          description={strings.metrics.openAlerts.description}
-          definition={<p>{strings.metrics.openAlerts.meaning}</p>}
-        >
-          <a href={ALERTS_PATH} className={link}>
-            {strings.metrics.openAlerts.link}
-          </a>
-        </MetricCard>
-      </section>
-
-      <PassRateCard
-        commitsRecorded={data.commits_recorded}
-        rate={passRate}
-        measuring={measuring}
-        now={at}
-        verifyHref={routeToPath({ view: "verify", commit: "", repo: "" })}
-      />
+                  ? strings.metrics.runsToday.pending
+                  : strings.metrics.runsToday.unknown
+            }
+            description={
+              runsToday !== undefined
+                ? strings.metrics.runsToday.description
+                : runsTodayPending
+                  ? strings.metrics.runsToday.pendingDescription
+                  : strings.metrics.runsToday.unknownDescription
+            }
+            definition={
+              <p>
+                {runsToday !== undefined
+                  ? strings.metrics.runsToday.meaning(
+                      formatAbsoluteUtc(runsToday.since),
+                    )
+                  : runsTodayPending
+                    ? strings.metrics.runsToday.pendingMeaning
+                    : strings.metrics.runsToday.unknownMeaning}
+              </p>
+            }
+            tone={
+              runsToday === undefined && !runsTodayPending
+                ? "degraded"
+                : "neutral"
+            }
+          />
+          <MetricCard
+            id="commits"
+            label={strings.metrics.commits.label}
+            value={formatCount(data.commits_recorded)}
+            description={strings.metrics.commits.description}
+            definition={<p>{strings.metrics.commits.meaning}</p>}
+          />
+          <MetricCard
+            id="open-alerts"
+            label={strings.metrics.openAlerts.label}
+            value={formatCount(data.open_alerts)}
+            description={strings.metrics.openAlerts.description}
+            definition={<p>{strings.metrics.openAlerts.meaning}</p>}
+          >
+            <a href={ALERTS_PATH} className={link}>
+              {strings.metrics.openAlerts.link}
+            </a>
+          </MetricCard>
+        </section>
+      </div>
 
       {/* The PULSE is not here — see the note on the duplicate below. The
-        * material behind it is: doc 06 P1 wants the claim and its evidence
-        * together, and a one-line header cannot carry a chain range, a segment
-        * digest and a Rekor index. */}
+       * material behind it is: doc 06 P1 wants the claim and its evidence
+       * together, and a one-line header cannot carry a chain range, a segment
+       * digest and a Rekor index. */}
       <AnchoringEvidence anchor={data.anchor} now={at} />
 
       <RecentRuns runs={recentRuns} pending={recentRunsPending} now={at} />

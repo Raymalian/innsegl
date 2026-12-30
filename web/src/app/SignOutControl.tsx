@@ -26,7 +26,7 @@ import {
 import { useStrings } from "./i18n";
 import { Link } from "./router";
 import { signOut } from "../views/auth/client";
-import { chromeButton, focusRing } from "../views/auth/styles";
+import { focusRing } from "../views/auth/styles";
 import { hairline } from "../components/common/styles";
 
 export interface AccountMenuProps {
@@ -36,8 +36,15 @@ export interface AccountMenuProps {
 
 const ITEM = '[role="menuitem"]';
 
-const menuPanel = `${hairline} absolute right-0 z-10 mt-1 flex min-w-[10rem] flex-col gap-0.5 rounded-md border-line bg-raised p-1 shadow-popover`;
-const menuItem = `block w-full rounded-sm px-3 py-1.5 text-left text-body text-ink hover:bg-hover focus:bg-hover ${focusRing}`;
+/* FE-176: the trigger is a control at full touch height; the menu names who
+ * is signed in, and a rule keeps Sign out apart from the account pages. */
+const menuTrigger = `${hairline} inline-flex min-h-[2.75rem] max-w-[6rem] items-center gap-1 rounded-md border-line bg-surface px-2 text-body md:gap-2 md:px-3 font-medium text-ink hover:bg-hover disabled:opacity-60 md:max-w-[14rem] ${focusRing}`;
+const menuPanel = `${hairline} absolute right-0 z-10 mt-1 flex min-w-[14rem] flex-col rounded-md border-line bg-raised p-1 shadow-popover`;
+const menuWho = "flex flex-col px-3 pb-1 pt-2";
+const menuWhoLabel = "text-micro text-ink-muted";
+const menuWhoName = "truncate text-body font-medium text-ink";
+const menuRule = "my-1 h-px bg-line";
+const menuItem = `flex min-h-[2.75rem] w-full items-center rounded-sm px-3 text-left text-body text-ink hover:bg-hover focus:bg-hover disabled:opacity-60 ${focusRing}`;
 
 export function AccountMenu({ displayName, onSignedOut }: AccountMenuProps) {
   const strings = useStrings();
@@ -129,13 +136,13 @@ export function AccountMenu({ displayName, onSignedOut }: AccountMenuProps) {
         title={displayName}
         onClick={() => setOpen((was) => !was)}
         onKeyDown={onButtonKey}
-        className={`${chromeButton} ${focusRing} inline-flex max-w-[6rem] items-center gap-1 font-medium text-ink md:max-w-[11rem]`}
+        className={menuTrigger}
       >
         <span className="truncate">{displayName}</span>
         <svg
           aria-hidden="true"
           viewBox="0 0 16 16"
-          className="h-3 w-3 shrink-0"
+          className="h-4 w-4 shrink-0 text-ink-muted"
           fill="none"
           stroke="currentColor"
           strokeWidth="1.5"
@@ -152,9 +159,15 @@ export function AccountMenu({ displayName, onSignedOut }: AccountMenuProps) {
           onKeyDown={onMenuKey}
           className={menuPanel}
         >
+          <p data-testid="account-menu-who" className={menuWho}>
+            <span className={menuWhoLabel}>{strings.labels.header.signedInAs}</span>
+            <span className={menuWhoName}>{displayName}</span>
+          </p>
+          <div aria-hidden="true" className={menuRule} />
           <Link role="menuitem" to="/account" className={menuItem} onClick={() => close(false)}>
             {strings.labels.header.accountPage}
           </Link>
+          <div role="separator" className={menuRule} />
           <button
             type="button"
             role="menuitem"

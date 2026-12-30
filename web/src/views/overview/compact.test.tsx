@@ -83,10 +83,9 @@ describe("RM-331 four compact cards", () => {
     );
   });
 
-  it("verification is one line with the Verify a commit link, not a card", () => {
+  it("verification sits apart from the four counts, with the Verify a commit link", () => {
     view();
     const line = screen.getByTestId("metric-pass-rate");
-    expect(line.tagName).toBe("P");
     expect(line).toHaveTextContent(/verification pass rate/i);
     expect(line).toHaveTextContent(/not measured/i);
     expect(within(line).getByRole("link", { name: /verify a commit/i })).toBeInTheDocument();

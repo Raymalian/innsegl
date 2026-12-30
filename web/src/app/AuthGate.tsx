@@ -122,7 +122,7 @@ export function AuthGate({ children, apiBase }: AuthGateProps) {
             organisations={state.organisations}
             onChange={() => setScopeKey((k) => k + 1)}
           />
-          <div role="group" aria-label={strings.labels.header.account} className="flex items-center">
+          <div role="group" aria-label={strings.labels.header.account} className="flex items-center max-md:ml-auto">
             <AccountMenu displayName={state.displayName} onSignedOut={() => markSignedOut()} />
           </div>
         </>,

@@ -64,7 +64,19 @@ import { formatCount, formatRate } from "./format";
 import { Icon } from "../../components/common";
 import type { MetricTone } from "./MetricCard";
 import { strings } from "./strings";
-import { degraded, hairline, integrityAlert, link, neutralSurface, srOnly } from "./styles";
+import {
+  actionLink,
+  cardBase,
+  cardLabel,
+  cardMeaning,
+  cardValue,
+  cardValueWord,
+  degraded,
+  hairline,
+  integrityAlert,
+  neutralSurface,
+  srOnly,
+} from "./styles";
 import type { PassRate } from "./types";
 
 export interface PassRateCardProps {
@@ -138,6 +150,7 @@ export function PassRateCard({
       )}
       note={`${strings.passRate.measuredAt(elapsedSince(measured.measuredAt, now))}${breakdown}`}
       href={verifyHref}
+      figure
     />
   );
 }
@@ -153,32 +166,50 @@ function Line({
   hover,
   note,
   href,
+  figure = false,
 }: {
+  /** The value is a number, set at the figure size; a word takes one step down. */
+  readonly figure?: boolean;
   readonly tone: MetricTone;
   readonly value: string;
   readonly hover: string;
   readonly note: string;
   readonly href: string;
 }) {
-  const skin = tone === "alert" ? integrityAlert : tone === "degraded" ? degraded : neutralSurface;
-  const icon = tone === "alert" ? "integrity-alert" : tone === "degraded" ? "unknown" : null;
+  const skin =
+    tone === "alert"
+      ? integrityAlert
+      : tone === "degraded"
+        ? degraded
+        : neutralSurface;
+  const icon =
+    tone === "alert"
+      ? "integrity-alert"
+      : tone === "degraded"
+        ? "unknown"
+        : null;
   return (
-    <p
+    <article
       data-testid="metric-pass-rate"
       data-tone={tone}
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 ${hairline} ${skin}`}
+      className={`${cardBase} ${hairline} ${skin} gap-2`}
     >
-      {icon === null ? null : <Icon name={icon} className="shrink-0" />}
-      <span className="font-semibold">{strings.passRate.label}</span>
-      <span title={hover}>
+      <h2 className={cardLabel}>{strings.passRate.label}</h2>
+      <p className={figure ? cardValue : cardValueWord} title={hover}>
+        {icon === null ? null : (
+          <Icon
+            name={icon}
+            className="mr-2 inline-block shrink-0 align-baseline"
+          />
+        )}
         {value}
         <span className={srOnly}>{hover}</span>
-      </span>
-      <span className="text-micro">{note}</span>
-      <a href={href} className={link}>
+      </p>
+      <p className={`${cardMeaning} max-w-prose`}>{note}</p>
+      <a href={href} className={`${actionLink} mt-auto`}>
         {strings.passRate.verifyLink}
       </a>
-    </p>
+    </article>
   );
 }
 

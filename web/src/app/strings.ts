@@ -46,6 +46,8 @@ export const en = {
       account: "Account",
       /** RM-333 (#511): the account name opens a menu; these are its items. */
       accountMenu: "Account menu",
+      /** FE-176: above the menu's items, with the name under it. */
+      signedInAs: "Signed in as",
       accountPage: "Account",
       signOut: "Sign out",
       signOutWorking: "Signing out",
