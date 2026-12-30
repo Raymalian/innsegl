@@ -29,7 +29,7 @@
 
 import { ErrorState, LoadingState } from "../../components/common";
 import { AnchoringPulse, DEFAULT_LAG_BOUND_MS } from "./AnchoringPulse";
-import { DEFAULT_API_BASE, useOverview } from "./data";
+import { DEFAULT_API_BASE, useOverview, useOverviewCounts } from "./data";
 import { Overview } from "./Overview";
 import { strings } from "./strings";
 import { useTrustState } from "./TrustExpiryNotice";
@@ -77,7 +77,9 @@ export function OverviewView({
     <Overview
       data={resource.overview}
       runsToday={resource.runsToday}
+      runsTodayPending={resource.runsTodayPending}
       recentRuns={resource.recentRuns}
+      recentRunsPending={resource.recentRunsPending}
       passRate={resource.passRate}
       measuring={resource.measuring}
       trustExpiries={trust.expiries}
@@ -94,7 +96,9 @@ export function OverviewHeartbeat({
   lagBoundMs = DEFAULT_LAG_BOUND_MS,
   now,
 }: OverviewViewProps = {}) {
-  const resource = useOverview({ base: apiBase, now });
+  // The counts and nothing else: the pulse reads one field of them, and the
+  // page's other reads are the slow ones (FE-173).
+  const resource = useOverviewCounts({ base: apiBase });
   return (
     <AnchoringPulse
       anchor={resource.status === "loading" ? undefined : (resource.overview?.anchor ?? null)}
