@@ -11,6 +11,15 @@ updates:
     groups:
       go-modules:
         patterns: ["*"]
+    # The age library is held below 1.4 on purpose. From 1.4.0 it seals to a
+    # Secure Enclave recipient with a new stanza that the plugin an operator
+    # has installed does not open, and the core seals the CA's unlock
+    # material and the trust backup to such a recipient. Moving it is done
+    # by hand, together with the plugin. GH-016 fails when the library is
+    # held back and this entry is missing.
+    ignore:
+      - dependency-name: "filippo.io/age"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: npm
     directory: "/web"
     schedule:
