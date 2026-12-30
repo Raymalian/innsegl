@@ -136,6 +136,11 @@ GRANT SELECT, INSERT, UPDATE ON innsegl.unrouted_sessions TO :"role";
 -- request. Read those two tables and nothing else of the account schema --
 -- no people, passkeys, sessions or token hashes -- and write none of it.
 -- Explicit grants on named tables, never the schema's default privileges.
+-- ADR-0103: the stored run index. This role holds NO right on
+-- innsegl.run_index or innsegl.run_index_mark; it may run the one function
+-- that folds new events into them, which writes with its owner's rights.
+GRANT EXECUTE ON FUNCTION innsegl.fold_run_index() TO :"role";
+
 GRANT USAGE ON SCHEMA innsegl_auth TO :"role";
 GRANT SELECT ON innsegl_auth.installations, innsegl_auth.repo_grants TO :"role";
 
