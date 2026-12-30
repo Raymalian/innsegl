@@ -24,10 +24,12 @@
  * server for one row and reading its total is an exact windowed count that
  * costs one round trip and ships no table to the client (§7).
  *
- * They are requested together and reported apart. A failure of the runs index
- * must not blank the counts that did arrive, and an absent count must not
- * render as zero (P2) — so each result is either a value or a null, and the
- * cards say which.
+ * They are requested together and reported apart, each when it arrives
+ * (FE-173): the counts answer in a fraction of the time the runs index
+ * takes, and a page that waited for all three showed nothing for as long as
+ * the slowest. A failure of the runs index must not blank the counts that
+ * did arrive, and an absent count must not render as zero (P2) — so each
+ * result is a value, still out, or absent, and the cards say which.
  *
  * NOTHING HERE IS CACHED. There is no store, no stale-while-revalidate and no
  * retained response between mounts: `reload` re-runs the reads. That is not
@@ -161,8 +163,12 @@ export interface OverviewResource {
   /** Undefined when the count did not arrive: the card says "not counted"
    * rather than showing a zero nobody measured. */
   readonly runsToday: WindowedCount | undefined;
+  /** That read is still out. */
+  readonly runsTodayPending: boolean;
   /** Null when the list did not arrive; empty when it did and there are none. */
   readonly recentRuns: readonly RunSummary[] | null;
+  /** That read is still out. */
+  readonly recentRunsPending: boolean;
   /** Verbatim, for the reader (doc 06 §6.1). */
   readonly error: string;
   /** The live pass rate, once measured; undefined while measuring, on a
@@ -173,21 +179,48 @@ export interface OverviewResource {
   readonly reload: () => void;
 }
 
-interface Fetched {
+/** The counts read, on its own: what the header's heartbeat needs. */
+export interface OverviewCounts {
   readonly status: "loading" | "ready" | "failed";
   readonly overview: OverviewData | null;
-  readonly runsToday: WindowedCount | undefined;
-  readonly recentRuns: readonly RunSummary[] | null;
+  /** Verbatim, for the reader (doc 06 §6.1). */
   readonly error: string;
 }
 
-const PENDING: Fetched = {
-  status: "loading",
-  overview: null,
+const COUNTS_PENDING: OverviewCounts = { status: "loading", overview: null, error: "" };
+
+interface RunsReads {
+  readonly runsToday: WindowedCount | undefined;
+  readonly runsTodayPending: boolean;
+  readonly recentRuns: readonly RunSummary[] | null;
+  readonly recentRunsPending: boolean;
+}
+
+const RUNS_PENDING: RunsReads = {
   runsToday: undefined,
+  runsTodayPending: true,
   recentRuns: null,
-  error: "",
+  recentRunsPending: true,
 };
+
+/** `GET /overview`, once per mount and again when `nonce` changes. */
+export function useOverviewCounts({ base = DEFAULT_API_BASE, nonce = 0 }: { base?: string; nonce?: number } = {}): OverviewCounts {
+  const [state, setState] = useState<OverviewCounts>(COUNTS_PENDING);
+  useEffect(() => {
+    const controller = new AbortController();
+    let live = true;
+    setState(COUNTS_PENDING);
+    fetchOverview(base, controller.signal).then(
+      (overview) => live && setState({ status: "ready", overview, error: "" }),
+      (reason: unknown) => live && setState({ status: "failed", overview: null, error: messageOf(reason) }),
+    );
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [base, nonce]);
+  return state;
+}
 
 export interface UseOverviewOptions {
   readonly base?: string;
@@ -201,32 +234,25 @@ export function useOverview({
   now,
 }: UseOverviewOptions = {}): OverviewResource {
   const [nonce, setNonce] = useState(0);
-  const [state, setState] = useState<Fetched>(PENDING);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   const clock = now?.getTime();
+  const counts = useOverviewCounts({ base, nonce });
 
+  // The two runs reads, each reported when it lands (FE-173).
+  const [runs, setRuns] = useState<RunsReads>(RUNS_PENDING);
   useEffect(() => {
     const controller = new AbortController();
     const at = clock === undefined ? new Date() : new Date(clock);
     let live = true;
-    setState(PENDING);
-
-    void (async () => {
-      const [overview, runsToday, recentRuns] = await Promise.allSettled([
-        fetchOverview(base, controller.signal),
-        fetchRunsToday(base, at, controller.signal),
-        fetchRecentRuns(base, controller.signal),
-      ]);
-      if (!live) return;
-      setState({
-        status: overview.status === "fulfilled" ? "ready" : "failed",
-        overview: overview.status === "fulfilled" ? overview.value : null,
-        runsToday: runsToday.status === "fulfilled" ? runsToday.value : undefined,
-        recentRuns: recentRuns.status === "fulfilled" ? recentRuns.value : null,
-        error: overview.status === "rejected" ? messageOf(overview.reason) : "",
-      });
-    })();
-
+    setRuns(RUNS_PENDING);
+    fetchRunsToday(base, at, controller.signal).then(
+      (runsToday) => live && setRuns((r) => ({ ...r, runsToday, runsTodayPending: false })),
+      () => live && setRuns((r) => ({ ...r, runsToday: undefined, runsTodayPending: false })),
+    );
+    fetchRecentRuns(base, controller.signal).then(
+      (recentRuns) => live && setRuns((r) => ({ ...r, recentRuns, recentRunsPending: false })),
+      () => live && setRuns((r) => ({ ...r, recentRuns: null, recentRunsPending: false })),
+    );
     return () => {
       live = false;
       controller.abort();
@@ -253,7 +279,7 @@ export function useOverview({
     };
   }, [base, nonce]);
 
-  return { ...state, ...rate, reload };
+  return { ...counts, ...runs, ...rate, reload };
 }
 
 function messageOf(reason: unknown): string {
