@@ -257,6 +257,47 @@ On macOS the lines are Docker Desktop, `brew install <tool>` and
 Developer tools pinned to what CI runs: golangci-lint v2.13.2, gobco v1.3.4
 (`CONTRIBUTING.md`).
 
+### Host hardening (`scripts/harden-host.sh`)
+
+`install.sh` runs this after the prerequisite check and before the stack
+comes up (ADR-0102). `install.sh --no-harden` skips it; `install.sh
+--dry-run` prints what it would change. It can be run on its own at any time.
+
+```
+usage: harden-host.sh [--dry-run] [--ssh-from CIDR]... [--ports]
+
+Hardens this host's SSH server and inbound firewall. A host that is already
+hardened is left as it is.
+
+  --dry-run         say what would change; change nothing
+  --ssh-from CIDR   allow SSH from this network only (repeatable); the
+                    default is the networks this host is on, and the address
+                    this session came from
+  --ports           only list the container ports published on a network
+                    address, which the firewall does not filter
+```
+
+| Part | What it does | What it never does |
+|---|---|---|
+| SSH | writes `/etc/ssh/sshd_config.d/00-innsegl-hardening.conf` with `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin no`; runs `sshd -t`; reloads the server | turn passwords off for an account with no key in `~/.ssh/authorized_keys`; restart the server; touch a key or an account |
+| Firewall (Debian, Ubuntu) | installs ufw when absent; `default deny incoming`, `default allow outgoing`; allows the SSH port from the host's private networks and the session's address; turns ufw on, now and at boot | change ufw when it is already on, or a host with firewalld or its own inbound rules; turn on over SSH with no terminal |
+| Ports (`--ports`) | lists the container ports published on a network address | change where a port is published |
+
+Over SSH the firewall first schedules its own undo (the transient unit
+`innsegl-firewall-rollback`, after 300 seconds), turns on, and asks for a
+second session to be opened. Pressing Enter cancels the undo. With no answer
+the firewall turns itself off again.
+
+Every line starts `host hardening:`. What was left undone is a `WARNING`
+line on stderr. Exit 0 when it did what it safely could; 2 on a usage error.
+
+To undo: remove the drop-in and reload the SSH server; `sudo ufw disable`.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `INNSEGL_INSTALL_HARDEN_CMD` | `scripts/harden-host.sh` | the command `install.sh` runs for this step |
+| `INNSEGL_HARDEN_CONFIRM_SECONDS` | `300` | how long the firewall waits for the confirmation over SSH before it turns itself off |
+
 ## Settings
 
 Stack mode (`scripts/stack-mode.sh`):
@@ -405,7 +446,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - `test/deploy/imageworkflow_test.go` (OPS-220 to OPS-223, PROPOSED: every target that starts a container passes `deploy-gate`; the image workflow runs after a merge and only its sign job can sign; every copy of the verifier pin equals `scripts/cosign.pin`; a host that named a registry never builds unless asked)
 - `test/deploy/referencedocs_test.go` (DOC-001, PROPOSED); `devpins_test.go` (OPS-196, PROPOSED: install hints name the CI pins)
 - `scripts/stack-mode-selftest.sh` (OPS-129), `innsegl-update-selftest.sh`,
-  `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `image-secrets-check-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, PROPOSED), `setup-link-selftest.sh`,
+  `image-bundle-selftest.sh`, `image-registry-selftest.sh`, `image-secrets-check-selftest.sh`, `cosign-install-selftest.sh`, `install-selftest.sh` (OPS-195, OPS-252, PROPOSED), `harden-host-selftest.sh` (OPS-240 to OPS-251, OPS-253, PROPOSED), `setup-link-selftest.sh`,
   `test-suite-selftest.sh` (also the shards: every package in exactly one), `pull-test-images-selftest.sh` (a failed pull is tried again; one that never works fails the run), `coverage-merge-selftest.sh`, `worktree-link-selftest.sh` (OPS-040, OPS-041),
   `codesign-cli-selftest.sh` (OPS-169, PROPOSED), `client-restart-selftest.sh`
   (OPS-170, PROPOSED), `link-bin-selftest.sh` (OPS-171, PROPOSED), `innsegl-migrate-selftest.sh` (OPS-168, PROPOSED, #560)
@@ -423,6 +464,7 @@ dev stack), `deploy/compose/.rekor-tlog-id`, `dist/`.
 - [ADR-0087](../docs/adr/0087-ci-publishes-signed-images-and-a-host-deploys-only-one-it-verified.md) CI publishes signed images
 - [ADR-0088](../docs/adr/0088-an-update-runs-a-step-only-when-what-that-step-reads-has-changed.md) an update step runs only when its inputs changed
 - [ADR-0092](../docs/adr/0092-a-steps-inputs-from-the-makefile-and-scripts-are-what-the-step-runs.md) a step's inputs from the Makefile and scripts are what it runs
+- [ADR-0102](../docs/adr/0102-the-installer-hardens-the-core-host.md) the installer hardens the core host
 - [ADR-0089](../docs/adr/0089-a-host-deploys-only-a-commit-an-approver-signed-for.md), [ADR-0090](../docs/adr/0090-one-gate-in-front-of-every-start-and-one-command-to-deploy.md) deployment approval, one gate, one command
 
 ## Runbooks

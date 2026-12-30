@@ -23,9 +23,17 @@ make build
 ```
 
 `install.sh` checks the prerequisites, the binary `make build` wrote among
-them, and refuses before changing anything if one is missing. Then it brings
-the stack up, rebuilds the binary, and installs the commit hook in
-`~/path/to/project`.
+them, and refuses before changing anything if one is missing. Then it
+hardens the host, brings the stack up, rebuilds the binary, and installs the
+commit hook in `~/path/to/project`.
+
+Hardening the host means: on a Linux server, SSH password login and root
+login are turned off, and an inbound firewall is turned on. Each change is
+printed as it is made. A host that is already hardened is left alone, an
+account with no SSH key keeps its password login, and over SSH the firewall
+turns itself off again unless you confirm that a second session still gets
+in. `./install.sh --dry-run` shows what would change; `--no-harden` skips
+the step ([reference](reference/stack-and-make.md)).
 The core mounts no project folder: it reads each repository from its own
 mirror, which a connected machine pushes to.
 It prints the dashboard's address and, while no account exists, a one-time
@@ -122,6 +130,7 @@ On the core host, by `install.sh`:
 
 | | |
 |---|---|
+| the host (Linux) | `/etc/ssh/sshd_config.d/00-innsegl-hardening.conf`, and ufw turned on with its rules (Debian, Ubuntu), by `scripts/harden-host.sh` |
 | the stack | Docker containers, via `make start` — SPIRE, self-hosted Sigstore, and innsegl itself |
 | each `DIR` argument | its `prepare-commit-msg` hook, the same as `innsegl link <dir>` (or `make link DIR=<dir>`) |
 
