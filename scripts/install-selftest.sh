@@ -114,6 +114,9 @@ STUB_BUILD="$(make_stub build)"
 export INNSEGL_INSTALL_BUILD_CMD="$STUB_BUILD"
 STUB_LINK="$(make_stub link)"
 STUB_SETUP_LINK="$(make_stub setup-link)"
+# The host-hardening step (ADR-0102). A recorder, always: the real one reads
+# and changes this machine's SSH server and firewall.
+STUB_HARDEN="$(make_stub harden)"
 
 # The innsegl binary install.sh requires to exist. Nothing here runs it.
 STUB_BIN="$WORK/stub-innsegl-bin"
@@ -124,7 +127,7 @@ chmod +x "$STUB_BIN"
 # friends), which is exactly what this self-test must never trigger — so
 # refuse to go any further rather than run install.sh against a stub this
 # test cannot prove is a stub.
-[ -n "$STUB_START" ] && [ -n "$STUB_LINK" ] && [ -n "$STUB_BIN" ] && [ -n "$STUB_SETUP_LINK" ] \
+[ -n "$STUB_START" ] && [ -n "$STUB_LINK" ] && [ -n "$STUB_BIN" ] && [ -n "$STUB_SETUP_LINK" ] && [ -n "$STUB_HARDEN" ] \
   || { echo "install-selftest: a stub command came out empty — refusing to run install.sh at all" >&2; exit 1; }
 
 run_install_server() {
@@ -134,6 +137,7 @@ run_install_server() {
     INNSEGL_INSTALL_START_CMD="$STUB_START" \
     INNSEGL_INSTALL_LINK_CMD="$STUB_LINK" \
     INNSEGL_INSTALL_SETUP_LINK_CMD="$STUB_SETUP_LINK" \
+    INNSEGL_INSTALL_HARDEN_CMD="$STUB_HARDEN" \
     INNSEGL_BIN_PATH="$STUB_BIN" \
     "$BASH_BIN" "$INSTALL" "$@"
 }
@@ -337,6 +341,48 @@ if [ "$rc9" -eq 0 ] \
   ok "--uninstall-legacy removes only the six old hook entries and the innsegl MCP entry"
 else
   bad "--uninstall-legacy touched more, or less, than the old wiring" "exit=$rc9"$'\n'"$out9"
+fi
+
+# --- OPS-252 (PROPOSED for doc 07, ADR-0102): the install hardens the host
+# before the stack comes up, says so, and lists the published ports after ----
+home_h="$WORK/home-harden"; mkdir -p "$home_h"
+ORDER="$WORK/order"; : > "$ORDER"
+ordered_stub() {
+  local path="$WORK/ordered-$1.sh"
+  printf '#!/bin/sh\nprintf '"'"'%%s %%s\\n'"'"' %s "$*" >> %s\nexit 0\n' "$1" "$(printf '%q' "$ORDER")" > "$path"
+  chmod +x "$path"; printf '%s' "$path"
+}
+O_START="$(ordered_stub start)"; O_HARDEN="$(ordered_stub harden)"
+out_h="$(HOME="$home_h" PATH="$TOOLBIN" INNSEGL_INSTALL_START_CMD="$O_START" INNSEGL_INSTALL_HARDEN_CMD="$O_HARDEN" \
+  INNSEGL_INSTALL_LINK_CMD="$STUB_LINK" INNSEGL_INSTALL_SETUP_LINK_CMD="$STUB_SETUP_LINK" INNSEGL_BIN_PATH="$STUB_BIN" \
+  "$BASH_BIN" "$INSTALL" 2>&1)"; rc_h=$?
+if [ "$rc_h" -eq 0 ] && [ "$(sed -n 1p "$ORDER")" = "harden " ] && [ "$(sed -n 2p "$ORDER")" = "start " ] \
+   && [ "$(sed -n 3p "$ORDER")" = "harden --ports" ] \
+   && printf '%s' "$out_h" | grep -q 'hardening this host' && printf '%s' "$out_h" | grep -q -e '--no-harden'; then
+  ok "OPS-252: the install hardens the host before the stack comes up, says so, and lists the published ports after"
+else
+  bad "OPS-252: the install did not harden the host first, or did not say so" "exit=$rc_h order=$(cat "$ORDER")"$'\n'"$out_h"
+fi
+
+: > "$ORDER"
+out_n="$(HOME="$home_h" PATH="$TOOLBIN" INNSEGL_INSTALL_START_CMD="$O_START" INNSEGL_INSTALL_HARDEN_CMD="$O_HARDEN" \
+  INNSEGL_INSTALL_LINK_CMD="$STUB_LINK" INNSEGL_INSTALL_SETUP_LINK_CMD="$STUB_SETUP_LINK" INNSEGL_BIN_PATH="$STUB_BIN" \
+  "$BASH_BIN" "$INSTALL" --no-harden 2>&1)"; rc_n=$?
+if [ "$rc_n" -eq 0 ] && ! grep -q '^harden $' "$ORDER" && grep -q '^start' "$ORDER" \
+   && printf '%s' "$out_n" | grep -q 'not hardened'; then
+  ok "OPS-252: --no-harden changes nothing on the host and says the host was not hardened"
+else
+  bad "OPS-252: --no-harden still hardened, or did not say it skipped" "exit=$rc_n order=$(cat "$ORDER")"$'\n'"$out_n"
+fi
+
+: > "$ORDER"
+out_d="$(HOME="$home_h" PATH="$TOOLBIN" INNSEGL_INSTALL_START_CMD="$O_START" INNSEGL_INSTALL_HARDEN_CMD="$O_HARDEN" \
+  INNSEGL_INSTALL_LINK_CMD="$STUB_LINK" INNSEGL_INSTALL_SETUP_LINK_CMD="$STUB_SETUP_LINK" INNSEGL_BIN_PATH="$STUB_BIN" \
+  "$BASH_BIN" "$INSTALL" --dry-run 2>&1)"; rc_d=$?
+if [ "$rc_d" -eq 0 ] && [ "$(cat "$ORDER")" = "harden --dry-run" ]; then
+  ok "OPS-252: --dry-run asks the hardening step what it would change, and runs nothing else"
+else
+  bad "OPS-252: --dry-run ran more than the hardening step's own dry run" "exit=$rc_d order=$(cat "$ORDER")"$'\n'"$out_d"
 fi
 
 echo "install-selftest: $pass passed, $fail failed"
