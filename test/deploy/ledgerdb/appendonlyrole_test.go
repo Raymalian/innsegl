@@ -137,6 +137,20 @@ var appendOnlyExpectations = []struct {
 	{"truncate the run mapping", `TRUNCATE innsegl.gateway_run_mapping`, false,
 		"the same append-only guarantee as innsegl.events, by grant and not only by trigger"},
 
+	// ADR-0103: the stored run index is written by one function and by no
+	// role's own statements. The appender may run that function and holds no
+	// right on the two tables behind it.
+	{"fold the run index", `SELECT innsegl.fold_run_index()`, true,
+		"the core folds new events into the stored run index"},
+	{"insert into the run index", `INSERT INTO innsegl.run_index
+		(run_id, last_event_at, commits, retired, repos)
+	 VALUES ('deploy-probe-run', now(), 0, false, '{}')`, false,
+		"a row written here would be listed as a run no event records"},
+	{"update the run index", `UPDATE innsegl.run_index SET commits = 0`, false,
+		"only innsegl.fold_run_index writes it, from the chain"},
+	{"move the run index mark", `UPDATE innsegl.run_index_mark SET through = 0`, false,
+		"a mark moved by hand makes every read count events twice or not at all"},
+
 	// RM-280 (#456), ADR-0063: the gateway checks a client's installation and
 	// its repository grants on every request, so it reads those two tables and
 	// nothing else of the account schema -- not who the people are, not their
