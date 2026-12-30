@@ -242,3 +242,37 @@ func TestGH015TheBotLeavesTheBrowserDriverToTheImage(t *testing.T) {
 		t.Errorf("dependabot.yml has no ignore entry for @playwright/test, so an update moves the driver away from the image")
 	}
 }
+
+// GH-016 (PROPOSED for doc 07): the age library is held below 1.4 on purpose.
+// From 1.4.0 it seals to a Secure Enclave recipient with a `p256tagv2`
+// stanza, which the Secure Enclave plugin an operator has installed does not
+// open (measured 2026-12-30 with plugin 0.2.1: "no identity matched any of
+// the recipients"). The core seals the CA's unlock material and the trust
+// backup to such a recipient, so the bump would seal files their owner
+// cannot open. While go.mod holds the library back, the bot must be told to
+// leave it; moving it is done by hand, with the plugin.
+func TestGH016TheBotLeavesTheAgeLibraryHeldBack(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(filepath.Join(root, ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := regexp.MustCompile(`filippo\.io/age v1\.([0-9]+)\.`).FindStringSubmatch(string(mod))
+	if v == nil {
+		t.Fatal("go.mod does not require filippo.io/age v1")
+	}
+	if len(v[1]) > 1 || v[1] >= "4" {
+		t.Skip("the age library is no longer held back")
+	}
+	at := strings.Index(string(cfg), `- dependency-name: "filippo.io/age"`)
+	if at < 0 || !strings.Contains(string(cfg)[:at], "ignore:") {
+		t.Errorf("dependabot.yml has no ignore entry for filippo.io/age, so an update moves it to a release whose sealed files the installed plugin cannot open")
+	}
+}
