@@ -150,7 +150,7 @@ export const strings = {
     codesRemainingSuffix: "codes left",
     profileHeading: "Profile",
     nameLabel: "Name",
-    editButton: "Edit",
+    editNameButton: "Change name",
     saveButton: "Save",
     cancelButton: "Cancel",
     saving: "Saving",
@@ -175,7 +175,14 @@ export const strings = {
     addButton: "Create passkey",
     addWorking: "Waiting for your passkey",
     // #602: adding a passkey is confirmed by one already on the account.
-    addConfirmNote: "One of your current passkeys confirms this first, then this device creates the new one.",
+    addStepsLabel: "The two prompts",
+    addStepsIntro: "Your browser shows two prompts, one after the other.",
+    addStepConfirm: "Confirm it is you, with a passkey you already have",
+    addStepConfirmBody:
+      "If that passkey is on your phone, the browser shows a QR code: scan it with the phone. This prompt is not for the new one.",
+    addStepCreate: "Create the new passkey",
+    addStepCreateBody: "The browser asks where to keep it: this device, a phone or a password manager.",
+    addStepKey: "Use the security key",
     addWorkingConfirm: "Confirm with one of your current passkeys",
     addWorkingCreate: "Now create the new passkey",
     addUnsupported: "This browser has no passkey support, so it cannot add a passkey.",
@@ -349,8 +356,7 @@ export const strings = {
     addOpenButton: "Add a passkey",
     addKeyOpenButton: "Add a security key",
     addKeyDefaultName: "Security key",
-    addKeyHint:
-      "A hardware key such as a USB security key. The browser asks for the key directly: enter its PIN, then touch it.",
+    addKeyHint: "The browser asks for the key directly: plug it in, enter its PIN, then touch it.",
 
     sessionsHeading: "Sign-ins",
     sessionsIntro: "Browsers signed in to this account now.",

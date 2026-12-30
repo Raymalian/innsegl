@@ -50,7 +50,7 @@ for (const area of AREAS) {
 const KEYBOARD_TARGETS: Readonly<Record<string, (page: Page) => Locator[]>> = {
   "/account": (page) => [
     page.getByRole("link", { name: "Emergency unlock" }),
-    page.getByRole("button", { name: "Edit" }),
+    page.getByRole("button", { name: "Change name" }),
     page.getByRole("button", { name: "Copy user ID" }),
   ],
   "/account/machines": (page) => [
