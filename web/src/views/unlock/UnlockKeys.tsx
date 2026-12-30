@@ -83,7 +83,7 @@ const s = strings.section;
 
 export function UnlockKeys({ organisations, browser, userAgent }: UnlockKeysProps) {
   const operator = organisations.filter((o) => o.operator && (o.role === "owner" || o.role === "admin"));
-  if (operator.length === 0) return null;
+  if (operator.length === 0) return <NotYours />;
   return (
     <UnlockKeysLoaded
       browser={browser}
@@ -91,6 +91,12 @@ export function UnlockKeys({ organisations, browser, userAgent }: UnlockKeysProp
       support={browserSupport(browser.supported, userAgent ?? navigator.userAgent)}
     />
   );
+}
+
+/** What the area says to a person who cannot manage unlock keys, so the
+ * page is never a title over nothing. */
+function NotYours() {
+  return <p className={`${card} text-prose leading-prose text-ink-secondary`}>{s.notYours}</p>;
 }
 
 type ListLoad =
@@ -162,7 +168,7 @@ function UnlockKeysLoaded({
     reloadList();
   }, [reloadList]);
 
-  if (list.status === "hidden") return null;
+  if (list.status === "hidden") return <NotYours />;
 
   return (
     <>
@@ -306,7 +312,7 @@ function UnlockKeysSection({
       </div>
       <WhatItIsFor />
 
-      {list.status === "loading" && <p className={`text-micro ${mutedText}`}>{s.loading}</p>}
+      {list.status === "loading" && <p className={`text-body ${mutedText}`}>{s.loading}</p>}
       {list.status === "failed" && (
         <p role="alert" className={`${noticeBase} ${degraded}`}>
           <span className={noticeBody}>{list.message}</span>
@@ -316,12 +322,12 @@ function UnlockKeysSection({
       {list.status === "loaded" && (
         <>
           {!list.data.custody.enabled ? (
-            <p className={`text-micro ${secondaryText}`}>{s.custodyOff}</p>
+            <p className={`text-body ${secondaryText}`}>{s.custodyOff}</p>
           ) : (
-            !list.data.custody.reachable && <p className={`text-micro ${secondaryText}`}>{s.custodyUnreachable}</p>
+            !list.data.custody.reachable && <p className={`text-body ${secondaryText}`}>{s.custodyUnreachable}</p>
           )}
           {keys.length === 0 ? (
-            <p className={`text-micro ${secondaryText}`}>{s.empty}</p>
+            <p className={`text-body ${secondaryText}`}>{s.empty}</p>
           ) : (
             <KeysList labelledBy={headingId} keys={keys} browser={browser} isOwner={isOwner} reload={reload} />
           )}
@@ -349,23 +355,23 @@ function KeySteps({ keys }: { readonly keys: readonly UnlockKey[] }) {
           <div key={k === null ? "none" : k.id} className={card}>
             <div className="flex flex-col gap-1">
               <h3 className={subHeading}>{k === null ? s.stepsHeading : s.stepsHeadingFor(k.label)}</h3>
-              <p className={`max-w-prose text-micro leading-prose ${secondaryText}`}>{s.activationNote}</p>
+              <p className={`max-w-prose text-body leading-prose ${secondaryText}`}>{s.activationNote}</p>
             </div>
             <ol className="flex flex-col gap-4">
               <Step n={1} state={k === null ? "next" : "done"} title={s.stepAdd}>
-                <p className={`text-micro leading-prose ${secondaryText}`}>{s.stepAddBody}</p>
+                <p className={`text-body leading-prose ${secondaryText}`}>{s.stepAddBody}</p>
               </Step>
               <Step n={2} state={k === null ? "later" : "next"} title={s.stepApply}>
                 <div className={`${commandFrame} flex flex-wrap items-stretch`}>
-                  <code className={`${identifierText} min-w-0 flex-1 break-all px-3 py-2 text-micro text-ink`}>
+                  <code className={`${identifierText} min-w-0 flex-1 break-all px-3 py-2 text-body text-ink`}>
                     {command}
                   </code>
                   {k !== null && <CopyButton value={command} label={s.copyCommand} className={commandCopy} />}
                 </div>
-                <p className={`max-w-prose text-micro leading-prose ${secondaryText}`}>{s.stepApplyBody}</p>
+                <p className={`max-w-prose text-body leading-prose ${secondaryText}`}>{s.stepApplyBody}</p>
               </Step>
               <Step n={3} state="later" title={s.stepProve}>
-                <p className={`text-micro leading-prose ${secondaryText}`}>{s.stepProveBody}</p>
+                <p className={`text-body leading-prose ${secondaryText}`}>{s.stepProveBody}</p>
               </Step>
             </ol>
           </div>
@@ -396,7 +402,7 @@ function Step({
     <li className="flex gap-3">
       <span
         aria-hidden="true"
-        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[length:var(--innsegl-border-width-hairline)] border-solid text-micro font-medium tabular-nums ${marker}`}
+        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[length:var(--innsegl-border-width-hairline)] border-solid text-body font-medium tabular-nums ${marker}`}
       >
         {state === "done" ? "\u2713" : n}
       </span>
@@ -421,7 +427,7 @@ type RowPhase =
 /** A command and its copy control as one framed row. */
 const commandFrame =
   "overflow-hidden rounded-sm border-[length:var(--innsegl-border-width-hairline)] border-solid border-line-strong bg-sunken";
-const commandCopy = `border-l-[length:var(--innsegl-border-width-hairline)] border-solid border-line-strong bg-surface px-4 py-2 text-micro font-medium text-ink whitespace-nowrap hover:bg-hover ${focusRing}`;
+const commandCopy = `border-l-[length:var(--innsegl-border-width-hairline)] border-solid border-line-strong bg-surface px-4 py-2 text-body font-medium text-ink whitespace-nowrap hover:bg-hover ${focusRing}`;
 
 /** A plain, bordered notice for something that went well. */
 const hairlineNotice =
@@ -583,8 +589,8 @@ function AddUnlockKey({
     <div className={card}>
       <div className="flex flex-col gap-2">
         <h3 className={subHeading}>{s.addHeading}</h3>
-        <p className={`max-w-prose text-micro leading-prose ${secondaryText}`}>{s.addIntro}</p>
-        <ol className={`flex max-w-prose list-decimal flex-col gap-1 pl-5 text-micro leading-prose ${secondaryText}`}>
+        <p className={`max-w-prose text-body leading-prose ${secondaryText}`}>{s.addIntro}</p>
+        <ol className={`flex max-w-prose list-decimal flex-col gap-1 pl-5 text-body leading-prose ${secondaryText}`}>
           {s.addPrompts.map((prompt) => (
             <li key={prompt}>{prompt}</li>
           ))}
@@ -593,7 +599,7 @@ function AddUnlockKey({
       <SupportNote support={support} />
       <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-3">
         <div className={`${fieldStack} min-w-[12rem] flex-1 sm:max-w-[22rem]`}>
-          <label htmlFor={labelId} className={`text-micro ${fieldLabel}`}>
+          <label htmlFor={labelId} className={`text-body ${fieldLabel}`}>
             {s.addLabel}
           </label>
           <input
@@ -616,7 +622,7 @@ function AddUnlockKey({
           {phase.status === "working" ? s.addWorking : s.addButton}
         </button>
       </form>
-      <span id={hintId} className={`text-micro ${secondaryText}`}>
+      <span id={hintId} className={`text-body ${secondaryText}`}>
         {s.addLabelHint}
       </span>
       {phase.status === "added" && (

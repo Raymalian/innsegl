@@ -129,7 +129,7 @@ export const introText = "max-w-prose leading-prose text-ink-secondary";
 
 /** A section heading with its one action on the trailing edge. */
 export const sectionHeader = "flex flex-wrap items-center justify-between gap-2";
-export const sectionIntro = "max-w-prose text-micro leading-prose text-ink-secondary";
+export const sectionIntro = "max-w-prose text-body leading-prose text-ink-secondary";
 
 /** The identity block: who, and in which organisation. Two columns from
  * `md`, one below. */
@@ -163,7 +163,7 @@ export const privilegeColumns = "grid gap-4 sm:grid-cols-2";
 export const privilegeList = "flex flex-col gap-2";
 export const privilegeItem = "flex flex-col gap-0.5";
 export const privilegeMark = "mr-2 inline-block w-4 text-center font-semibold";
-export const privilegeNote = "pl-6 text-micro leading-prose text-ink-muted";
+export const privilegeNote = "pl-6 text-body leading-prose text-ink-muted";
 
 /** The minted token and its command: shown once, so set apart. */
 export const secretBlock = `${hairline} flex flex-col gap-3 rounded-md border-line bg-sunken p-4`;
@@ -177,7 +177,7 @@ export const chip = `${hairline} inline-flex items-baseline gap-2 rounded-md bor
 export const chipCount = "font-semibold tabular-nums text-ink";
 export const numericCell = "tabular-nums";
 export const subHeading = "font-semibold text-ink";
-export const inlineSelect = `${hairline} rounded-sm border-line-strong bg-raised px-2 py-1 text-micro text-ink ${focusRing}`;
+export const inlineSelect = `${hairline} min-h-[2.75rem] rounded-md border-line-strong bg-raised px-3 py-1 text-body text-ink ${focusRing}`;
 
 /** The account page's tables: one panel, scrolling sideways inside itself
  * on a narrow screen. `relative` keeps a visually hidden header label
@@ -207,3 +207,8 @@ export const itemMain = "flex min-w-[12rem] flex-1 flex-col gap-1";
 export const itemTitle = "flex flex-wrap items-center gap-2 text-prose font-semibold text-ink";
 export const itemFacts = "text-body text-ink-secondary";
 export const itemActions = "flex flex-wrap items-center gap-2";
+
+/** A row's facts as short labelled pairs that wrap: "Kind Runner". */
+export const factRow = "flex flex-wrap gap-x-5 gap-y-1 text-body text-ink-secondary";
+export const factPair = "flex flex-wrap items-baseline gap-x-2";
+export const factName = "text-ink-muted";

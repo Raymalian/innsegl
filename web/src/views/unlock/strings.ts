@@ -37,6 +37,8 @@ export const strings = {
     keyFacts: (added: string, lastUsed: string | null): string =>
       lastUsed === null ? `Added ${added}, never used` : `Added ${added}, last used ${lastUsed}`,
     fingerprintLabel: "Custody recipient",
+    notYours:
+      "Unlock keys are managed by an owner or admin of the organisation that runs this deployment. There is nothing for you to do here.",
     whatHeading: "What it is for",
     whatPoints: [
       { title: "The server restarts", body: "Signing stays locked until someone unlocks it." },

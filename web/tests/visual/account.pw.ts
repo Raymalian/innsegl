@@ -128,6 +128,8 @@ for (const mode of ["light", "dark"] as const) {
       { name: "sign-in", path: "/account/sign-in", loaded: "This browser" },
       { name: "unlock", path: "/account/unlock", loaded: "What it is for" },
       { name: "machines", path: "/account/machines", loaded: "claude-code" },
+      { name: "members", path: "/account/members", loaded: "Grace Hopper" },
+      { name: "organisation", path: "/account/organisation", loaded: "Copy redirect URI" },
     ] as const) {
       test(`the account page, ${area.name} (${mode})`, async ({ page }) => {
         // A fixed instant: the page shows ages ("4 days ago"), and a picture

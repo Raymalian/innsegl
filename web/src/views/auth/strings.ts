@@ -230,7 +230,7 @@ export const strings = {
       revoke_machine: "An owner or admin can.",
       grant_repositories:
         "Done on the core host with innsegl accounts grant-repo. A repository is also claimed the first time a machine records for it.",
-      manage_members: "An owner or admin can, under Members below.",
+      manage_members: "An owner or admin can, on the Members page.",
     },
 
     // E28: members, roles and invitation links.
@@ -238,10 +238,7 @@ export const strings = {
     membersIntro:
       "Who is in each of your organisations, and with which role. An owner or admin changes roles, removes members and makes invitation links; each change is confirmed with a passkey.",
     membersCaption: (organisation: string) => `Members of ${organisation}`,
-    memberNameHeader: "Name",
-    memberRoleHeader: "Role",
-    memberSinceHeader: "Member since",
-    memberActionsHeader: "Changes",
+    memberSinceOn: (date: string) => `Member since ${date}`,
     memberYou: "You",
     memberRoleLabel: (name: string) => `Role for ${name}`,
     memberRoleButton: "Change role with passkey",
@@ -266,13 +263,10 @@ export const strings = {
     machinesHeading: "Machines",
     machinesIntro:
       "Client machines and runners enrolled for your organisation. A revoked machine can no longer record.",
-    machineNameHeader: "Name",
     machineKindHeader: "Kind",
-    machineStatusHeader: "Status",
     machineReposHeader: "Repositories",
     machineEnrolledHeader: "Enrolled",
     machineLastActiveHeader: "Last active",
-    machineActionsHeader: "Actions",
     machineKind: {
       workstation: "Workstation",
       service: "Runner",

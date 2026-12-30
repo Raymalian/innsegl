@@ -149,7 +149,7 @@ export function App({ views = {}, heartbeat, alerts, account }: AppProps) {
         <div
           role="status"
           aria-label={strings.labels.header.anchoring}
-          className="min-w-0 flex-1 text-right text-micro text-ink-secondary lg:flex-none"
+          className="ml-auto flex-none text-micro text-ink-secondary"
         >
           {heartbeat}
         </div>

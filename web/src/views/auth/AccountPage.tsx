@@ -401,7 +401,7 @@ function ProfileSection({
                   <span className={neutralPill}>{wordFor(a.roles, org.role)}</span>
                 </span>
                 {org.operator && (
-                  <span className={`text-micro ${mutedText}`}>{a.operatorOrganisation}</span>
+                  <span className={`text-body ${mutedText}`}>{a.operatorOrganisation}</span>
                 )}
               </div>
             ))
@@ -660,7 +660,7 @@ function AddPasskeySection({
       {open === "security_key" && <p className={itemFacts}>{strings.account.addKeyHint}</p>}
       <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-2">
         <div className={`${fieldStack} min-w-[12rem] flex-1 sm:max-w-xs`}>
-          <label htmlFor={nameId} className={`text-micro ${fieldLabel}`}>
+          <label htmlFor={nameId} className={`text-body ${fieldLabel}`}>
             {strings.account.addNameLabel}
           </label>
           <input
@@ -692,7 +692,7 @@ function AddPasskeySection({
           {strings.account.cancelButton}
         </button>
       </form>
-      <span id={nameHintId} className={`text-micro ${secondaryText}`}>
+      <span id={nameHintId} className={`text-body ${secondaryText}`}>
         {strings.account.addNameHint} {strings.account.addConfirmNote}
       </span>
       {phase.status === "working" && phase.step !== null && (
@@ -899,7 +899,7 @@ function SessionsSection() {
             >
               {phase.status === "working" ? a.signOutOthersWorking : a.signOutOthers}
             </button>
-            <span role="status" className={`text-micro ${secondaryText}`}>
+            <span role="status" className={`text-body ${secondaryText}`}>
               {phase.status === "done"
                 ? `${a.signedOutOthers} ${phase.count}`
                 : others === 0

@@ -89,20 +89,24 @@ function renderKeys(role = "owner", userAgent = CHROME, operator = true) {
 }
 
 describe("FE-154 the unlock-keys section", () => {
-  it("is not shown, and reads nothing, for a member or outside the operator organisation", () => {
-    const { container } = renderKeys("member");
-    expect(container).toBeEmptyDOMElement();
+  it("FE-168: reads nothing for a member or outside the operator organisation, and says who manages the keys", () => {
+    const { unmount } = renderKeys("member");
+    expect(screen.getByText(strings.section.notYours)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    unmount();
     renderKeys("owner", CHROME, false);
+    expect(screen.getByText(strings.section.notYours)).toBeInTheDocument();
     expect(fetchKeys).not.toHaveBeenCalled();
     expect(fetchStatus).not.toHaveBeenCalled();
   });
 
-  it("is not shown when the API answers 403 or 404", async () => {
+  it("FE-168: says who manages the keys when the API answers 403 or 404", async () => {
     fetchKeys.mockRejectedValue(new (await import("../auth/client")).AuthRequestError("no", 404));
     fetchStatus.mockRejectedValue(new (await import("../auth/client")).AuthRequestError("no", 404));
     const { container } = renderKeys("admin");
     await waitFor(() => expect(fetchKeys).toHaveBeenCalled());
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    expect(await screen.findByText(strings.section.notYours)).toBeInTheDocument();
+    expect(container.querySelector("button")).toBeNull();
   });
 
   it("lists each key with its state, and says how the first key is activated", async () => {

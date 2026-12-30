@@ -628,19 +628,35 @@ describe("AccountPage", () => {
     render(<AccountPage browser={workingBrowser()} />);
 
     const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
-    const row = (await within(region).findByText("build-runner-1")).closest("tr");
+    const row = (await within(region).findByText("build-runner-1")).closest("li");
     if (row === null) throw new Error("no row for build-runner-1");
     expect(within(row).getByText(strings.account.machineStatus.active)).toBeInTheDocument();
     expect(within(row).getByText(strings.account.machineKind.service)).toBeInTheDocument();
     expect(within(row).getByText("github.com/example/app")).toBeInTheDocument();
     // Last active reads as an age, with the full date on hover.
     expect(within(row).getByText(/ ago$/)).toHaveAttribute("title", expect.stringContaining("2026"));
-    const laptop = within(region).getByText("laptop").closest("tr");
+    const laptop = within(region).getByText("laptop").closest("li");
     if (laptop === null) throw new Error("no row for laptop");
     expect(within(laptop).getByText(strings.account.machineStatus.revoked)).toBeInTheDocument();
     expect(within(laptop).getByText(strings.account.allRepositories)).toBeInTheDocument();
     expect(within(laptop).getByText(strings.account.notYet)).toBeInTheDocument();
     expect(within(laptop).queryByRole("button", { name: strings.account.revokeButton })).toBeNull();
+  });
+
+  it("FE-167: machines are rows in a list, each with its own controls, and no table", async () => {
+    window.history.replaceState(null, "", "/account/machines");
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+
+    const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
+    const list = await within(region).findByRole("list", { name: strings.account.machinesHeading });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(machines().length);
+    expect(within(rows[0]!).getByRole("button", { name: strings.account.revokeButton })).toBeInTheDocument();
+    expect(within(region).queryByRole("table")).toBeNull();
+    // The page's own heading says "Machines"; the section does not repeat it on screen.
+    expect(screen.getAllByRole("heading", { name: strings.account.machinesHeading })).toHaveLength(2);
+    expect(within(region).getByRole("heading", { name: strings.account.machinesHeading })).toHaveClass("sr-only");
   });
 
   it("revokes a machine after a confirm step and a passkey", async () => {
@@ -650,7 +666,7 @@ describe("AccountPage", () => {
     render(<AccountPage browser={workingBrowser()} />);
 
     const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
-    const row = (await within(region).findByText("build-runner-1")).closest("tr");
+    const row = (await within(region).findByText("build-runner-1")).closest("li");
     if (row === null) throw new Error("no row");
     await user.click(within(row).getByRole("button", { name: strings.account.revokeButton }));
     expect(within(row).getByText(strings.account.revokeConfirmPrompt)).toBeInTheDocument();
@@ -850,7 +866,7 @@ describe("FE-141 connecting a machine from the dashboard", () => {
  */
 function rowOf(region: HTMLElement, name: string): HTMLElement {
   const row = within(region)
-    .getAllByRole("row")
+    .getAllByRole("listitem")
     .find((r) => r.textContent?.includes(name));
   if (!row) throw new Error(`no row for ${name}`);
   return row;

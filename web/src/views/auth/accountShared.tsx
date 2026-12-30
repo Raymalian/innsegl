@@ -21,6 +21,7 @@ import {
   sectionHeading,
   sectionIntro,
   smallButton,
+  srOnly,
 } from "./styles";
 
 export type SectionLoad<T> =
@@ -69,9 +70,9 @@ export function useSectionLoad<T>(load: () => Promise<T>): readonly [SectionLoad
 export function SectionStatus({ load }: { readonly load: SectionLoad<unknown> }) {
   switch (load.status) {
     case "loading":
-      return <p className={`text-micro ${mutedText}`}>{strings.session.checking}</p>;
+      return <p className={mutedText}>{strings.session.checking}</p>;
     case "unavailable":
-      return <p className={`text-micro ${mutedText}`}>{strings.account.spineUnavailable}</p>;
+      return <p className={mutedText}>{strings.account.spineUnavailable}</p>;
     case "failed":
       return (
         <p role="alert" className={`${noticeBase} ${degraded}`}>
@@ -90,17 +91,22 @@ export function AccountSection({
   intro,
   action,
   children,
+  lead = false,
 }: {
   readonly heading: string;
   readonly intro?: string;
+  /** The section that an area of the account page is named after: the
+   * page's own heading already says its name, so this one is kept for a
+   * screen reader's region list and not drawn a second time. */
+  readonly lead?: boolean;
   readonly action?: ReactNode;
   readonly children: ReactNode;
 }) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className={section}>
-      <div className={sectionHeader}>
-        <h2 id={headingId} className={sectionHeading}>
+      <div className={lead && action === undefined ? srOnly : sectionHeader}>
+        <h2 id={headingId} className={lead ? srOnly : sectionHeading}>
           {heading}
         </h2>
         {action}

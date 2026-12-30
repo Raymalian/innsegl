@@ -110,7 +110,7 @@ export function OrganisationSignInSection({
           <h3 className={subHeading}>{a.ssoLinkedHeading}</h3>
           <ul className="flex flex-col gap-2">
             {signIns.map((s) => (
-              <li key={s.id} className="flex flex-wrap items-center gap-2 text-micro">
+              <li key={s.id} className="flex flex-wrap items-center gap-2 text-body">
                 <span className="font-medium">{a.ssoLinkedItem(s.organisation, s.sign_in_name)}</span>
                 <span className={secondaryText}>
                   {a.ssoLinkedWhen(
@@ -130,7 +130,7 @@ export function OrganisationSignInSection({
             ))}
           </ul>
           {failure !== null && (
-            <p role="alert" className={`text-micro ${mutedText}`}>
+            <p role="alert" className={`text-body ${mutedText}`}>
               {failure}
             </p>
           )}
@@ -147,7 +147,7 @@ export function OrganisationSignInSection({
         />
       ))}
       <form onSubmit={(e) => void join(e)} className={`${card} flex flex-col gap-2`}>
-        <label htmlFor={joinId} className={`text-micro ${fieldLabel}`}>
+        <label htmlFor={joinId} className={`text-body ${fieldLabel}`}>
           {a.ssoJoinLabel}
         </label>
         <div className="flex flex-wrap items-center gap-2">
@@ -165,11 +165,11 @@ export function OrganisationSignInSection({
             {joining === "" ? a.ssoConnectWorking : a.ssoJoinButton}
           </button>
         </div>
-        <span id={joinHintId} className={`text-micro ${secondaryText}`}>
+        <span id={joinHintId} className={`text-body ${secondaryText}`}>
           {a.ssoJoinHint}
         </span>
         {joining !== null && joining !== "" && (
-          <p role="alert" className={`text-micro ${mutedText}`}>
+          <p role="alert" className={`text-body ${mutedText}`}>
             {joining}
           </p>
         )}
@@ -209,13 +209,13 @@ function OrganisationSignIn({
       {named && <h3 className={subHeading}>{org.name}</h3>}
       <SectionStatus load={load} />
       {data !== null && !data.configured && !data.can_manage && (
-        <p className={`text-micro ${secondaryText}`}>{a.ssoNotConfigured}</p>
+        <p className={`text-body ${secondaryText}`}>{a.ssoNotConfigured}</p>
       )}
       {data?.configured === true && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-micro">{a.ssoSignInName(data.sign_in_name ?? "")}</span>
+          <span className="text-body">{a.ssoSignInName(data.sign_in_name ?? "")}</span>
           {connectedNames.includes(data.sign_in_name ?? "") ? (
-            <span className={`text-micro ${secondaryText}`}>{a.ssoConnected}</span>
+            <span className={`text-body ${secondaryText}`}>{a.ssoConnected}</span>
           ) : (
             <button
               type="button"
@@ -229,7 +229,7 @@ function OrganisationSignIn({
         </div>
       )}
       {connecting !== null && connecting !== "" && (
-        <p role="alert" className={`text-micro ${mutedText}`}>
+        <p role="alert" className={`text-body ${mutedText}`}>
           {connecting}
         </p>
       )}
@@ -308,10 +308,10 @@ function OwnerSettings({
   return (
     <form onSubmit={(e) => void save(e)} className="flex flex-col gap-3">
       <h4 className={subHeading}>{a.ssoOwnerHeading}</h4>
-      <p className={`text-micro ${secondaryText}`}>{a.ssoOwnerIntro}</p>
+      <p className={`text-body ${secondaryText}`}>{a.ssoOwnerIntro}</p>
       {view.redirect_uri !== undefined && (
         <div className={secretBlock}>
-          <span id={redirectId} className={`text-micro ${fieldLabel}`}>
+          <span id={redirectId} className={`text-body ${fieldLabel}`}>
             {a.ssoRedirectLabel}
           </span>
           <div className="flex flex-wrap items-center gap-2">
@@ -336,7 +336,7 @@ function OwnerSettings({
           onChange={(e) => setName(e.target.value)}
           className={`${fieldInput} font-mono ${focusRing}`}
         />
-        <span id={nameHintId} className={`text-micro ${secondaryText}`}>
+        <span id={nameHintId} className={`text-body ${secondaryText}`}>
           {a.ssoNameHint}
         </span>
       </div>
@@ -355,7 +355,7 @@ function OwnerSettings({
           onChange={(e) => setIssuer(e.target.value)}
           className={`${fieldInput} font-mono ${focusRing}`}
         />
-        <span id={issuerHintId} className={`text-micro ${secondaryText}`}>
+        <span id={issuerHintId} className={`text-body ${secondaryText}`}>
           {a.ssoIssuerHint}
         </span>
       </div>
@@ -386,7 +386,7 @@ function OwnerSettings({
           onChange={(e) => setSecret(e.target.value)}
           className={`${fieldInput} font-mono ${focusRing}`}
         />
-        <span id={secretHintId} className={`text-micro ${secondaryText}`}>
+        <span id={secretHintId} className={`text-body ${secondaryText}`}>
           {view.has_client_secret ? a.ssoSecretKeepHint : a.ssoSecretHint}
         </span>
       </div>
@@ -397,7 +397,7 @@ function OwnerSettings({
         {view.configured &&
           (removing ? (
             <>
-              <span className={`text-micro ${secondaryText}`}>{a.ssoRemovePrompt}</span>
+              <span className={`text-body ${secondaryText}`}>{a.ssoRemovePrompt}</span>
               <button type="button" onClick={() => void remove()} className={`${secondaryButton} ${focusRing}`}>
                 {a.ssoRemoveConfirmButton}
               </button>
@@ -411,9 +411,9 @@ function OwnerSettings({
             </button>
           ))}
       </div>
-      {phase.status === "saved" && <p className={`text-micro ${secondaryText}`}>{a.ssoSaved}</p>}
+      {phase.status === "saved" && <p className={`text-body ${secondaryText}`}>{a.ssoSaved}</p>}
       {phase.status === "failed" && (
-        <p role="alert" className={`text-micro ${mutedText}`}>
+        <p role="alert" className={`text-body ${mutedText}`}>
           {phase.message}
         </p>
       )}
