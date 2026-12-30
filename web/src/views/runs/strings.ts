@@ -85,6 +85,19 @@ export const strings = {
       openRun: "Open the run",
     },
 
+    /** FE-177: a run opened beside the list. */
+    beside: {
+      close: "Close",
+      fullRun: "Open the full run",
+      identity: "Identity",
+      commits: "Commits",
+      position: "Ledger position",
+      started: "Started",
+      lastSeen: "Last seen",
+      activeFor: "Active for",
+      repos: "Repositories",
+    },
+
     empty: {
       /** doc 06 §4.6 gives this view's empty state in as many words. A title,
        * so it carries no terminal punctuation (§5.4). */
@@ -124,6 +137,10 @@ export const strings = {
     /** The table's accessible name, with the exact counts doc 06 §6.2 asks for. */
     caption: (shown: number, total: number): string =>
       `Runs — showing ${shown} of ${total}`,
+    /** FE-177: the row's control, the panel's name and its heading. */
+    openBeside: (task: string): string => `Open ${task} beside the list`,
+    besideName: (task: string): string => `Run ${task}`,
+    besideHeading: (agent: string, task: string): string => `${agent} on ${task}`,
     showing: (shown: number, total: number): string =>
       `Showing ${shown} of ${total} runs`,
     /** Exact, never rounded (doc 06 §6.2). */

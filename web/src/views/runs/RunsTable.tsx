@@ -57,6 +57,9 @@ import { runsLinkPath } from "./api";
 import type { CommitProof, RunProofSource } from "./proofs";
 import { strings } from "./strings";
 import {
+  besideOpener,
+  openRow,
+  taskWithOpener,
   orderToggle,
   cell,
   cellList,
@@ -84,9 +87,21 @@ export interface RunsTableProps {
   readonly proofs?: RunProofSource;
   /** The instant idle is judged at. Defaults to the render's own clock. */
   readonly now?: Date;
+  /** FE-177: the run open beside the list, and how a row opens or closes it.
+   * Without `onOpen` the rows carry no such control. */
+  readonly openRunId?: string;
+  readonly onOpen?: (run: RunSummary) => void;
 }
 
-export function RunsTable({ runs, total, proofs, filters, now }: RunsTableProps) {
+export function RunsTable({
+  runs,
+  total,
+  proofs,
+  filters,
+  now,
+  openRunId,
+  onOpen,
+}: RunsTableProps) {
   const ascending = filters?.order === "asc";
   const at = now ?? new Date();
   return (
@@ -154,7 +169,14 @@ export function RunsTable({ runs, total, proofs, filters, now }: RunsTableProps)
           </thead>
           <tbody>
             {runs.map((run) => (
-              <RunRow key={run.run_id} run={run} proofs={proofs?.(run) ?? []} now={at} />
+              <RunRow
+                key={run.run_id}
+                run={run}
+                proofs={proofs?.(run) ?? []}
+                now={at}
+                open={run.run_id === openRunId}
+                onOpen={onOpen}
+              />
             ))}
           </tbody>
         </table>
@@ -167,13 +189,17 @@ function RunRow({
   run,
   proofs,
   now,
+  open,
+  onOpen,
 }: {
   readonly run: RunSummary;
   readonly proofs: readonly CommitProof[];
   readonly now: Date;
+  readonly open: boolean;
+  readonly onOpen?: (run: RunSummary) => void;
 }) {
   return (
-    <tr>
+    <tr data-open={open ? "true" : undefined} className={open ? openRow : undefined}>
       <td className={cell}>
         <StatusBadge status={run.status} idle={isIdle(run.status, run.last_event_at, now)} />
       </td>
@@ -184,6 +210,7 @@ function RunRow({
       {/* The row's name: the task, linked to the run (doc 06 P4). The run ID
         * is the link's tooltip, and is on the run's own page. */}
       <th scope="row" className={rowHeader}>
+        <span className={taskWithOpener}>
         <Link
           to={{ view: "run", runId: run.run_id }}
           className={repoLink}
@@ -191,6 +218,30 @@ function RunRow({
         >
           {run.task_ref}
         </Link>
+        {onOpen === undefined ? null : (
+          <button
+            type="button"
+            data-run-opener={run.run_id}
+            aria-expanded={open}
+            aria-label={strings.formats.openBeside(run.task_ref)}
+            title={strings.formats.openBeside(run.task_ref)}
+            onClick={() => onOpen(run)}
+            className={besideOpener}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 16 16"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            >
+              <rect x="2" y="3" width="12" height="10" rx="1.5" />
+              <path d="M10 3v10" />
+            </svg>
+          </button>
+        )}
+        </span>
       </th>
       <td className={cell}>
         <Moment at={run.registered_at} now={now} />
