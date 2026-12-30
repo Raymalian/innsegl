@@ -99,7 +99,7 @@ chmod +x "$BIN"/*
 new_host() {
   STATE="$WORK/state-$1"
   rm -rf "$STATE"
-  mkdir -p "$STATE/sshd_config.d" "$STATE/home/.ssh"
+  mkdir -p "$STATE/sshd_config.d" "$STATE/account/.ssh"
   : > "$STATE/calls"
   printf 'port 22\npasswordauthentication yes\nkbdinteractiveauthentication yes\npermitrootlogin yes\n' > "$STATE/sshd-base"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\n' > "$STATE/sshd_config"
@@ -112,7 +112,7 @@ new_host() {
 EOF
   printf 'ID=debian\n' > "$STATE/os-release"
   : > "$STATE/docker-ps"
-  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexamplekeyexamplekeyexamplekeyexamplekeyex someone\n' > "$STATE/home/.ssh/authorized_keys"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexamplekeyexamplekeyexamplekeyexamplekeyex someone\n' > "$STATE/account/.ssh/authorized_keys"
 }
 
 # run <args...>: the script against the current host. Extra environment is
@@ -121,12 +121,12 @@ run() {
   local extra=()
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do extra+=("$1"); shift; done
   [ "${1:-}" = "--" ] && shift
-  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/home" STATE="$STATE" \
+  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/account" STATE="$STATE" \
     INNSEGL_HARDEN_SUDO="" INNSEGL_HARDEN_UNAME=Linux \
     INNSEGL_HARDEN_SSHD_DIR="$STATE/sshd_config.d" \
     INNSEGL_HARDEN_SSHD_CONFIG="$STATE/sshd_config" \
     INNSEGL_HARDEN_OS_RELEASE="$STATE/os-release" \
-    INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/home/.ssh/authorized_keys" \
+    INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/account/.ssh/authorized_keys" \
     INNSEGL_HARDEN_CONFIRM_SECONDS=1 \
     ${extra[@]+"${extra[@]}"} \
     "$BASH_BIN" "$HARDEN" "$@" 2>&1 </dev/null)"
@@ -169,7 +169,7 @@ fi
 
 # OPS-242 ---------------------------------------------------------------
 new_host 242
-: > "$STATE/home/.ssh/authorized_keys"
+: > "$STATE/account/.ssh/authorized_keys"
 run
 d="$STATE/sshd_config.d/$DROPIN_NAME"
 if [ "$RC" -eq 0 ] && { [ ! -f "$d" ] || ! grep -q 'PasswordAuthentication' "$d"; } \
@@ -206,10 +206,10 @@ fi
 # OPS-245 ---------------------------------------------------------------
 # Over SSH, with a terminal, and the person confirms a second session works.
 new_host 245
-OUT="$(printf '\n' | env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/home" STATE="$STATE" \
+OUT="$(printf '\n' | env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/account" STATE="$STATE" \
   INNSEGL_HARDEN_SUDO="" INNSEGL_HARDEN_UNAME=Linux INNSEGL_HARDEN_SSHD_DIR="$STATE/sshd_config.d" \
   INNSEGL_HARDEN_SSHD_CONFIG="$STATE/sshd_config" INNSEGL_HARDEN_OS_RELEASE="$STATE/os-release" \
-  INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/home/.ssh/authorized_keys" INNSEGL_HARDEN_CONFIRM_SECONDS=5 \
+  INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/account/.ssh/authorized_keys" INNSEGL_HARDEN_CONFIRM_SECONDS=5 \
   INNSEGL_HARDEN_TTY=1 SSH_CONNECTION="10.8.0.10 50000 192.168.7.60 22" \
   "$BASH_BIN" "$HARDEN" 2>&1)"
 RC=$?
@@ -278,9 +278,9 @@ if ! grep -qF "PATH=\"\$PATH:$STATE/sbin\"" <<<"$src"; then
   bad "OPS-253: the script adds the sbin folders to its PATH" "the PATH line was not found in harden-host.sh"
 else
   printf '%s\n' "$src" > "$STATE/harden.sh"
-  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/home" STATE="$STATE" INNSEGL_HARDEN_SUDO="" INNSEGL_HARDEN_UNAME=Linux \
+  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$STATE/account" STATE="$STATE" INNSEGL_HARDEN_SUDO="" INNSEGL_HARDEN_UNAME=Linux \
     INNSEGL_HARDEN_SSHD_DIR="$STATE/sshd_config.d" INNSEGL_HARDEN_SSHD_CONFIG="$STATE/sshd_config" \
-    INNSEGL_HARDEN_OS_RELEASE="$STATE/os-release" INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/home/.ssh/authorized_keys" \
+    INNSEGL_HARDEN_OS_RELEASE="$STATE/os-release" INNSEGL_HARDEN_AUTHORIZED_KEYS="$STATE/account/.ssh/authorized_keys" \
     "$BASH_BIN" "$STATE/harden.sh" 2>&1 </dev/null)"; RC=$?
   if [ "$RC" -eq 0 ] && [ -f "$STATE/sshd_config.d/$DROPIN_NAME" ] && ! said "no SSH server"; then
     ok "OPS-253: an SSH server that is only in an sbin folder is still found and hardened"
