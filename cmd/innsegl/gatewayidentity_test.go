@@ -255,6 +255,14 @@ func gwIdentityPool(t *testing.T, dsn string) *pgxpool.Pool {
 // that survives.
 func startGWIdentityGateway(t *testing.T, dsn, upstreamURL string, upstreamClient *http.Client) (addr string, client *http.Client, stop func()) {
 	t.Helper()
+	addr, client, stop, _ = startGWIdentityGatewaySaying(t, dsn, upstreamURL, upstreamClient)
+	return addr, client, stop
+}
+
+// startGWIdentityGatewaySaying is startGWIdentityGateway, and also hands
+// back what the gateway has written to its log so far.
+func startGWIdentityGatewaySaying(t *testing.T, dsn, upstreamURL string, upstreamClient *http.Client) (addr string, client *http.Client, stop func(), said func() string) {
+	t.Helper()
 	keyDir, certDir := gatewayTestCADirs(t)
 	addrCh := make(chan string, 1)
 	deps := gatewayDeps{open: func(ctx context.Context, o gatewayOptions, log *serveLog) (servedGateway, error) {
@@ -278,13 +286,13 @@ func startGWIdentityGateway(t *testing.T, dsn, upstreamURL string, upstreamClien
 	// fails (#737): a recording that fails is reported there and nowhere
 	// else, and a failure with that thrown away cannot be told from a
 	// recording that is late.
-	said := &lockedBuffer{}
+	out := &lockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the gateway's own output:\n%s", said.String())
+			t.Logf("the gateway's own output:\n%s", out.String())
 		}
 	})
-	go func() { done <- runGateway(ctx, args, said, said, deps) }()
+	go func() { done <- runGateway(ctx, args, out, out, deps) }()
 
 	select {
 	case addr = <-addrCh:
@@ -309,7 +317,69 @@ func startGWIdentityGateway(t *testing.T, dsn, upstreamURL string, upstreamClien
 			t.Fatal("the gateway did not stop within 10s of its context being cancelled")
 		}
 	}
-	return addr, client, stop
+	return addr, client, stop, out.String
+}
+
+// GW-021 (PROPOSED for doc 07, #737): the running gateway says when a model
+// reply was cut short by the upstream, with the side and the bytes relayed
+// and nothing of the reply. Before this a reply cut short was forwarded as
+// a short 200 and left no trace, and the tool calls in the part that never
+// arrived were never observed.
+func TestGW021TheGatewaySaysWhenAReplyWasCutShort(t *testing.T) {
+	f := newGWIdentityFixture(t)
+	_, repo := configureGWIdentityWorkspace(t)
+
+	const sent = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "4096") // more than is sent
+		w.WriteHeader(http.StatusOK)
+		if _, err := io.WriteString(w, sent); err != nil {
+			t.Errorf("upstream: write: %v", err)
+		}
+		flusher, canFlush := w.(http.Flusher)
+		hijacker, canHijack := w.(http.Hijacker)
+		if !canFlush || !canHijack {
+			t.Error("upstream: ResponseWriter cannot flush or be hijacked")
+			return
+		}
+		flusher.Flush()
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Errorf("upstream: hijack: %v", err)
+			return
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("upstream: close: %v", err)
+		}
+	}))
+	defer upstream.Close()
+
+	addr, client, stop, said := startGWIdentityGatewaySaying(t, f.dsn, upstream.URL, upstream.Client())
+	defer stop()
+
+	resp := sendGWIdentityMessage(t, addr, client, "d5a6a1a0-0000-4000-8000-000000000737", "", repo, "a brief", "")
+	// A reply cut short ends in an error by design.
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Logf("the reply ended with: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Logf("closing the reply: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(said(), "a model reply was cut short") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	out := said()
+	for _, want := range []string{"a model reply was cut short", "side=upstream", fmt.Sprintf("relayed_bytes=%d", len(sent))} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the gateway's output has no %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "message_start") {
+		t.Errorf("the gateway logged part of the reply itself:\n%s", out)
+	}
 }
 
 // gwIdentityMessage mirrors one Anthropic Messages API message, the shape
