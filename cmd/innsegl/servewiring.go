@@ -75,6 +75,9 @@ type runningServer struct {
 	shutdownTimeout time.Duration
 	closers         []func()
 	log             *serveLog
+	// foldRunIndex folds new events into the stored run index (ADR-0103).
+	// Nil in a test that builds this by hand, and then nothing is folded.
+	foldRunIndex func(context.Context) (int64, bool, error)
 }
 
 func (s *runningServer) Addr() string       { return s.HealthAddr() }
@@ -82,6 +85,16 @@ func (s *runningServer) HealthAddr() string { return s.healthLn.Addr().String() 
 
 // Serve runs the health listener until it stops or the core shuts down.
 func (s *runningServer) Serve(ctx context.Context) error {
+	if s.foldRunIndex != nil {
+		folding, stopFolding := context.WithCancel(ctx)
+		folded := make(chan struct{})
+		go func() {
+			defer close(folded)
+			keepRunIndexFolded(folding, s.foldRunIndex, runIndexFoldEvery, s.log)
+		}()
+		// Before Close releases the ledger's pool under it.
+		defer func() { stopFolding(); <-folded }()
+	}
 	served := make(chan error, 1)
 	go func() {
 		err := s.health.Serve(s.healthLn)
@@ -443,6 +456,7 @@ func openServer(ctx context.Context, o serveOptions, log *serveLog) (servedMCP, 
 		shutdownTimeout: o.shutdownTimeout,
 		closers:         closers,
 		log:             log,
+		foldRunIndex:    store.FoldRunIndex,
 	}, nil
 }
 
