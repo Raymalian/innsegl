@@ -36,6 +36,7 @@ import { MembersSection } from "./AccountMembers";
 import { OrganisationSignInSection } from "./AccountSSO";
 import { RecoveryCodesStep } from "./RecoveryCodesStep";
 import { UnlockKeys } from "../unlock/UnlockKeys";
+import { identifierText } from "../../components/common/styles";
 import { AccountSection, CopyButton, SectionStatus, useSectionLoad, wordFor } from "./accountShared";
 import {
   AuthRequestError,
@@ -63,6 +64,15 @@ import {
   itemMain,
   itemRow,
   itemTitle,
+  settingAction,
+  settingCard,
+  settingName,
+  settingRow,
+  settingValue,
+  stepItem,
+  stepList,
+  stepNumber,
+  subHeading,
   areaBody,
   areaLeadText,
   areaLink,
@@ -72,17 +82,10 @@ import {
   columnHeader,
   currentBadge,
   degraded,
-  factList,
-  factTerm,
-  factValue,
   fieldInput,
   fieldLabel,
   fieldStack,
   focusRing,
-  idValue,
-  identityGrid,
-  identityName,
-  inlineLinkButton,
   mutedText,
   noticeBase,
   noticeBody,
@@ -319,78 +322,81 @@ function ProfileSection({
   const editing = phase.status === "editing" || phase.status === "saving" || phase.status === "failed";
 
   return (
-    <section aria-labelledby={headingId} className={`${card} ${identityGrid}`}>
-      <div className="flex min-w-0 flex-col gap-3">
-        {editing ? (
-          <>
-            <h2 id={headingId} className={srOnly}>
-              {account.display_name}
-            </h2>
-            <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3">
-              <div className={fieldStack}>
-                <label htmlFor={nameId} className={fieldLabel}>
-                  {a.nameLabel}
-                </label>
-                <input
-                  id={nameId}
-                  type="text"
-                  required
-                  autoComplete="off"
-                  value={phase.name}
-                  onChange={(event) => setPhase({ status: "editing", name: event.target.value })}
-                  className={`${fieldInput} ${focusRing}`}
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={phase.status === "saving"}
-                  className={`${primaryButton} ${focusRing}`}
-                >
-                  {phase.status === "saving" ? a.saving : a.saveButton}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPhase({ status: "viewing" })}
-                  className={`${secondaryButton} ${focusRing}`}
-                >
-                  {a.cancelButton}
-                </button>
-              </div>
-              {phase.status === "failed" && (
-                <p role="alert" className={`${noticeBase} ${degraded}`}>
-                  <span className={noticeBody}>{phase.message}</span>
-                </p>
-              )}
-            </form>
-          </>
-        ) : (
-          <div className="flex flex-wrap items-baseline gap-3">
-            <h2 id={headingId} className={identityName}>
-              {account.display_name}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setPhase({ status: "editing", name: account.display_name })}
-              className={inlineLinkButton}
-            >
-              {a.editButton}
-            </button>
-          </div>
-        )}
-        <dl className={factList}>
-          <dt className={factTerm}>{a.userIdLabel}</dt>
-          <dd className={`${factValue} flex flex-wrap items-center gap-2`}>
-            <code className={idValue}>{account.user_id}</code>
-            <CopyButton value={account.user_id} label={a.copyUserId} />
-          </dd>
-          <dt className={factTerm}>{a.memberSince}</dt>
-          <dd className={`${factValue} ${secondaryText}`}>{formatDate(account.created_at)}</dd>
-        </dl>
+    <section aria-labelledby={headingId} className={settingCard}>
+      {editing ? (
+        <div className={settingRow}>
+          <h2 id={headingId} className={srOnly}>
+            {account.display_name}
+          </h2>
+          <form onSubmit={(e) => void submit(e)} className="col-span-full flex flex-col gap-3">
+            <div className={fieldStack}>
+              <label htmlFor={nameId} className={fieldLabel}>
+                {a.nameLabel}
+              </label>
+              <input
+                id={nameId}
+                type="text"
+                required
+                autoComplete="off"
+                value={phase.name}
+                onChange={(event) => setPhase({ status: "editing", name: event.target.value })}
+                className={`${fieldInput} ${focusRing} sm:max-w-sm`}
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={phase.status === "saving"}
+                className={`${primaryButton} ${focusRing}`}
+              >
+                {phase.status === "saving" ? a.saving : a.saveButton}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPhase({ status: "viewing" })}
+                className={`${secondaryButton} ${focusRing}`}
+              >
+                {a.cancelButton}
+              </button>
+            </div>
+            {phase.status === "failed" && (
+              <p role="alert" className={`${noticeBase} ${degraded}`}>
+                <span className={noticeBody}>{phase.message}</span>
+              </p>
+            )}
+          </form>
+        </div>
+      ) : (
+        <div className={settingRow}>
+          <span className={settingName}>{a.nameLabel}</span>
+          <h2 id={headingId} className={`${settingValue} font-semibold break-words`}>
+            {account.display_name}
+          </h2>
+          <button
+            type="button"
+            onClick={() => setPhase({ status: "editing", name: account.display_name })}
+            className={`${secondaryButton} ${focusRing} ${settingAction}`}
+          >
+            {a.editNameButton}
+          </button>
+        </div>
+      )}
+      <div className={settingRow}>
+        <span className={settingName}>{a.userIdLabel}</span>
+        <code className={`${settingValue} ${identifierText} break-all text-ink-secondary`}>{account.user_id}</code>
+        <CopyButton
+          value={account.user_id}
+          label={a.copyUserId}
+          className={`${secondaryButton} ${focusRing} ${settingAction}`}
+        />
       </div>
-      <dl className="flex min-w-0 flex-col gap-2">
-        <dt className={factTerm}>{a.organisationLabel}</dt>
-        <dd className={orgList}>
+      <div className={settingRow}>
+        <span className={settingName}>{a.memberSince}</span>
+        <span className={settingValue}>{formatDate(account.created_at)}</span>
+      </div>
+      <div className={settingRow}>
+        <span className={settingName}>{a.organisationLabel}</span>
+        <div className={`${settingValue} ${orgList}`}>
           {account.organisations.length === 0 ? (
             <span className={secondaryText}>{a.noOrganisation}</span>
           ) : (
@@ -400,14 +406,12 @@ function ProfileSection({
                   <span className="font-medium text-ink">{org.name}</span>
                   <span className={neutralPill}>{wordFor(a.roles, org.role)}</span>
                 </span>
-                {org.operator && (
-                  <span className={`text-body ${mutedText}`}>{a.operatorOrganisation}</span>
-                )}
+                {org.operator && <span className={`text-body ${mutedText}`}>{a.operatorOrganisation}</span>}
               </div>
             ))
           )}
-        </dd>
-      </dl>
+        </div>
+      </div>
     </section>
   );
 }
@@ -657,7 +661,43 @@ function AddPasskeySection({
 
   return (
     <div className={`${card} gap-3`}>
-      {open === "security_key" && <p className={itemFacts}>{strings.account.addKeyHint}</p>}
+      <div className="flex flex-col gap-1">
+        <h3 className={subHeading}>
+          {open === "security_key" ? strings.account.addKeyOpenButton : strings.account.addOpenButton}
+        </h3>
+        <p className={itemFacts}>{strings.account.addStepsIntro}</p>
+      </div>
+      {/* FE-169: both prompts are named before either opens. The first is
+        * the browser's own dialog and may be a QR code, which reads as the
+        * wrong prompt to a person holding a security key. */}
+      <ol aria-label={strings.account.addStepsLabel} className={stepList}>
+        {(["confirm", "create"] as const).map((step, index) => {
+          const current = phase.status === "working" && phase.step === step;
+          return (
+            <li key={step} aria-current={current ? "step" : undefined} className={stepItem}>
+              <span aria-hidden="true" className={stepNumber}>
+                {index + 1}
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium text-ink">
+                  {step === "confirm"
+                    ? strings.account.addStepConfirm
+                    : open === "security_key"
+                      ? strings.account.addStepKey
+                      : strings.account.addStepCreate}
+                </span>
+                <span className={itemFacts}>
+                  {step === "confirm"
+                    ? strings.account.addStepConfirmBody
+                    : open === "security_key"
+                      ? strings.account.addKeyHint
+                      : strings.account.addStepCreateBody}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
       <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-2">
         <div className={`${fieldStack} min-w-[12rem] flex-1 sm:max-w-xs`}>
           <label htmlFor={nameId} className={`text-body ${fieldLabel}`}>
@@ -693,7 +733,7 @@ function AddPasskeySection({
         </button>
       </form>
       <span id={nameHintId} className={`text-body ${secondaryText}`}>
-        {strings.account.addNameHint} {strings.account.addConfirmNote}
+        {strings.account.addNameHint}
       </span>
       {phase.status === "working" && phase.step !== null && (
         <p role="status" className={`${noticeBase} ${mutedText}`}>

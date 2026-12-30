@@ -28,8 +28,8 @@ import {
 const RADIO_GROUP = "innsegl-theme";
 
 const ICON_PROPS = {
-  width: 14,
-  height: 14,
+  width: 18,
+  height: 18,
   viewBox: "0 0 16 16",
   fill: "none",
   stroke: "currentColor",
@@ -79,14 +79,14 @@ export function ThemeToggle() {
 
   return (
     <fieldset
-      className={`${hairline} flex items-center gap-0.5 rounded-sm border-line bg-surface p-0.5`}
+      className={`${hairline} flex items-center rounded-md border-line bg-surface`}
     >
       <legend className="sr-only">{strings.labels.theme.region}</legend>
       {THEME_PREFERENCES.map((option) => (
         <label
           key={option}
           title={strings.labels.theme[option]}
-          className={`flex cursor-pointer items-center rounded-sm p-1 text-ink-secondary hover:bg-hover has-[:checked]:bg-accent-surface has-[:checked]:text-accent has-[:focus-visible]:outline-focus has-[:focus-visible]:outline-[length:var(--innsegl-focus-ring-width)] has-[:focus-visible]:outline-offset-[var(--innsegl-focus-ring-offset)]`}
+          className={`flex min-h-[2.75rem] min-w-[2.75rem] cursor-pointer items-center justify-center rounded-sm text-ink-secondary hover:bg-hover has-[:checked]:bg-accent-surface has-[:checked]:text-accent has-[:focus-visible]:outline-focus has-[:focus-visible]:outline-[length:var(--innsegl-focus-ring-width)] has-[:focus-visible]:outline-offset-[var(--innsegl-focus-ring-offset)]`}
         >
           <input
             type="radio"

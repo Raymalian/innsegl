@@ -392,7 +392,7 @@ describe("AccountPage", () => {
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
 
-    await user.click(await screen.findByRole("button", { name: strings.account.editButton }));
+    await user.click(await screen.findByRole("button", { name: strings.account.editNameButton }));
     const input = screen.getByDisplayValue("Dev Operator");
     await user.clear(input);
     await user.type(input, "New Name");
@@ -476,7 +476,7 @@ describe("AccountPage", () => {
 
     await screen.findByText("MacBook");
     await user.click(screen.getByRole("button", { name: strings.account.addOpenButton }));
-    expect(screen.getByText(new RegExp(strings.account.addConfirmNote))).toBeInTheDocument();
+    expect(screen.getByText(strings.account.addStepConfirm)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: strings.account.addButton }));
     await waitFor(() => expect(screen.getByText("Passkey 3")).toBeInTheDocument());
 
@@ -537,6 +537,41 @@ describe("AccountPage", () => {
         kind: "security_key",
       }),
     );
+  });
+
+  it("FE-169: the add form says there are two prompts, and that the first may be a QR code, before either opens", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
+    installAccountFetch(account());
+    const user = userEvent.setup();
+    render(<AccountPage browser={workingBrowser()} />);
+
+    await screen.findByText("MacBook");
+    await user.click(screen.getByRole("button", { name: strings.account.addKeyOpenButton }));
+    const steps = screen.getByRole("list", { name: strings.account.addStepsLabel });
+    const items = within(steps).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent(strings.account.addStepConfirm);
+    expect(items[0]).toHaveTextContent(/QR code/);
+    expect(items[1]).toHaveTextContent(strings.account.addStepKey);
+    expect(items[0]).not.toHaveAttribute("aria-current");
+
+    await user.click(screen.getByRole("button", { name: strings.account.cancelButton }));
+    await user.click(screen.getByRole("button", { name: strings.account.addOpenButton }));
+    const plain = within(screen.getByRole("list", { name: strings.account.addStepsLabel })).getAllByRole("listitem");
+    expect(plain[1]).toHaveTextContent(strings.account.addStepCreate);
+  });
+
+  it("FE-170: the profile's name is changed from a full-size button, and the user ID is copied from its own row", async () => {
+    window.history.replaceState(null, "", "/account");
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+
+    const edit = await screen.findByRole("button", { name: strings.account.editNameButton });
+    expect(edit.className).toContain("min-h-");
+    const copy = screen.getByRole("button", { name: strings.account.copyUserId });
+    const row = copy.closest("div")!;
+    expect(row).toHaveTextContent(account().user_id);
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
   it("FE-166: a plain passkey names no kind, so the browser chooses where it goes", async () => {

@@ -246,7 +246,7 @@ test.describe("FE-157: security changes ask for a fresh passkey", () => {
     expect((codes!["credential"] as { id: string }).id).toBe(key.signInCredentialId);
 
     await passkeys.getByRole("button", { name: "Add a passkey" }).click();
-    await expect(passkeys.getByText(/One of your current passkeys confirms this first/)).toBeVisible();
+    await expect(passkeys.getByText("Confirm it is you, with a passkey you already have")).toBeVisible();
     await passkeys.getByRole("button", { name: "Create passkey" }).click();
     await expect(passkeys.getByText("Passkey 3")).toBeVisible();
     const [added] = api.posted("/api/v1/account/passkeys/finish");
