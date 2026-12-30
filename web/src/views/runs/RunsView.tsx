@@ -65,11 +65,12 @@ import {
   type RunsSource,
 } from "./api";
 import type { RunProofSource } from "./proofs";
+import { RunBeside } from "./RunBeside";
 import { RunsFilterForm } from "./RunsFilterForm";
 import { RunsPager } from "./RunsPager";
 import { RunsTable } from "./RunsTable";
 import { strings } from "./strings";
-import { heading, note, view } from "./styles";
+import { heading, note, split, splitList, view } from "./styles";
 
 /** What has been read, and for which request. The pairing is the point. */
 type Result =
@@ -212,16 +213,57 @@ function Answer({
       />
     );
   }
-  return (
+  return <Listed filters={filters} page={result.page} proofs={proofs} />;
+}
+
+/**
+ * The list, and the run opened beside it: FE-177.
+ *
+ * Which run is open is this page's own state, not part of the address: it is
+ * a way of reading the list in hand, and a new page of runs starts with none
+ * open. The run's own page is the address worth sharing, and the panel links
+ * to it.
+ */
+function Listed({
+  filters,
+  page,
+  proofs,
+}: {
+  readonly filters: RunsFilters;
+  readonly page: RunPage;
+  readonly proofs?: RunProofSource;
+}) {
+  const [openId, setOpenId] = useState("");
+  const open = page.runs.find((run) => run.run_id === openId);
+
+  const close = useCallback(() => {
+    const opener = document.querySelector<HTMLElement>(
+      `[data-run-opener="${CSS.escape(openId)}"]`,
+    );
+    setOpenId("");
+    opener?.focus();
+  }, [openId]);
+
+  const list = (
     <>
       <RunsTable
-        runs={result.page.runs}
-        total={result.page.total}
+        runs={page.runs}
+        total={page.total}
         proofs={proofs}
         filters={filters}
+        openRunId={open?.run_id}
+        onOpen={(run) => setOpenId((was) => (was === run.run_id ? "" : run.run_id))}
       />
-      <RunsPager filters={filters} page={result.page} />
+      <RunsPager filters={filters} page={page} />
     </>
+  );
+  // One shape whether or not a run is open, so opening and closing never
+  // rebuilds the table under the reader.
+  return (
+    <div className={open === undefined ? undefined : split}>
+      <div className={splitList}>{list}</div>
+      {open === undefined ? null : <RunBeside run={open} onClose={close} />}
+    </div>
   );
 }
 

@@ -43,12 +43,22 @@ export const prose = "max-w-prose leading-prose text-ink-secondary";
 
 /** doc 06 §5.4: hairline borders and background steps for structure, no
  * shadows and no gradients. */
-export const cardGrid = "grid gap-4 sm:grid-cols-2 lg:grid-cols-4";
-export const cardBase = "flex flex-col gap-1 rounded-md p-3";
+/** FE-175: the pass rate beside the four counts, which sit two by two. */
+export const summaryGrid = "grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]";
+export const cardGrid = "grid gap-4 sm:grid-cols-2";
+export const cardBase = "flex flex-col gap-1 rounded-md px-5 py-4";
 /** Small, uppercase, tracked open — the same treatment a table column header
  * gets, because it is the same thing: a name for the value under it, and not
  * part of the value. Never the serif: doc 06 §5.2 keeps the serif off labels. */
-export const cardLabel = "text-micro font-semibold uppercase tracking-label";
+/** FE-175: a card's label is plain words at reading size. */
+export const cardLabel = "text-body font-medium";
+/** FE-175: a boxed section of the page, with room inside. */
+export const panel = `${hairline} rounded-md bg-surface px-5 py-4`;
+/** The anchoring section's edge: amber once the segment is past its bound. */
+export const panelEdge = "border-line";
+export const panelEdgeDegraded = "border-degraded-line";
+/** FE-175: a link that is the next step from a card, at full touch height. */
+export const actionLink = `${hairline} inline-flex min-h-[2.75rem] items-center self-start rounded-md border-line-strong bg-surface px-4 py-2 text-body font-medium text-ink whitespace-nowrap hover:bg-hover ${focusRing}`;
 /** The headline figure. doc 06 §5.2's second sanctioned serif: "a display
  * serif for view headings and the largest metric figures".
  *
@@ -101,6 +111,8 @@ export {
 /** A panel heading. doc 06 §5.2's serif, and the last of the three places this
  * view spends it. */
 export const listHeading = "font-serif text-prose font-semibold leading-tight";
+/** FE-175: the heading of a boxed section. */
+export const sectionHeading = "font-serif text-heading font-semibold leading-tight";
 /** The qualification beside a heading — "newest first". Not the serif: it is a
  * sentence about the table, which is copy. */
 export const listNote = "text-micro text-ink-muted";

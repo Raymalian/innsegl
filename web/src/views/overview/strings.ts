@@ -179,6 +179,8 @@ export const strings = {
      * that does not say which ten it is showing is §8 anti-pattern 10's
      * "cumulative counts with no window" in a smaller frame. */
     order: "newest first",
+    /* FE-175: the way from the ten shown here to every run. */
+    allRuns: "All runs",
     /* The table's accessible name. Exact, never rounded (doc 06 §6.2). */
     caption: (count: number) =>
       count === 1

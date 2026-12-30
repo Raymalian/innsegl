@@ -116,3 +116,21 @@ export const cellList = "flex flex-col items-start gap-1 list-none p-0";
 export const orderToggle = `text-accent underline underline-offset-2 ${focusRing}`;
 
 export const note = "text-micro text-ink-muted";
+
+/* FE-177: a run opened beside the list. */
+/** The list and the open run, side by side once there is room. */
+export const split = "grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start";
+export const splitList = "flex min-w-0 flex-col gap-4";
+export const beside = `order-first flex flex-col gap-4 rounded-md bg-surface p-5 border-line border-solid ${hairlineWidth} lg:sticky lg:top-4 lg:order-none`;
+export const besideHeading = `font-serif text-heading font-semibold leading-tight text-ink ${focusRing}`;
+export const besideClose = `inline-flex min-h-[2.75rem] min-w-[2.75rem] shrink-0 items-center justify-center rounded-md bg-surface text-ink-secondary border-line-strong border-solid hover:bg-hover ${hairlineWidth} ${focusRing}`;
+export const besideIdentity = `flex flex-col gap-1 rounded-md bg-page p-3 border-line border-solid ${hairlineWidth}`;
+export const besideFacts = "grid grid-cols-2 gap-x-4 gap-y-3";
+export const besideFact = "flex min-w-0 flex-col gap-0.5";
+export const besideFactLabel = "text-micro text-ink-muted";
+export const besideAction = `inline-flex min-h-[2.75rem] items-center justify-center rounded-md bg-accent-emphasis px-5 py-2 text-prose font-semibold text-ink-on-emphasis border-accent-line border-solid ${hairlineWidth} ${focusRing}`;
+/** The row's control that opens it beside the list, and the open row's mark. */
+export const besideOpener = `inline-flex min-h-[2rem] min-w-[2rem] shrink-0 items-center justify-center rounded-sm text-ink-secondary hover:bg-hover aria-expanded:bg-accent-surface aria-expanded:text-accent ${focusRing}`;
+export const openRow = "bg-accent-surface";
+/** The task link and the row's control, on one line. */
+export const taskWithOpener = "inline-flex items-center gap-1 whitespace-nowrap";

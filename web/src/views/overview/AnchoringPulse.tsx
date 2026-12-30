@@ -68,11 +68,14 @@ import {
   cardRow,
   degraded,
   degradedText,
-  listHeading,
   mutedText,
+  panel,
+  panelEdge,
+  panelEdgeDegraded,
   pulseBreach,
   pulseShell,
   secondaryText,
+  sectionHeading,
 } from "./styles";
 import type { AnchorHeartbeat } from "./types";
 
@@ -97,7 +100,11 @@ export interface AnchoringPulseProps {
   readonly now?: Date;
 }
 
-export function AnchoringPulse({ anchor, lagBoundMs, now }: AnchoringPulseProps) {
+export function AnchoringPulse({
+  anchor,
+  lagBoundMs,
+  now,
+}: AnchoringPulseProps) {
   const at = now ?? new Date();
 
   if (anchor === undefined) {
@@ -237,40 +244,52 @@ export function AnchoringEvidence({
   const first = anchor.first_position;
   const last = anchor.last_position;
   return (
-    <div className="flex flex-col gap-1">
-      <h2 className={listHeading}>{strings.heartbeat.detailHeading}</h2>
-      <p
-        data-testid="anchoring-sentence"
-        className={summary.beyond ? degradedText : secondaryText}
-      >
-        {summary.sentence}
-        {sealedAt === null ? null : (
-          <time
-            dateTime={toDateTimeAttribute(sealedAt)}
-            className="tabular-nums"
-          >
-            {strings.heartbeat.sealedAt(formatAbsoluteUtc(sealedAt))}
-          </time>
-        )}
-      </p>
-      {first === undefined || last === undefined ? null : (
-        <p className={mutedText}>{strings.heartbeat.segmentRange(first, last)}</p>
-      )}
-      {anchor.segment_id === undefined ? null : (
-        <p className={cardRow}>
-          <span className={mutedText}>{strings.heartbeat.segmentLabel}</span>
-          <IdentifierChip value={anchor.segment_id} />
+    <section
+      aria-label={strings.heartbeat.detailHeading}
+      className={`${panel} grid gap-x-8 gap-y-3 lg:grid-cols-2 ${summary.beyond ? panelEdgeDegraded : panelEdge}`}
+    >
+      <div className="flex flex-col gap-1">
+        <h2 className={sectionHeading}>{strings.heartbeat.detailHeading}</h2>
+        <p
+          data-testid="anchoring-sentence"
+          className={summary.beyond ? degradedText : secondaryText}
+        >
+          {summary.sentence}
+          {sealedAt === null ? null : (
+            <time
+              dateTime={toDateTimeAttribute(sealedAt)}
+              className="tabular-nums"
+            >
+              {strings.heartbeat.sealedAt(formatAbsoluteUtc(sealedAt))}
+            </time>
+          )}
         </p>
-      )}
-      <p className={cardRow}>
-        <span className={mutedText}>{strings.heartbeat.rekorLabel}</span>
-        {anchor.anchored && anchor.rekor_log_index !== undefined ? (
-          <IdentifierChip value={String(anchor.rekor_log_index)} kind="rekor" />
-        ) : (
-          <span className={mutedText}>{strings.heartbeat.pendingRekor}</span>
+        {first === undefined || last === undefined ? null : (
+          <p className={mutedText}>
+            {strings.heartbeat.segmentRange(first, last)}
+          </p>
         )}
-      </p>
-    </div>
+      </div>
+      <div className="flex flex-col justify-center gap-2">
+        {anchor.segment_id === undefined ? null : (
+          <p className={cardRow}>
+            <span className={mutedText}>{strings.heartbeat.segmentLabel}</span>
+            <IdentifierChip value={anchor.segment_id} />
+          </p>
+        )}
+        <p className={cardRow}>
+          <span className={mutedText}>{strings.heartbeat.rekorLabel}</span>
+          {anchor.anchored && anchor.rekor_log_index !== undefined ? (
+            <IdentifierChip
+              value={String(anchor.rekor_log_index)}
+              kind="rekor"
+            />
+          ) : (
+            <span className={mutedText}>{strings.heartbeat.pendingRekor}</span>
+          )}
+        </p>
+      </div>
+    </section>
   );
 }
 
@@ -316,7 +335,11 @@ function Pulse({
   readonly full: string;
 }) {
   return (
-    <div data-testid="overview-heartbeat" data-state={state} className="min-w-0">
+    <div
+      data-testid="overview-heartbeat"
+      data-state={state}
+      className="min-w-0"
+    >
       <p title={full} className={`${pulseShell} ${tone}`}>
         <Icon name={icon} className="shrink-0" />
         <span data-chip-text aria-hidden="true">

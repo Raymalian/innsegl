@@ -63,8 +63,8 @@ const ENTITLED: Readonly<Record<string, readonly string[]>> = {
   "app/App.tsx": ["wordmark"],
   // The view heading, the panel headings under it, and the headline figure
   // on every metric card (doc 06 §3.1).
-  "views/overview/styles.ts": ["heading", "listHeading", "cardValue", "cardValueWord"],
-  "views/runs/styles.ts": ["heading"],
+  "views/overview/styles.ts": ["heading", "listHeading", "sectionHeading", "cardValue", "cardValueWord"],
+  "views/runs/styles.ts": ["heading", "besideHeading"],
   // The alerts page and the Repositories list set their view heading as
   // Overview and Runs do (RM-330, RM-332).
   "views/alerts/styles.ts": ["pageHeading"],
