@@ -69,6 +69,11 @@ export interface OverviewProps {
    * `GET /api/v1/runs?from=<midnight UTC>&limit=1`'s `total`. Absent when
    * that read did not answer, which the card says rather than guesses. */
   readonly runsToday?: WindowedCount;
+  /** FE-173: that read is still out. The card says so, and is not degraded:
+   * nothing has failed. */
+  readonly runsTodayPending?: boolean;
+  /** FE-173: the recent-runs read is still out. */
+  readonly recentRunsPending?: boolean;
   /** Null when the runs index did not answer; an empty array when it did and
    * there are none. */
   readonly recentRuns?: readonly RunSummary[] | null;
@@ -90,7 +95,9 @@ export interface OverviewProps {
 export function Overview({
   data,
   runsToday,
+  runsTodayPending = false,
   recentRuns = null,
+  recentRunsPending = false,
   passRate,
   measuring = false,
   trustExpiries = [],
@@ -132,23 +139,29 @@ export function Overview({
           id="runs-today"
           label={strings.metrics.runsToday.label}
           value={
-            runsToday === undefined
-              ? strings.metrics.runsToday.unknown
-              : formatCount(runsToday.count)
+            runsToday !== undefined
+              ? formatCount(runsToday.count)
+              : runsTodayPending
+                ? strings.metrics.runsToday.pending
+                : strings.metrics.runsToday.unknown
           }
           description={
-            runsToday === undefined
-              ? strings.metrics.runsToday.unknownDescription
-              : strings.metrics.runsToday.description
+            runsToday !== undefined
+              ? strings.metrics.runsToday.description
+              : runsTodayPending
+                ? strings.metrics.runsToday.pendingDescription
+                : strings.metrics.runsToday.unknownDescription
           }
           definition={
             <p>
-              {runsToday === undefined
-                ? strings.metrics.runsToday.unknownMeaning
-                : strings.metrics.runsToday.meaning(formatAbsoluteUtc(runsToday.since))}
+              {runsToday !== undefined
+                ? strings.metrics.runsToday.meaning(formatAbsoluteUtc(runsToday.since))
+                : runsTodayPending
+                  ? strings.metrics.runsToday.pendingMeaning
+                  : strings.metrics.runsToday.unknownMeaning}
             </p>
           }
-          tone={runsToday === undefined ? "degraded" : "neutral"}
+          tone={runsToday === undefined && !runsTodayPending ? "degraded" : "neutral"}
         />
         <MetricCard
           id="commits"
@@ -184,7 +197,7 @@ export function Overview({
         * digest and a Rekor index. */}
       <AnchoringEvidence anchor={data.anchor} now={at} />
 
-      <RecentRuns runs={recentRuns} now={at} />
+      <RecentRuns runs={recentRuns} pending={recentRunsPending} now={at} />
     </div>
   );
 }

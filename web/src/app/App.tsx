@@ -37,6 +37,7 @@ import { documentTitle, type Strings } from "./strings";
 import { AccountPage } from "../views/auth";
 import { strings as authStrings } from "../views/auth/strings";
 import { CannotSignBanner } from "../views/unlock/CannotSignBanner";
+import { NewVersionBar } from "./NewVersionBar";
 
 /** One view in the top bar: a full-height target with the open one
  * underlined in the accent. */
@@ -164,6 +165,8 @@ export function App({ views = {}, heartbeat, alerts, account }: AppProps) {
       {/* #616's "the CA cannot sign" banner, on every page: the one mount.
         * It shows only to an owner or admin of the operator's organisation,
         * and links to the unlock page. */}
+      {/* FE-172: a tab opened before an update says so, on every page. */}
+      <NewVersionBar />
       <CannotSignBanner />
 
       <div className={`mx-auto w-full ${contentWidthClass(route)} px-4 py-6`}>

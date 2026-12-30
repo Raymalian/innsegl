@@ -187,6 +187,7 @@ scripts/backup-egress.sh [--endpoint URL] [--port N] [--print]
 |---|---|
 | `innsegl-postgres` | the ledger database |
 | table `innsegl.writer_lease` | the writer lease and the freeze; one row, outside the chain |
+| tables `innsegl.run_index`, `innsegl.run_index_mark` | the stored run index and the chain position it is folded through (ADR-0103). A cache of the chain, outside it: not hashed, sealed or anchored. Written only by the function `innsegl.fold_run_index()`, which `innsegl-core` runs every 5 seconds. Readers use `innsegl.run_facts()`, which adds the events since the mark, so an answer is exact whether or not a fold has run |
 | trust volume `<prefix>-ledger-data` | the chain and every event body |
 | `innsegl-db-init` | migrations and database roles (`deploy/compose/innsegl/db-init.sh`) |
 | `innsegl-s3`, `innsegl-object-init`, `innsegl-s3-identities` | the object store, its bucket and identities |
@@ -235,6 +236,9 @@ means no run in twice the interval.
   (SEG-014 to SEG-016, OPS-172, PROPOSED), `internal/mcp/healthreport_test.go` (OPS-172),
   `test/deploy/scheduledcanary_test.go` (OPS-173, PROPOSED)
 - `cmd/innsegl/migrateschema_test.go` (LED-035, LED-036)
+- `internal/ledger/runindex_test.go` (LED-050, LED-051, PROPOSED), `internal/api/runindex_test.go`
+  (API-042 to API-045, PROPOSED), `cmd/innsegl/runindexfold_test.go` (OPS-254, PROPOSED),
+  `test/deploy/ledgerdb/runindexupdate_test.go` (OPS-255, PROPOSED)
 - `internal/ledger/lease_test.go` (LED-047, LED-048), `cmd/innsegl/writerlease_test.go` (OPS-182)
 - `internal/event/*_test.go` (SER-001 to SER-026)
 - `test/deploy/ledgerdb/appendonlyrole_test.go` (OPS-009, OPS-010), `backuprole_test.go` (OPS-212)
@@ -253,6 +257,7 @@ means no run in twice the interval.
 - [ADR-0033](../docs/adr/0033-append-the-intent-before-the-credential-is-spent-and-derive-a-ledger-key-per-phase.md) intent before credential
 - [ADR-0050](../docs/adr/0050-prune-the-hot-tier-without-deleting-a-row.md) hot tier pruning
 - [ADR-0061](../docs/adr/0061-schema-version-4-records-forks-agent-messages-and-workspace-trees.md) schema version 4
+- [ADR-0103](../docs/adr/0103-the-runs-table-reads-a-stored-fold-of-the-chain.md) the stored run index
 
 ## Runbooks
 

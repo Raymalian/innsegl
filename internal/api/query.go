@@ -364,30 +364,30 @@ type Overview struct {
 // every row of one answer is judged against one instant — and so that the
 // horizon is a value a test can hold still instead of a clock it must race.
 const runIndexCTE = `
-WITH scoped AS (
-    SELECT chain_position, run_id, ts, event_type, source,
-           innsegl.resolved_body(convert_from(canonical, 'UTF8')::jsonb) AS body
-      FROM innsegl.events
-     WHERE run_id IS NOT NULL
-), registered AS (
-    SELECT run_id, chain_position, ts AS registered_at,
-           body->>'spiffe_id'     AS spiffe_id,
-           body->>'agent_type'    AS agent_type,
-           body->>'task_ref'      AS task_ref,
-           -- doc 02 §5's optional member (ADR-0045). NULL on a root run and on
-           -- every run written before schema 2; nothing here invents one.
-           body->>'parent_run_id' AS parent_run_id
-      FROM scoped
-     WHERE event_type = 'run_registered'
-), rollup AS MATERIALIZED (
-    -- MATERIALIZED, so it is aggregated once and hash-joined. Inlined, the
-    -- planner guesses one registered row, picks a nested loop and re-runs
-    -- this aggregate per run: 4.7 s for one page, measured on a 47k-event
-    -- ledger. TestRunIndexRollupIsComputedOnce holds it.
-    SELECT run_id,
-           max(ts) AS last_event_at,
-           count(*) FILTER (WHERE event_type = 'commit_recorded')::int AS commits,
-           bool_or(event_type = 'run_retired') AS retired,
+WITH facts AS MATERIALIZED (
+    -- ADR-0103: the stored run index merged with the events folded into it
+    -- since (migration 0026). It used to be every event of the ledger,
+    -- parsed, on every read: measured at six to seven seconds for one row on
+    -- a working ledger. API-042 holds this to what that derivation answers.
+    --
+    -- MATERIALIZED, so it is computed once and joined, whatever the planner
+    -- guesses about a function's row count.
+    SELECT * FROM innsegl.run_facts()
+), cutoff AS (
+    -- $1, named. internal/ledger's RunStateSQL reads four columns by name and
+    -- pastes no table aliases, so the abandonment cutoff arrives as a one-row
+    -- CTE cross-joined in rather than as a parameter written into the rule.
+    SELECT $1::timestamptz AS abandoned_before
+), runs AS (
+    SELECT f.run_id, f.chain_position, f.registered_at, f.spiffe_id,
+           f.agent_type, f.task_ref, f.parent_run_id,
+           f.last_event_at, f.commits,
+           -- The index holds a repository as the chain carries it, a
+           -- pseudonym included; the alias is resolved here, at the read, so
+           -- an erased name is erased here too (ADR-0080).
+           ARRAY(SELECT DISTINCT innsegl.resolve_alias(r)
+                   FROM unnest(f.repos) AS r ORDER BY 1) AS repos,
+           f.withdrawn_at, f.last_activity_at,
            -- WITHDRAWAL IS NOT AN ENDING, because a quiet run is not an ended
            -- one. The reaper withdraws a credential from a run that went quiet;
            -- a run that speaks again has answered the only question the reaper
@@ -398,30 +398,9 @@ WITH scoped AS (
            -- the same minute the operator was told nothing was active.
            --
            -- This infers nothing about liveness (E7). It is two recorded facts
-           -- and their order: a withdrawal at one timestamp, an event the reaper
-           -- did not write at a later one. The run_expired event stays in the
-           -- timeline either way; what changes is whether the newest fact or the
-           -- oldest names the state.
+           -- and their order: the NEWEST withdrawal, and the newest event the
+           -- reaper did not write.
            --
-           -- NEWEST withdrawal, not earliest: a run can lapse, be restored,
-           -- work, and lapse again, and the horizon is measured from the
-           -- withdrawal that stands.
-           max(ts) FILTER (WHERE event_type = 'run_expired') AS withdrawn_at,
-           max(ts) FILTER (WHERE ` + ledger.ActivitySQL + `) AS last_activity_at,
-           coalesce(array_agg(DISTINCT body->>'repo')
-                    FILTER (WHERE body->>'repo' IS NOT NULL), '{}'::text[]) AS repos
-      FROM scoped
-     GROUP BY run_id
-), cutoff AS (
-    -- $1, named. internal/ledger's RunStateSQL reads four columns by name and
-    -- pastes no table aliases, so the abandonment cutoff arrives as a one-row
-    -- CTE cross-joined in rather than as a parameter written into the rule.
-    SELECT $1::timestamptz AS abandoned_before
-), runs AS (
-    SELECT r.run_id, r.chain_position, r.registered_at, r.spiffe_id,
-           r.agent_type, r.task_ref, r.parent_run_id,
-           g.last_event_at, g.commits, g.repos,
-           g.withdrawn_at, g.last_activity_at,
            -- THE RULE, from the one place it is written: internal/ledger's
            -- RunStateSQL, which is internal/ledger's RunStateOf as a SQL
            -- expression. It is here rather than inline because the SPIRE
@@ -434,7 +413,9 @@ WITH scoped AS (
            -- be the SERVER's: a status the handler computes cannot be a WHERE
            -- clause.
            ` + ledger.RunStateSQL + ` AS status
-      FROM registered r JOIN rollup g USING (run_id) CROSS JOIN cutoff
+      FROM facts f CROSS JOIN cutoff
+     -- A run is listed once it is registered, as before.
+     WHERE f.chain_position IS NOT NULL
 )`
 
 // scopeRunsSQL is the runs table's scope (scope.go): $12 and $13.
@@ -792,9 +773,11 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 // access... An operator who must reach for psql to learn why their deployment
 // is showing red has the posture backwards."
 //
-// Like the runs table, every identifying field is read out of `canonical`
+// Every identifying field is read out of `canonical`
 // (convert_from(...)::jsonb) rather than duplicated into new storage — this
-// package's own rule, stated once above the run index. `resolved` and its
+// package's own rule. The runs table is the one stated exception since
+// ADR-0103: it reads a stored fold of the chain, held equal to the derived
+// answer by API-042. `resolved` and its
 // three fields are the one exception: they come from
 // innsegl.alert_resolutions (migration 0003), a table #167's decision put
 // outside innsegl.events on purpose. See ADR-0044.

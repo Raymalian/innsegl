@@ -47,6 +47,11 @@ type Proxy struct {
 	// ReplyText, when set, is handed each streamed reply's own text once
 	// the message ends (sse.go's ReplyTextObserver). Nil hands nothing.
 	ReplyText ReplyTextObserver
+	// OnReplyCut, when set, is told of a reply that ended before the
+	// upstream had finished sending it (GW-021, #737). The part that did
+	// arrive is forwarded either way: the status is already on the wire.
+	// Nil tells nobody, as before.
+	OnReplyCut func(ReplyCut)
 	// SubagentEnds, when set, is told when a subagent's reply ends its work:
 	// stop_reason end_turn, with no tool asked for. Nil tells nothing.
 	SubagentEnds SubagentEndRecorder
@@ -231,11 +236,60 @@ func (p *Proxy) stream(w http.ResponseWriter, r *http.Request, resp *http.Respon
 	// wire, so there is nothing left to change, and this package logs
 	// nothing here either way (see the package doc comment on what never
 	// reaches a log). See discardCopyError.
-	_, err := io.Copy(dst, resp.Body)
+	src := &readErrorKeeper{r: resp.Body}
+	n, err := io.Copy(dst, src)
 	if finisher, ok := obs.(interface{ Finish() }); ok {
 		finisher.Finish()
 	}
-	discardCopyError(0, err)
+	if err != nil && p.OnReplyCut != nil {
+		// io.Copy's error is the read's or the write's. The read's is the
+		// upstream's end of the relay; anything else is the caller's.
+		// A caller that goes away cancels its request, and that cancels the
+		// upstream read too, so a failed read under a cancelled request is
+		// still the caller's doing.
+		cut := ReplyCut{Side: ReplyCutByClient, Relayed: n, Err: err}
+		if src.err != nil && r.Context().Err() == nil {
+			cut.Side = ReplyCutByUpstream
+		}
+		p.OnReplyCut(cut)
+	}
+	discardCopyError(n, err)
+}
+
+// ReplyCut says how a reply ended early: which side of the relay ended it,
+// how many of the upstream's bytes had been forwarded, and the error the
+// copy stopped on. It carries nothing of the reply itself.
+type ReplyCut struct {
+	Side    ReplyCutSide
+	Relayed int64
+	Err     error
+}
+
+// ReplyCutSide names the end of the relay a reply was cut at.
+type ReplyCutSide string
+
+const (
+	// ReplyCutByUpstream: reading the upstream's reply failed. Whatever
+	// the reply still held, tool calls included, was never observed.
+	ReplyCutByUpstream ReplyCutSide = "upstream"
+	// ReplyCutByClient: writing to the caller failed, most often because
+	// it went away.
+	ReplyCutByClient ReplyCutSide = "client"
+)
+
+// readErrorKeeper remembers the error its reader ended on, other than a
+// clean end, so stream can tell a failed read from a failed write.
+type readErrorKeeper struct {
+	r   io.Reader
+	err error
+}
+
+func (k *readErrorKeeper) Read(p []byte) (int, error) {
+	n, err := k.r.Read(p)
+	if err != nil && err != io.EOF {
+		k.err = err
+	}
+	return n, err
 }
 
 // ContextToolUseObserver is a ToolUseObserver that also wants the request's
