@@ -77,6 +77,11 @@ export const strings = {
       label: "Runs today",
       description: "Started since midnight UTC.",
       meaning: (since: string) => `Runs registered since ${since}.`,
+      /* FE-173: the read is still out. Not the unknown below: nothing has
+       * failed, and the count is on its way. */
+      pending: "Counting",
+      pendingDescription: "The runs list has not answered yet.",
+      pendingMeaning: "The count appears here when the runs list answers.",
       unknown: "Not counted",
       unknownDescription: "The runs list did not answer.",
       unknownMeaning:
@@ -168,6 +173,8 @@ export const strings = {
 
   recentRuns: {
     heading: "Recent runs",
+    /** FE-173: reads as "Loading the recent runs…" through the shared component. */
+    loadingWhat: "the recent runs",
     /* The qualification on the heading. doc 06 §6.2: a window, always — a list
      * that does not say which ten it is showing is §8 anti-pattern 10's
      * "cumulative counts with no window" in a smaller frame. */

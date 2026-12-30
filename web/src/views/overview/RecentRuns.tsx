@@ -40,7 +40,7 @@
  * NO FILTERS AND NO PAGINATION. Those are §3.2's, and this is the last ten.
  */
 
-import { EmptyState, IdentifierChip, StatusBadge } from "../../components/common";
+import { EmptyState, IdentifierChip, LoadingState, StatusBadge } from "../../components/common";
 import { routeToPath } from "../../app/routes";
 import { activeFor, isIdle } from "../runs/activity";
 import { formatCount } from "./format";
@@ -66,11 +66,23 @@ export interface RecentRunsProps {
   /** Null when the runs index did not answer: an absent list is not an empty
    * one, and this renders neither as the other (P2). */
   readonly runs: readonly RunSummary[] | null;
+  /** FE-173: the read is still out. The section holds its place and says so. */
+  readonly pending?: boolean;
   /** The instant idle is judged at. Defaults to the render's own clock. */
   readonly now?: Date;
 }
 
-export function RecentRuns({ runs, now }: RecentRunsProps) {
+export function RecentRuns({ runs, pending = false, now }: RecentRunsProps) {
+  if (runs === null && pending) {
+    return (
+      <section aria-label={strings.recentRuns.heading} className={tablePanel}>
+        <div className={tablePanelHeader}>
+          <h2 className={listHeading}>{strings.recentRuns.heading}</h2>
+        </div>
+        <LoadingState what={strings.recentRuns.loadingWhat} />
+      </section>
+    );
+  }
   if (runs === null) return null;
   const at = now ?? new Date();
   return (
