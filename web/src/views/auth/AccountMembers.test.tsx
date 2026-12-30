@@ -83,6 +83,19 @@ describe("FE-147 the members section", () => {
     expect(within(region).queryByRole("combobox")).toBeNull();
   });
 
+  it("FE-167: members are rows in a list named after the organisation, each with its own controls", async () => {
+    install(true);
+    render(<MembersSection organisations={[ORG]} browser={browser()} />);
+    const list = await screen.findByRole("list", { name: strings.account.membersCaption(ORG.name) });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    const other = rows.find((r) => within(r).queryByText(strings.account.memberYou) === null)!;
+    expect(within(other).getByRole("combobox")).toBeInTheDocument();
+    expect(within(other).getByRole("button", { name: strings.account.memberRemoveButton })).toBeInTheDocument();
+    expect(within(other).getByText(/^Member since /)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
   it("changes a role and removes a member, each after a passkey", async () => {
     const calls = install(true);
     const user = userEvent.setup();

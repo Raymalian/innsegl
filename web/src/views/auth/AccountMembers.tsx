@@ -29,23 +29,24 @@ import { formatDate, formatDateTime } from "./format";
 import { strings } from "./strings";
 import type { AccountMembers, AccountOrganisation, InvitationLink } from "./types";
 import {
-  card,
-  cell,
-  columnHeader,
   commandValue,
   currentBadge,
+  itemActions,
+  itemFacts,
+  itemList,
+  itemMain,
+  itemRow,
+  itemTitle,
+  neutralPill,
   fieldLabel,
   focusRing,
   inlineSelect,
   mutedText,
-  rowHeader,
-  scrollingTablePanel,
   secondaryButton,
   secondaryText,
   secretBlock,
   srOnly,
   subHeading,
-  table,
 } from "./styles";
 
 const a = strings.account;
@@ -65,7 +66,7 @@ export function MembersSection({
 }) {
   if (organisations.length === 0) return null;
   return (
-    <AccountSection heading={a.membersHeading} intro={a.membersIntro}>
+    <AccountSection heading={a.membersHeading} intro={a.membersIntro} lead>
       {organisations.map((org) => (
         <OrganisationMembers key={org.id} org={org} named={organisations.length > 1} browser={browser} />
       ))}
@@ -109,107 +110,88 @@ function OrganisationMembers({
   const pending = data?.invitations.filter((i) => i.state === "pending") ?? [];
 
   return (
-    <div className={card}>
+    <div className="flex flex-col gap-4">
       {named && <h3 className={subHeading}>{org.name}</h3>}
       <SectionStatus load={load} />
       {data && (
-        <div className={scrollingTablePanel}>
-          <table className={table}>
-            <caption className={srOnly}>{a.membersCaption(org.name)}</caption>
-            <thead>
-              <tr>
-                <th scope="col" className={columnHeader}>{a.memberNameHeader}</th>
-                <th scope="col" className={columnHeader}>{a.memberRoleHeader}</th>
-                <th scope="col" className={columnHeader}>{a.memberSinceHeader}</th>
-                {manage && (
-                  <th scope="col" className={columnHeader}>
-                    <span className={srOnly}>{a.memberActionsHeader}</span>
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {data.members.map((m) => {
-                const chosen = roles[m.user_id] ?? m.role;
-                return (
-                  <tr key={m.user_id}>
-                    <th scope="row" className={rowHeader}>
-                      <span className="whitespace-nowrap">{m.display_name}</span>{" "}
-                      {m.you && <span className={currentBadge}>{a.memberYou}</span>}
-                    </th>
-                    <td className={cell}>{a.roles[m.role as keyof typeof a.roles] ?? m.role}</td>
-                    <td className={`${cell} whitespace-nowrap`}>{formatDate(m.since)}</td>
-                    {manage && (
-                      <td className={cell}>
-                        {!m.you && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="flex items-center gap-1">
-                              <span className={srOnly}>{a.memberRoleLabel(m.display_name)}</span>
-                              <select
-                                value={chosen}
-                                onChange={(e) => setRoles((r) => ({ ...r, [m.user_id]: e.target.value }))}
-                                className={inlineSelect}
-                              >
-                                {ROLES.map((r) => (
-                                  <option key={r} value={r}>
-                                    {a.roles[r]}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <button
-                              type="button"
-                              disabled={chosen === m.role}
-                              onClick={() =>
-                                void run(`role-${m.user_id}`, () => changeMemberRole(org.id, m.user_id, chosen, browser), a.memberRoleFailed)
-                              }
-                              className={`${secondaryButton} ${focusRing}`}
-                            >
-                              {a.memberRoleButton}
-                            </button>
-                            {removing === m.user_id ? (
-                              <>
-                                <span className={`text-micro ${secondaryText}`}>{a.memberRemovePrompt}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRemoving(null);
-                                    void run(`remove-${m.user_id}`, () => removeMember(org.id, m.user_id, browser), a.memberRemoveFailed);
-                                  }}
-                                  className={`${secondaryButton} ${focusRing}`}
-                                >
-                                  {a.memberRemoveConfirmButton}
-                                </button>
-                                <button type="button" onClick={() => setRemoving(null)} className={`${secondaryButton} ${focusRing}`}>
-                                  {a.revokeCancelButton}
-                                </button>
-                              </>
-                            ) : (
-                              <button type="button" onClick={() => setRemoving(m.user_id)} className={`${secondaryButton} ${focusRing}`}>
-                                {a.memberRemoveButton}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
+        <ul aria-label={a.membersCaption(org.name)} className={itemList}>
+          {data.members.map((m) => {
+            const chosen = roles[m.user_id] ?? m.role;
+            return (
+              <li key={m.user_id} className={itemRow}>
+                <div className={itemMain}>
+                  <div className={itemTitle}>
+                    <span>{m.display_name}</span>
+                    {m.you && <span className={currentBadge}>{a.memberYou}</span>}
+                    <span className={neutralPill}>{a.roles[m.role as keyof typeof a.roles] ?? m.role}</span>
+                  </div>
+                  <span className={itemFacts}>{a.memberSinceOn(formatDate(m.since))}</span>
+                </div>
+                {manage && !m.you && (
+                  <div className={itemActions}>
+                    <label className="flex items-center gap-1">
+                      <span className={srOnly}>{a.memberRoleLabel(m.display_name)}</span>
+                      <select
+                        value={chosen}
+                        onChange={(e) => setRoles((r) => ({ ...r, [m.user_id]: e.target.value }))}
+                        className={inlineSelect}
+                      >
+                        {ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {a.roles[r]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={chosen === m.role}
+                      onClick={() =>
+                        void run(`role-${m.user_id}`, () => changeMemberRole(org.id, m.user_id, chosen, browser), a.memberRoleFailed)
+                      }
+                      className={`${secondaryButton} ${focusRing}`}
+                    >
+                      {a.memberRoleButton}
+                    </button>
+                    {removing === m.user_id ? (
+                      <>
+                        <span className={secondaryText}>{a.memberRemovePrompt}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemoving(null);
+                            void run(`remove-${m.user_id}`, () => removeMember(org.id, m.user_id, browser), a.memberRemoveFailed);
+                          }}
+                          className={`${secondaryButton} ${focusRing}`}
+                        >
+                          {a.memberRemoveConfirmButton}
+                        </button>
+                        <button type="button" onClick={() => setRemoving(null)} className={`${secondaryButton} ${focusRing}`}>
+                          {a.revokeCancelButton}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={() => setRemoving(m.user_id)} className={`${secondaryButton} ${focusRing}`}>
+                        {a.memberRemoveButton}
+                      </button>
                     )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       {manage && (
         <div className="flex flex-col gap-3">
           <h4 className={subHeading}>{a.invitationsHeading}</h4>
           {pending.length === 0 ? (
-            <p className={`text-micro ${secondaryText}`}>{a.noPendingInvitations}</p>
+            <p className={secondaryText}>{a.noPendingInvitations}</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {pending.map((i) => (
-                <li key={i.id} className="flex flex-wrap items-center gap-2 text-micro">
+                <li key={i.id} className="flex flex-wrap items-center gap-3 text-body">
                   <span>{a.pendingInvitation(a.roles[i.role as keyof typeof a.roles] ?? i.role, formatDateTime(i.expires_at))}</span>
                   <button
                     type="button"
@@ -225,19 +207,19 @@ function OrganisationMembers({
 
           {link ? (
             <div className={secretBlock}>
-              <span id={linkLabelId} className={`text-micro ${fieldLabel}`}>{a.inviteLinkLabel}</span>
+              <span id={linkLabelId} className={`text-body ${fieldLabel}`}>{a.inviteLinkLabel}</span>
               <div className="flex flex-wrap items-center gap-2">
                 <code aria-labelledby={linkLabelId} className={commandValue}>{link.link}</code>
                 <CopyButton value={link.link} label={a.copyInviteLink} />
               </div>
-              <span className={`text-micro ${secondaryText}`}>{a.inviteLinkOnce(formatDateTime(link.expires_at))}</span>
+              <span className={`text-body ${secondaryText}`}>{a.inviteLinkOnce(formatDateTime(link.expires_at))}</span>
               <button type="button" onClick={() => setLink(null)} className={`${secondaryButton} ${focusRing}`}>
                 {a.connectDone}
               </button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor={inviteRoleId} className={`text-micro ${fieldLabel}`}>{a.inviteRoleLabel}</label>
+              <label htmlFor={inviteRoleId} className={fieldLabel}>{a.inviteRoleLabel}</label>
               <select id={inviteRoleId} value={inviteRole} onChange={(e) => setInviteRole(e.target.value)} className={inlineSelect}>
                 {ROLES.map((r) => (
                   <option key={r} value={r}>
@@ -269,7 +251,7 @@ function OrganisationMembers({
       )}
 
       {busy?.message !== undefined && busy !== null && (
-        <p role="alert" className={`text-micro ${mutedText}`}>
+        <p role="alert" className={`text-body ${mutedText}`}>
           {busy.message}
         </p>
       )}

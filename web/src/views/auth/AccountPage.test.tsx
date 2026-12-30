@@ -358,21 +358,27 @@ afterEach(() => {
 
 describe("AccountPage", () => {
   it("loads and shows the profile name, every passkey, and codes remaining", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account());
     render(<AccountPage browser={workingBrowser()} />);
 
-    expect(await screen.findByText("Dev Operator")).toBeInTheDocument();
-    // Scoped: the machines table has a Name column too, and it may load first.
-    const passkeys = screen.getByRole("region", { name: strings.account.passkeysHeading });
-    expect(within(passkeys).getByRole("columnheader", { name: strings.account.passkeyNameHeader })).toBeInTheDocument();
+    const passkeys = await screen.findByRole("region", { name: strings.account.passkeysHeading });
+    // FE-164: one row per passkey in a list, with what is known about it in words.
+    const rows = within(passkeys).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText(/^Added Sep 1, 2026, last used /)).toBeInTheDocument();
+    expect(within(passkeys).queryByRole("table")).toBeNull();
+    // The one main action of the page is a full-size button.
+    expect(within(passkeys).getByRole("button", { name: strings.account.addOpenButton })).toBeInTheDocument();
     expect(screen.getByText("MacBook")).toBeInTheDocument();
     expect(screen.getByText("Phone")).toBeInTheDocument();
     expect(screen.getByText(strings.account.currentDevice)).toBeInTheDocument();
-    expect(screen.getByText(strings.account.passkeyNeverUsed)).toBeInTheDocument();
+    expect(within(rows[1]!).getByText(/, never used$/)).toBeInTheDocument();
     expect(screen.getByText(`8 ${strings.account.recoveryOf}`)).toBeInTheDocument();
   });
 
   it("names a passkey enrolled before passkeys had names", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     const [first, ...rest] = account().passkeys;
     if (first === undefined) throw new Error("fixture has no passkey");
     installAccountFetch(account({ passkeys: [{ ...first, name: "" }, ...rest] }));
@@ -397,12 +403,13 @@ describe("AccountPage", () => {
   });
 
   it("renames a passkey inline", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
 
     await screen.findByText("MacBook");
-    const macRow = screen.getByText("MacBook").closest("tr");
+    const macRow = screen.getByText("MacBook").closest("li");
     if (macRow === null) throw new Error("no row for MacBook");
     await user.click(within(macRow).getByRole("button", { name: strings.account.renameButton }));
     const input = within(macRow).getByDisplayValue("MacBook");
@@ -414,12 +421,13 @@ describe("AccountPage", () => {
   });
 
   it("removes a passkey after a confirm step, when it is not the last one", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
 
     await screen.findByText("Phone");
-    const phoneRow = screen.getByText("Phone").closest("tr");
+    const phoneRow = screen.getByText("Phone").closest("li");
     if (phoneRow === null) throw new Error("no row for Phone");
     await user.click(within(phoneRow).getByRole("button", { name: strings.account.removeButton }));
     expect(within(phoneRow).getByText(strings.account.removeConfirmPrompt)).toBeInTheDocument();
@@ -429,12 +437,13 @@ describe("AccountPage", () => {
   });
 
   it("FE-157: removing a passkey sends a fresh passkey assertion, never the session alone", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     const { calls } = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
 
     await screen.findByText("Phone");
-    const phoneRow = screen.getByText("Phone").closest("tr");
+    const phoneRow = screen.getByText("Phone").closest("li");
     if (phoneRow === null) throw new Error("no row for Phone");
     await user.click(within(phoneRow).getByRole("button", { name: strings.account.removeButton }));
     await user.click(within(phoneRow).getByRole("button", { name: strings.account.removeConfirmButton }));
@@ -446,6 +455,7 @@ describe("AccountPage", () => {
   });
 
   it("FE-157: adding a passkey asks a current passkey first, then creates the new one", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     const { calls } = installAccountFetch(account());
     const order: string[] = [];
     const browser: WebAuthnBrowser = {
@@ -480,11 +490,12 @@ describe("AccountPage", () => {
   });
 
   it("disables Remove, with a tooltip, on the account's last passkey", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account({ passkeys: [account().passkeys[0]!] }));
     render(<AccountPage browser={workingBrowser()} />);
 
     await screen.findByText("MacBook");
-    const row = screen.getByText("MacBook").closest("tr");
+    const row = screen.getByText("MacBook").closest("li");
     if (row === null) throw new Error("no row for MacBook");
     const remove = within(row).getByRole("button", { name: strings.account.removeButton });
     expect(remove).toBeDisabled();
@@ -492,6 +503,7 @@ describe("AccountPage", () => {
   });
 
   it("adds a passkey through the WebAuthn ceremony, defaulting its name", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -506,7 +518,43 @@ describe("AccountPage", () => {
     await waitFor(() => expect(screen.getByText("Passkey 3")).toBeInTheDocument());
   });
 
+  it("FE-166: a security key is its own button, and asks the server for a security-key passkey", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
+    const { calls } = installAccountFetch(account());
+    const user = userEvent.setup();
+    render(<AccountPage browser={workingBrowser()} />);
+
+    await screen.findByText("MacBook");
+    await user.click(screen.getByRole("button", { name: strings.account.addKeyOpenButton }));
+    // It says what kind of thing this is before anything is asked of it.
+    expect(screen.getByText(strings.account.addKeyHint)).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Security key")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: strings.account.addButton }));
+
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/account/passkeys/begin"))?.body).toEqual({
+        name: "Security key",
+        kind: "security_key",
+      }),
+    );
+  });
+
+  it("FE-166: a plain passkey names no kind, so the browser chooses where it goes", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
+    const { calls } = installAccountFetch(account());
+    const user = userEvent.setup();
+    render(<AccountPage browser={workingBrowser()} />);
+
+    await screen.findByText("MacBook");
+    await user.click(screen.getByRole("button", { name: strings.account.addOpenButton }));
+    await user.click(screen.getByRole("button", { name: strings.account.addButton }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/account/passkeys/begin"))?.body).toEqual({ name: "Passkey 3" }),
+    );
+  });
+
   it("generates new recovery codes after a confirm step, then returns to the remaining count", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -575,18 +623,19 @@ describe("AccountPage", () => {
   });
 
   it("lists the organisation's machines with status, repositories and last activity", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account());
     render(<AccountPage browser={workingBrowser()} />);
 
     const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
-    const row = (await within(region).findByText("build-runner-1")).closest("tr");
+    const row = (await within(region).findByText("build-runner-1")).closest("li");
     if (row === null) throw new Error("no row for build-runner-1");
     expect(within(row).getByText(strings.account.machineStatus.active)).toBeInTheDocument();
     expect(within(row).getByText(strings.account.machineKind.service)).toBeInTheDocument();
     expect(within(row).getByText("github.com/example/app")).toBeInTheDocument();
     // Last active reads as an age, with the full date on hover.
     expect(within(row).getByText(/ ago$/)).toHaveAttribute("title", expect.stringContaining("2026"));
-    const laptop = within(region).getByText("laptop").closest("tr");
+    const laptop = within(region).getByText("laptop").closest("li");
     if (laptop === null) throw new Error("no row for laptop");
     expect(within(laptop).getByText(strings.account.machineStatus.revoked)).toBeInTheDocument();
     expect(within(laptop).getByText(strings.account.allRepositories)).toBeInTheDocument();
@@ -594,13 +643,30 @@ describe("AccountPage", () => {
     expect(within(laptop).queryByRole("button", { name: strings.account.revokeButton })).toBeNull();
   });
 
+  it("FE-167: machines are rows in a list, each with its own controls, and no table", async () => {
+    window.history.replaceState(null, "", "/account/machines");
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+
+    const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
+    const list = await within(region).findByRole("list", { name: strings.account.machinesHeading });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(machines().length);
+    expect(within(rows[0]!).getByRole("button", { name: strings.account.revokeButton })).toBeInTheDocument();
+    expect(within(region).queryByRole("table")).toBeNull();
+    // The page's own heading says "Machines"; the section does not repeat it on screen.
+    expect(screen.getAllByRole("heading", { name: strings.account.machinesHeading })).toHaveLength(2);
+    expect(within(region).getByRole("heading", { name: strings.account.machinesHeading })).toHaveClass("sr-only");
+  });
+
   it("revokes a machine after a confirm step and a passkey", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     const fetches = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
 
     const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
-    const row = (await within(region).findByText("build-runner-1")).closest("tr");
+    const row = (await within(region).findByText("build-runner-1")).closest("li");
     if (row === null) throw new Error("no row");
     await user.click(within(row).getByRole("button", { name: strings.account.revokeButton }));
     expect(within(row).getByText(strings.account.revokeConfirmPrompt)).toBeInTheDocument();
@@ -615,6 +681,7 @@ describe("AccountPage", () => {
   });
 
   it("does not offer revoke or connect to a member, and says who can", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account({ organisations: [ORG_MEMBER] }), { machines: machines(false) });
     render(<AccountPage browser={workingBrowser()} />);
 
@@ -626,6 +693,7 @@ describe("AccountPage", () => {
   });
 
   it("chooses the kind of machine from two described choices", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     const fetches = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -644,6 +712,7 @@ describe("AccountPage", () => {
   });
 
   it("says how long ago a machine was last active, with the date on hover", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T03:00:00Z") });
     try {
       installAccountFetch(account());
@@ -657,6 +726,7 @@ describe("AccountPage", () => {
   });
 
   it("pins the core by its CA fingerprint in the connect command when the API knows it", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account(), { caFingerprint: "sha256:0a1b2c" });
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -672,6 +742,7 @@ describe("AccountPage", () => {
   });
 
   it("connects a machine: a passkey, then the token once with the one-line command and its expiry", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     const fetches = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -693,6 +764,7 @@ describe("AccountPage", () => {
   });
 
   it("says quietly when the deployment keeps no organisation records, without failing the page", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account(), {
       machines: "unavailable",
       repositories: "unavailable",
@@ -702,11 +774,14 @@ describe("AccountPage", () => {
 
     const region = await screen.findByRole("region", { name: strings.account.machinesHeading });
     expect(await within(region).findByText(strings.account.spineUnavailable)).toBeInTheDocument();
-    expect(screen.getByText("MacBook")).toBeInTheDocument();
+    // The rest of the page stands: its heading and its menu are still there.
+    expect(screen.getByRole("heading", { level: 1, name: strings.account.areas.machines })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: strings.account.areaNav })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("lists the organisation's repositories with runs, commits and last activity", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account());
     render(<AccountPage browser={workingBrowser()} />);
 
@@ -721,6 +796,7 @@ describe("AccountPage", () => {
   });
 
   it("summarises agent types and links each recent run to its run page", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     installAccountFetch(account());
     render(<AccountPage browser={workingBrowser()} />);
 
@@ -736,6 +812,7 @@ describe("AccountPage", () => {
   });
 
   it("lists sign-ins, marks this browser, and signs the others out", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     const fetches = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -765,6 +842,7 @@ describe("FE-141 connecting a machine from the dashboard", () => {
   });
 
   it("mints for the organisation the switcher chose", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     const TEAM: AccountOrganisation = { ...ORG_OWNER, id: "org-2", name: "example-team", operator: false };
     document.cookie = "innsegl_organisation=org-2; Path=/";
     const fetches = installAccountFetch(account({ organisations: [ORG_OWNER, TEAM] }));
@@ -788,7 +866,7 @@ describe("FE-141 connecting a machine from the dashboard", () => {
  */
 function rowOf(region: HTMLElement, name: string): HTMLElement {
   const row = within(region)
-    .getAllByRole("row")
+    .getAllByRole("listitem")
     .find((r) => r.textContent?.includes(name));
   if (!row) throw new Error(`no row for ${name}`);
   return row;
@@ -796,6 +874,7 @@ function rowOf(region: HTMLElement, name: string): HTMLElement {
 
 describe("FE-146 suspending and resuming a machine", () => {
   it("suspends an active machine and resumes it, each after a passkey", async () => {
+    window.history.replaceState(null, "", "/account/machines");
     const fetches = installAccountFetch(account());
     const user = userEvent.setup();
     render(<AccountPage browser={workingBrowser()} />);
@@ -822,6 +901,7 @@ describe("FE-146 suspending and resuming a machine", () => {
 
 describe("FE-151 the account page and an organisation's sign-in", () => {
   it("names the organisation whose sign-in opened a session", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
     installAccountFetch(account(), {
       sessions: [{ ...SESSIONS[0]!, passkey_name: null, organisation_sign_in: "example-org" }],
     });
@@ -846,5 +926,53 @@ describe("FE-151 the account page and an organisation's sign-in", () => {
     render(<AccountPage browser={workingBrowser()} />);
     expect(await screen.findByText(strings.ssoReasons["taken"] ?? "")).toBeInTheDocument();
     await waitFor(() => expect(window.location.search).toBe(""));
+  });
+});
+
+describe("FE-162 the account page shows one area at a time", () => {
+  const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+
+  it("opens on the profile, without the passkeys or the machines", async () => {
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+    await screen.findByRole("heading", { level: 1, name: "Profile" });
+    await screen.findByText("Dev Operator");
+    expect(headings()).not.toContain("Passkeys");
+    expect(headings()).not.toContain("Machines");
+  });
+
+  it("shows the passkeys, the recovery codes and the sign-ins under Sign-in", async () => {
+    window.history.replaceState(null, "", "/account/sign-in");
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+    await screen.findByRole("heading", { level: 1, name: "Sign-in" });
+    await screen.findByRole("heading", { level: 2, name: "Passkeys" });
+    expect(headings()).toContain("Recovery codes");
+    expect(headings()).not.toContain("Machines");
+  });
+
+  it("lists every area in a menu and marks the open one", async () => {
+    window.history.replaceState(null, "", "/account/machines");
+    installAccountFetch(account());
+    render(<AccountPage browser={workingBrowser()} />);
+    const menu = await screen.findByRole("navigation", { name: "Account pages" });
+    const links = within(menu).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual([
+      "Profile",
+      "Sign-in",
+      "Emergency unlock",
+      "Machines",
+      "Members",
+      "Organisation",
+    ]);
+    expect(links.map((l) => l.getAttribute("href"))).toEqual([
+      "/account",
+      "/account/sign-in",
+      "/account/unlock",
+      "/account/machines",
+      "/account/members",
+      "/account/organisation",
+    ]);
+    expect(within(menu).getByRole("link", { current: "page" }).textContent).toBe("Machines");
   });
 });

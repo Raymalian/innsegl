@@ -284,7 +284,7 @@ class MockAPI {
 
 async function openAccount(page: Page, api: MockAPI, query = ""): Promise<void> {
   await page.route("**/api/v1/**", (route) => api.handle(route));
-  await page.goto(`${origin}/account${query}`);
+  await page.goto(`${origin}/account/unlock${query}`);
   await expect(page.getByRole("heading", { name: "Unlock keys" })).toBeVisible();
 }
 
@@ -305,7 +305,6 @@ test.describe("FE-154: unlock keys with a PRF security key, under the dashboard'
     await shot(page, "1-account-banner-and-section");
 
     // Enrol.
-    await section.getByRole("button", { name: "Add a security key" }).click();
     await section.getByLabel("Name for this key").fill("Travel key");
     await shot(page, "2-add-key-form");
     await section.getByRole("button", { name: "Add the key" }).click();
@@ -329,16 +328,16 @@ test.describe("FE-154: unlock keys with a PRF security key, under the dashboard'
     expect(await key.credentials()).toContainEqual({ id: finish!.credential.id, resident: false });
 
     // Listed, pending, with the command that activates it.
-    const table = section.getByRole("table", { name: "Unlock keys" });
-    await expect(table.getByText("Travel key")).toBeVisible();
-    await expect(table.getByText("Pending")).toBeVisible();
+    const keyList = section.getByRole("list", { name: "Unlock keys" });
+    await expect(keyList.getByText("Travel key")).toBeVisible();
+    await expect(keyList.getByText("Pending")).toBeVisible();
     await expect(section.getByText(`innsegl ca-custody reseal --add ${finish!.custody_recipient}`)).toBeVisible();
     await shot(page, "3-key-pending");
 
     // The operator machine reseals the material to it.
     api.keys[0]!.state = "active";
     await page.reload();
-    await expect(section.getByRole("table", { name: "Unlock keys" }).getByText("Active")).toBeVisible();
+    await expect(section.getByRole("list", { name: "Unlock keys" }).getByText("Active")).toBeVisible();
 
     // Unlock from the banner.
     await page.getByRole("link", { name: "Unlock with a security key" }).click();
@@ -360,7 +359,7 @@ test.describe("FE-154: unlock keys with a PRF security key, under the dashboard'
     await section.getByRole("button", { name: "Revoke", exact: true }).click();
     await expect(section.getByText(/Revoke this key\?/)).toBeVisible();
     await section.getByRole("button", { name: "Revoke with passkey" }).click();
-    await expect(section.getByRole("table", { name: "Unlock keys" }).getByText("Revoked")).toBeVisible();
+    await expect(section.getByRole("list", { name: "Unlock keys" }).getByText("Revoked")).toBeVisible();
     expect(api.posted("/api/v1/account/unlock-keys/revoke/finish")).toHaveLength(1);
 
     expect(api.leaks()).toEqual([]);
@@ -378,7 +377,6 @@ test.describe("FE-156: a security key without PRF", () => {
     await openAccount(page, api);
     const section = page.getByRole("region", { name: "Unlock keys" });
 
-    await section.getByRole("button", { name: "Add a security key" }).click();
     await section.getByRole("button", { name: "Add the key" }).click();
     const fallback = /returned no PRF \(hmac-secret\), so it cannot unlock\. Nothing was saved or sent to the core\. Use Chrome, Edge or Firefox/;
     await expect(section.getByText(fallback)).toBeVisible();

@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveUnlockKey } from "../../lib/unlockkey/unlockkey";
 import type { WebAuthnBrowser } from "../auth/client";
 import {
+  EnrolStepError,
   NoPRFError,
   NotSealedToThisKeyError,
   browserSupport,
@@ -258,6 +259,67 @@ describe("FE-154 (unit) enrolling an unlock key", () => {
         respond({ error: { code: "forbidden", message: "only an owner or admin" } }, 403),
     });
     await expect(enrolUnlockKey("x", fakeBrowser({ gets: [] }))).rejects.toThrow("only an owner or admin");
+  });
+
+  // FE-160 (proposed). MEASURED: adding a key stopped at its second prompt
+  // and the page could only say that the key was not added. Each prompt's
+  // failure now carries which prompt it was and what the browser said.
+  it("FE-160: a failed prompt says which of the three it was, with the browser's own error", async () => {
+    const refused = (name: string) => Object.assign(new Error("the browser's words"), { name });
+    const cases: { step: string; browser: WebAuthnBrowser }[] = [
+      {
+        step: "passkey",
+        browser: {
+          ...fakeBrowser({ gets: [] }),
+          credentials: {
+            create: async () => null,
+            get: async () => {
+              throw refused("NotAllowedError");
+            },
+          },
+        },
+      },
+      {
+        step: "create",
+        browser: {
+          ...fakeBrowser({ gets: [] }),
+          credentials: {
+            create: async () => {
+              throw refused("InvalidStateError");
+            },
+            get: async () => fakeCredential({ id: "c2lnbi1pbg", ext: {} }),
+          },
+        },
+      },
+      {
+        step: "second-touch",
+        browser: (() => {
+          let n = 0;
+          return {
+            ...fakeBrowser({ gets: [] }),
+            credentials: {
+              create: async () => fakeCredential({ id: NEW_ID, ext: { prf: { enabled: true } } }),
+              get: async () => {
+                n += 1;
+                if (n === 1) return fakeCredential({ id: "c2lnbi1pbg", ext: {} });
+                throw refused("NotAllowedError");
+              },
+            },
+          };
+        })(),
+      },
+    ];
+    for (const c of cases) {
+      const calls = stubFetch({
+        "POST /api/v1/account/unlock-keys/begin": () => respond(enrolBegin()),
+      });
+      const err: unknown = await enrolUnlockKey("Desk key", c.browser).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(EnrolStepError);
+      expect((err as EnrolStepError).step).toBe(c.step);
+      expect((err as EnrolStepError).browserError).toMatch(/Error: the browser's words$/);
+      // Nothing is sent after a failed prompt.
+      expect(calls).toHaveLength(1);
+    }
   });
 });
 

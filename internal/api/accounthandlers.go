@@ -251,6 +251,26 @@ type pendingPasskeyAdd struct {
 	Confirm  *webauthn.SessionData `json:"confirm,omitempty"`
 }
 
+// passkeyRegistrationFor is how a new sign-in passkey of one kind is asked
+// for. Every kind is the same discoverable, user-verified credential; a
+// security key only adds where it goes, so the browser opens on the key
+// and not on the device's own passkey store. False for a kind not known.
+func passkeyRegistrationFor(kind string) ([]webauthn.RegistrationOption, bool) {
+	switch kind {
+	case "":
+		return []webauthn.RegistrationOption{webauthn.WithAuthenticatorSelection(registrationSelection)}, true
+	case PasskeyKindSecurityKey:
+		onKey := registrationSelection
+		onKey.AuthenticatorAttachment = protocol.CrossPlatform
+		return []webauthn.RegistrationOption{
+			webauthn.WithAuthenticatorSelection(onKey),
+			webauthn.WithPublicKeyCredentialHints(securityKeyHint),
+		}, true
+	default:
+		return nil, false
+	}
+}
+
 func (s *Server) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess := accountSessionFrom(r)
@@ -262,6 +282,12 @@ func (s *Server) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" || len(name) > 64 {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "name must be 1-64 characters")
+		return
+	}
+
+	registerWith, ok := passkeyRegistrationFor(req.Kind)
+	if !ok {
+		writeError(w, http.StatusBadRequest, codeBadRequest, "kind must be empty or "+PasskeyKindSecurityKey)
 		return
 	}
 
@@ -287,12 +313,11 @@ func (s *Server) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := dbUser{id: userID, displayName: u.DisplayName, credentials: existing}
-	creation, sessionData, err := s.webAuthn.BeginRegistration(user,
-		webauthn.WithAuthenticatorSelection(registrationSelection),
+	creation, sessionData, err := s.webAuthn.BeginRegistration(user, append(registerWith,
 		// A passkey already on this account must not be offered again by
 		// the platform's own "use an existing passkey" prompt.
 		webauthn.WithExclusions(webauthn.Credentials(existing).CredentialDescriptors()),
-	)
+	)...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, codeInternal, "could not begin the "+
 			"registration ceremony: "+err.Error())

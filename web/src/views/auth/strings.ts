@@ -127,6 +127,24 @@ export const strings = {
   },
   account: {
     heading: "Account",
+    areaNav: "Account pages",
+    areas: {
+      profile: "Profile",
+      "sign-in": "Sign-in",
+      unlock: "Emergency unlock",
+      machines: "Machines",
+      members: "Members",
+      organisation: "Organisation",
+    },
+    areaLead: {
+      profile: "Who you are here, and what your role allows.",
+      "sign-in": "Passkeys log you in to this dashboard. Keep at least two, so one lost device does not lock you out.",
+      unlock:
+        "A security key added here can switch signing back on from this page when the operator machine is away. It does not log you in.",
+      machines: "The machines connected to your organisation, and what they have recorded.",
+      members: "The people in your organisation, and who can invite more.",
+      organisation: "Sign in through your organisation's own identity provider.",
+    },
     recoverySignInNotice:
       "You signed in with a recovery code. Add a passkey so you can sign in normally.",
     codesRemainingSuffix: "codes left",
@@ -138,10 +156,9 @@ export const strings = {
     saving: "Saving",
     passkeysHeading: "Passkeys",
     passkeyNameHeader: "Name",
-    passkeyAddedHeader: "Added",
-    passkeyLastUsedHeader: "Last used",
-    passkeyActionsHeader: "Actions",
-    passkeyNeverUsed: "Never",
+    /** One passkey in words: when it was added and when it last signed in. */
+    passkeyFacts: (added: string, lastUsed: string | null): string =>
+      lastUsed === null ? `Added ${added}, never used` : `Added ${added}, last used ${lastUsed}`,
     unnamedPasskey: "Unnamed passkey",
     currentDevice: "This device",
     renameButton: "Rename",
@@ -213,7 +230,7 @@ export const strings = {
       revoke_machine: "An owner or admin can.",
       grant_repositories:
         "Done on the core host with innsegl accounts grant-repo. A repository is also claimed the first time a machine records for it.",
-      manage_members: "An owner or admin can, under Members below.",
+      manage_members: "An owner or admin can, on the Members page.",
     },
 
     // E28: members, roles and invitation links.
@@ -221,10 +238,7 @@ export const strings = {
     membersIntro:
       "Who is in each of your organisations, and with which role. An owner or admin changes roles, removes members and makes invitation links; each change is confirmed with a passkey.",
     membersCaption: (organisation: string) => `Members of ${organisation}`,
-    memberNameHeader: "Name",
-    memberRoleHeader: "Role",
-    memberSinceHeader: "Member since",
-    memberActionsHeader: "Changes",
+    memberSinceOn: (date: string) => `Member since ${date}`,
     memberYou: "You",
     memberRoleLabel: (name: string) => `Role for ${name}`,
     memberRoleButton: "Change role with passkey",
@@ -249,13 +263,10 @@ export const strings = {
     machinesHeading: "Machines",
     machinesIntro:
       "Client machines and runners enrolled for your organisation. A revoked machine can no longer record.",
-    machineNameHeader: "Name",
     machineKindHeader: "Kind",
-    machineStatusHeader: "Status",
     machineReposHeader: "Repositories",
     machineEnrolledHeader: "Enrolled",
     machineLastActiveHeader: "Last active",
-    machineActionsHeader: "Actions",
     machineKind: {
       workstation: "Workstation",
       service: "Runner",
@@ -336,6 +347,10 @@ export const strings = {
     sectionFailed: "This section could not be loaded",
 
     addOpenButton: "Add a passkey",
+    addKeyOpenButton: "Add a security key",
+    addKeyDefaultName: "Security key",
+    addKeyHint:
+      "A hardware key such as a USB security key. The browser asks for the key directly: enter its PIN, then touch it.",
 
     sessionsHeading: "Sign-ins",
     sessionsIntro: "Browsers signed in to this account now.",

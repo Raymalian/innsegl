@@ -98,6 +98,35 @@ export class NotSealedToThisKeyError extends Error {
   override name = "NotSealedToThisKeyError";
 }
 
+/** Which of the three prompts of adding a key. */
+export type EnrolStep = "passkey" | "create" | "second-touch";
+
+/**
+ * One of the three prompts of adding a key failed. It carries which prompt,
+ * the browser's error name, and the browser's own words, so the page can
+ * say what happened and not only that the key was not added.
+ */
+export class EnrolStepError extends Error {
+  override name = "EnrolStepError";
+  constructor(
+    readonly step: EnrolStep,
+    readonly browserName: string,
+    readonly browserError: string,
+  ) {
+    super(`adding a key stopped at the ${step} prompt: ${browserError}`);
+  }
+}
+
+async function atStep<T>(step: EnrolStep, prompt: () => Promise<T>): Promise<T> {
+  try {
+    return await prompt();
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "Error";
+    const text = err instanceof Error ? err.message : String(err);
+    throw new EnrolStepError(step, name, `${name}: ${text}`);
+  }
+}
+
 /** The browser offers no WebAuthn at all. */
 export class NoWebAuthnError extends Error {
   override name = "NoWebAuthnError";
@@ -342,16 +371,19 @@ export async function enrolUnlockKey(label: string, browser: WebAuthnBrowser): P
 
   // 1. The sign-in passkey confirms it is you.
   const confirmOpts = requestOptions(browser, record(begin["confirm"])["publicKey"]);
-  const confirmation = await get(browser, confirmOpts.options);
+  const confirmation = await atStep("passkey", () => get(browser, confirmOpts.options));
 
   // 2. The new unlock credential, on the security key.
   const createOptions = browser.publicKeyCredential.parseCreationOptionsFromJSON(
     record(begin["create"])["publicKey"],
   );
-  const created = await browser.credentials.create({
-    publicKey: { ...createOptions, extensions: { ...(createOptions.extensions ?? {}), prf: {} } },
+  const created = await atStep("create", async () => {
+    const c = await browser.credentials.create({
+      publicKey: { ...createOptions, extensions: { ...(createOptions.extensions ?? {}), prf: {} } },
+    });
+    if (c === null) throw new Error("no security key was created");
+    return c;
   });
-  if (created === null) throw new Error("no security key was created");
   const createdPRF = prfOutputs(created);
   if (createdPRF.enabled !== true) {
     wipe(createdPRF.first, createdPRF.second);
@@ -366,7 +398,7 @@ export async function enrolUnlockKey(label: string, browser: WebAuthnBrowser): P
     first: bufferOf(begin["custody_salt"]),
     second: bufferOf(begin["backup_salt"]),
   };
-  const assertion = await get(browser, withPRF(prfOpts.options, { eval: salts }));
+  const assertion = await atStep("second-touch", () => get(browser, withPRF(prfOpts.options, { eval: salts })));
   const out = prfOutputs(assertion);
   const secrets = [out.first, out.second, createdPRF.first, createdPRF.second].filter(
     (b): b is Uint8Array => b !== null,

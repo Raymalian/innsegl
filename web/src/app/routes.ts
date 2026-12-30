@@ -232,9 +232,33 @@ export function isInvitePath(pathWithQuery: string): boolean {
   return new URL(pathWithQuery, "http://dashboard.invalid").pathname === "/invite";
 }
 
-/** The account page the top bar's own name link points at. */
+/** The account page's areas, in menu order. One job each: who you are, how
+ * you sign in, the keys that unlock signing, then the organisation's
+ * machines, members and sign-in. `/account` itself is the profile. */
+export const ACCOUNT_AREAS = [
+  "profile",
+  "sign-in",
+  "unlock",
+  "machines",
+  "members",
+  "organisation",
+] as const;
+export type AccountArea = (typeof ACCOUNT_AREAS)[number];
+
+/** Where one area lives: one level under /account, never deeper (doc 06 §3). */
+export function accountPath(area: AccountArea): string {
+  return area === "profile" ? "/account" : `/account/${area}`;
+}
+
+/** The area an address names, or null when it is not the account page. */
+export function accountAreaOf(pathWithQuery: string): AccountArea | null {
+  const { pathname } = new URL(pathWithQuery, "http://dashboard.invalid");
+  return ACCOUNT_AREAS.find((area) => accountPath(area) === pathname) ?? null;
+}
+
+/** The account page the top bar's own name link points at, on any area. */
 export function isAccountPath(pathWithQuery: string): boolean {
-  return new URL(pathWithQuery, "http://dashboard.invalid").pathname === "/account";
+  return accountAreaOf(pathWithQuery) !== null;
 }
 
 // A limit the API would reject is not carried in a link. internal/api's

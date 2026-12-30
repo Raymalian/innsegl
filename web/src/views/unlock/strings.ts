@@ -12,6 +12,18 @@ export const strings = {
       "Hardware security keys that can unlock the CA key store from this dashboard when the operator machine is away. Every use needs the key's PIN and a touch. Synced passkeys cannot be unlock keys.",
     activationNote:
       "A new key stays pending until a reseal adds it to the set the unlock material is sealed to. Until one key is active, add it from the operator machine:",
+    stepsHeading: "How a key starts working",
+    stepsHeadingFor: (label: string) => `Finish adding ${label}`,
+    stepAdd: "Add the key here",
+    stepAddBody: "This browser, your sign-in passkey and the security key.",
+    stepApply: "Apply it from the operator machine",
+    stepApplyBody:
+      "Compare the line that starts with + against the custody recipient, then answer y and approve twice. This page then shows the key as Active.",
+    stepProve: "Unlock once with the key",
+    stepProveBody:
+      "At a planned restart of the CA key store, so you know it works before you need it.",
+    stepDone: "Done: ",
+    stepNext: "Next: ",
     activationCommand: (recipient: string) => `innsegl ca-custody reseal --add ${recipient}`,
     activationPlaceholder: "<custody recipient>",
     copyCommand: "Copy command",
@@ -21,13 +33,23 @@ export const strings = {
     empty: "No unlock keys yet.",
     loading: "Loading the unlock keys",
     loadFailed: "The unlock keys could not be loaded",
-    labelHeader: "Key",
-    stateHeader: "State",
-    fingerprintHeader: "Custody recipient",
-    addedHeader: "Added",
-    lastUsedHeader: "Last used",
-    actionsHeader: "Actions",
-    neverUsed: "Never",
+    /** One key in words: when it was added and when it last unlocked. */
+    keyFacts: (added: string, lastUsed: string | null): string =>
+      lastUsed === null ? `Added ${added}, never used` : `Added ${added}, last used ${lastUsed}`,
+    fingerprintLabel: "Custody recipient",
+    notYours:
+      "Unlock keys are managed by an owner or admin of the organisation that runs this deployment. There is nothing for you to do here.",
+    whatHeading: "What it is for",
+    whatPoints: [
+      { title: "The server restarts", body: "Signing stays locked until someone unlocks it." },
+      {
+        title: "The operator machine is away",
+        body: "Normally it does the unlocking. Without it, agents cannot sign.",
+      },
+      { title: "You use a key here", body: "Enter its PIN and touch it, and signing is on again." },
+    ],
+    notSignIn: "An unlock key does not log you in. To log in with the same key, add it as a passkey.",
+    signInLink: "Go to Sign-in",
     ownerOf: (owner: string) => `Enrolled by ${owner}`,
     states: {
       pending: "Pending",
@@ -42,14 +64,17 @@ export const strings = {
     revokeCancelButton: "Keep it",
     revokeWorking: "Waiting for your passkey",
     revokeFailed: "The key could not be revoked",
-    addOpenButton: "Add a security key",
+    addHeading: "Add a security key",
+    addIntro: "Three prompts follow. Nothing is saved until the third one finishes.",
+    addPrompts: [
+      "Your sign-in passkey confirms it is you.",
+      "The security key: enter its PIN, then touch it when it blinks.",
+      "The security key once more: its PIN and a touch again.",
+    ] as readonly string[],
     addLabel: "Name for this key",
     addLabelHint: "1 to 64 characters, such as the place it is kept.",
-    addSteps:
-      "Your sign-in passkey confirms it is you. Then touch the security key twice and enter its PIN each time.",
     addButton: "Add the key",
     addWorking: "Waiting for your passkey and security key",
-    cancelButton: "Cancel",
     addedNotice:
       "Added. The key is pending until a reseal applies it.",
     addFailed: "The security key could not be added",
@@ -62,6 +87,17 @@ export const strings = {
     noPRF:
       "This browser or security key returned no PRF (hmac-secret), so it cannot unlock. Nothing was saved or sent to the core. Use Chrome, Edge or Firefox with a FIDO2 key that has hmac-secret.",
     cancelled: "The prompt was closed before it finished. Try again.",
+    stepName: (step: "passkey" | "create" | "second-touch") =>
+      ({
+        passkey: "the prompt for your sign-in passkey (1 of 3)",
+        create: "the first prompt for the security key (2 of 3)",
+        "second-touch": "the second prompt for the security key (3 of 3)",
+      })[step],
+    stepClosed: (step: "passkey" | "create" | "second-touch") =>
+      `It stopped at ${strings.support.stepName(step)}: the prompt was closed or timed out. Nothing was saved. Try again, and after the PIN touch the key when it blinks.`,
+    stepFailed: (step: "passkey" | "create" | "second-touch", browserError: string) =>
+      `It stopped at ${strings.support.stepName(step)}. Nothing was saved. The browser said: ${browserError}`,
+    alreadyAdded: "This security key is already one of your unlock keys. Nothing was changed.",
   },
   banner: {
     title: "The CA cannot sign",
