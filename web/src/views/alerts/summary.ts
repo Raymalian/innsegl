@@ -16,7 +16,7 @@
  */
 
 import type { AlertRecord } from "../overview/types";
-import { UNANCHORED } from "./explain";
+import { UNANCHORED, identityCause } from "./explain";
 import { strings } from "./strings";
 
 /** internal/reconciler/drift.go's reasons, verbatim, to their plain words. */
@@ -67,6 +67,10 @@ export function alertSummary(alert: AlertRecord): string {
   if (unanchored?.[1] !== undefined && unanchored[2] !== undefined) {
     return strings.alert.reasons.unanchored(unanchored[1], unanchored[2]);
   }
+  const identity = identityCause(reason);
+  if (identity === "identityNotRemoved") return strings.alert.reasons.identityNotRemoved;
+  if (identity === "identityMissing") return strings.alert.reasons.identityMissing;
+  if (identity === "identityDuplicated") return strings.alert.reasons.identityDuplicated;
   return KNOWN_REASONS[reason] ?? readable(reason);
 }
 

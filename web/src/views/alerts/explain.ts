@@ -4,7 +4,8 @@
  * What raised an alert, and what that means — RM-330 (#506).
  *
  * The reconciler raises ledger drift with fixed reasons
- * (internal/reconciler/drift.go, witness.go, commitwatch.go) and the sealer
+ * (internal/reconciler/drift.go, witness.go, commitwatch.go), the identity
+ * check with three (internal/spire/reconcile.go), and the sealer
  * with one fixed shape (internal/segment AnchorAlert); an unattributed
  * signature is its own event type. Each is a cause this page can explain in
  * a paragraph and a next step. The five Rekor reasons are one cause here:
@@ -22,6 +23,9 @@ export type AlertCause =
   | "rekorMismatch"
   | "unanchored"
   | "unattributed"
+  | "identityNotRemoved"
+  | "identityMissing"
+  | "identityDuplicated"
   | "other";
 
 /** internal/reconciler's reasons, verbatim, to their cause. */
@@ -40,6 +44,21 @@ const CAUSE_OF_REASON: Readonly<Record<string, AlertCause>> = {
     "rekorMismatch",
 };
 
+/** The identity check's reasons open with its kind and a colon
+ * (internal/spire/reconcile.go); the kind is the cause. */
+const CAUSE_OF_IDENTITY_KIND: Readonly<Record<string, AlertCause>> = {
+  spire_entry_not_deleted: "identityNotRemoved",
+  spire_entry_missing: "identityMissing",
+  spire_entry_duplicated: "identityDuplicated",
+};
+const IDENTITY_KIND = /^(spire_entry_[a-z_]+): /;
+
+/** The identity cause a reason names, or undefined. */
+export function identityCause(reason: string): AlertCause | undefined {
+  const kind = IDENTITY_KIND.exec(reason)?.[1];
+  return kind === undefined ? undefined : CAUSE_OF_IDENTITY_KIND[kind];
+}
+
 /** The sealer's anchoring failure, as internal/segment AnchorAlert words it. */
 export const UNANCHORED =
   /^segment sha256:[0-9a-f]+ \(positions (\d+)\.\.(\d+)\) is sealed but has no transparency log entry/;
@@ -48,7 +67,7 @@ export function alertCause(alert: AlertRecord): AlertCause {
   if (alert.event_type === "unattributed_signature_detected") return "unattributed";
   const reason = (alert.reason ?? "").trim();
   if (UNANCHORED.test(reason)) return "unanchored";
-  return CAUSE_OF_REASON[reason] ?? "other";
+  return CAUSE_OF_REASON[reason] ?? identityCause(reason) ?? "other";
 }
 
 export interface Explanation {
