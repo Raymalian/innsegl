@@ -3,8 +3,9 @@
 /*
  * A run, beside the list it was picked from: FE-177.
  *
- * Everything here is what the run's row already holds, set out with room,
- * plus the run's identity to copy and the way to its full page. It reads
+ * Everything here is what the run's row already holds, set out with room:
+ * its identity to copy, its moments in order (FE-181) and the way to its
+ * full page. It reads
  * nothing from the server and asserts no verification verdict: the list ran
  * no live check, and neither does this (doc 06 §8 anti-pattern 1).
  */
@@ -32,6 +33,9 @@ import {
   besideHeading,
   besideIdentity,
   mutedCell,
+  timeline,
+  timelineItem,
+  timelineWhen,
 } from "./styles";
 
 export interface RunBesideProps {
@@ -99,12 +103,6 @@ export function RunBeside({ run, onClose, now }: RunBesideProps) {
       <dl className={besideFacts}>
         <Fact label={labels.commits}>{strings.formats.commits(run.commits)}</Fact>
         <Fact label={labels.position}>{String(run.chain_position)}</Fact>
-        <Fact label={labels.started}>
-          <Moment at={run.registered_at} />
-        </Fact>
-        <Fact label={labels.lastSeen}>
-          <Moment at={run.last_event_at} ago={lastSeenAgo(run.last_event_at, at)} />
-        </Fact>
         <Fact label={labels.activeFor}>
           {activeFor(run.registered_at, run.last_event_at) ?? strings.labels.table.noTime}
         </Fact>
@@ -116,6 +114,8 @@ export function RunBeside({ run, onClose, now }: RunBesideProps) {
           )}
         </Fact>
       </dl>
+
+      <Timeline run={run} now={at} />
 
       <Link to={{ view: "run", runId: run.run_id }} className={besideAction}>
         {labels.fullRun}
@@ -139,15 +139,41 @@ function Fact({
   );
 }
 
-/** The exact UTC moment, or how long ago with the moment on hover. */
-function Moment({ at, ago }: { readonly at: string; readonly ago?: string }) {
-  const when = new Date(at);
-  if (at === "" || Number.isNaN(when.getTime())) {
-    return <span className={mutedCell}>{strings.labels.table.noTime}</span>;
-  }
+/**
+ * The run's moments, in the order they happen: FE-181.
+ *
+ * All four are members of the run's row (#256's evidence for its status), so
+ * nothing is read. A moment the row does not hold, or holds unreadably, is
+ * left out.
+ */
+function Timeline({ run, now }: { readonly run: RunSummary; readonly now: Date }) {
+  const labels = strings.labels.beside;
+  /* The newest record the reaper did not write, where the row says which. */
+  const lastRecorded = run.last_activity_at ?? run.last_event_at;
+  const moments = [
+    { label: labels.started, at: run.registered_at },
+    {
+      label: labels.lastRecorded,
+      at: lastRecorded,
+      ago: lastSeenAgo(lastRecorded, now).toLowerCase(),
+    },
+    { label: labels.withdrawn, at: run.withdrawn_at ?? "" },
+    { label: labels.restorableUntil, at: run.restorable_until ?? "" },
+  ]
+    .map((moment) => ({ ...moment, when: new Date(moment.at) }))
+    .filter((moment) => moment.at !== "" && !Number.isNaN(moment.when.getTime()));
+
   return (
-    <time dateTime={toDateTimeAttribute(when)} title={formatAbsoluteUtc(when)}>
-      {ago ?? formatAbsoluteUtc(when)}
-    </time>
+    <ol aria-label={labels.timeline} className={timeline}>
+      {moments.map((moment) => (
+        <li key={moment.label} className={timelineItem}>
+          <span data-moment="">{moment.label}</span>
+          <time dateTime={toDateTimeAttribute(moment.when)} className={timelineWhen}>
+            {formatAbsoluteUtc(moment.when)}
+            {moment.ago === undefined ? null : ` (${moment.ago})`}
+          </time>
+        </li>
+      ))}
+    </ol>
   );
 }

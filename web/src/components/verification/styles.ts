@@ -131,11 +131,9 @@ export const checkGrid = "grid list-none grid-cols-1 gap-0 p-0 md:grid-cols-3";
 export const checkRow = `${rule} flex min-w-0 flex-col gap-2 border-0 border-t p-4 md:border-t-0 md:border-l md:first:border-l-0`;
 /** What the check is called. Weight before size (doc 06 §5.2). */
 export const checkName = "font-medium leading-tight";
-/** The result word above it: small, uppercase, tracked open — the same
- * treatment a metric card's label and a table column header get, because it is
- * the same thing. The TONE comes from the check's own group. */
-export const checkResultLabel =
-  "inline-flex items-center gap-2 text-micro font-semibold uppercase tracking-label";
+/** The result word above it: small and set as written (FE-179). The TONE
+ * comes from the check's own group. */
+export const checkResultLabel = "inline-flex items-center gap-2 text-micro font-semibold";
 
 /* ── who the commit is attributed to ───────────────────────────────────────
  *
@@ -143,8 +141,7 @@ export const checkResultLabel =
  * in mono because it is verbatim material a reader compares (doc 06 P4), with
  * the run's own facts beside it and a link into the run. */
 export const attributionBlock = `${rule} flex flex-col gap-2 border-0 border-t bg-sunken p-panel`;
-export const attributionLabel =
-  "text-micro font-semibold uppercase tracking-label text-ink-muted";
+export const attributionLabel = "text-micro font-medium text-ink-secondary";
 export const attributionFacts = "flex flex-wrap gap-x-6 gap-y-2";
 export const attributionFactName = "text-ink-muted";
 

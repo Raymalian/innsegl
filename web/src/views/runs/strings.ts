@@ -58,9 +58,6 @@ export const strings = {
       region: "Filters",
       repo: "Repository",
       agentType: "Agent type",
-      status: "Status",
-      anyStatus: "Any status",
-      activeOrIdle: "Active or idle",
       from: "Registered from",
       to: "Registered to",
       search: "Search IDs and tasks",
@@ -85,6 +82,13 @@ export const strings = {
       openRun: "Open the run",
     },
 
+    /** FE-180: the list narrowed by status. */
+    tabs: {
+      region: "Status",
+      all: "All",
+      activeOrIdle: "Active or idle",
+    },
+
     /** FE-177: a run opened beside the list. */
     beside: {
       close: "Close",
@@ -92,10 +96,14 @@ export const strings = {
       identity: "Identity",
       commits: "Commits",
       position: "Ledger position",
-      started: "Started",
-      lastSeen: "Last seen",
       activeFor: "Active for",
       repos: "Repositories",
+      /** FE-181: the run's moments, in order. */
+      timeline: "Timeline",
+      started: "Started",
+      lastRecorded: "Last recorded",
+      withdrawn: "Credential withdrawn",
+      restorableUntil: "Can be restored until",
     },
 
     empty: {

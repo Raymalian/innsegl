@@ -186,9 +186,7 @@ export const strings = {
       count === 1
         ? "The 1 most recent run, newest first."
         : `The ${count} most recent runs, newest first.`,
-    /* doc 06 §5.4: sentence case, and a label carries no terminal punctuation.
-     * They are SET uppercase by the column-header style; the catalogue holds
-     * the words a translator reads, not their casing. */
+    /* doc 06 §5.4: sentence case, and a label carries no terminal punctuation. */
     columns: {
       status: "Status",
       run: "Run",

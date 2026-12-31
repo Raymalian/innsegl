@@ -182,3 +182,51 @@ async function problemOf(response: Response): Promise<string> {
   }
   return `${response.status} ${response.statusText}`.trim();
 }
+
+/** How many runs each status holds, across the whole ledger: FE-180. */
+export interface StatusCounts {
+  readonly working: number;
+  readonly idle: number;
+  readonly lapsed: number;
+  readonly abandoned: number;
+  readonly retired: number;
+}
+
+export type StatusCountsSource = (signal: AbortSignal) => Promise<StatusCounts>;
+
+/** The members of `GET /api/v1/overview` the counts are read from. */
+interface OverviewCounts {
+  readonly active_runs?: unknown;
+  readonly idle_runs?: unknown;
+  readonly lapsed_runs?: unknown;
+  readonly abandoned_runs?: unknown;
+  readonly retired_runs?: unknown;
+}
+
+const count = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error("the overview did not answer with run counts");
+  }
+  return value;
+};
+
+/** The overview's own counts. Idle runs are counted inside the active ones
+ * there, so Active here is what is left after them. */
+export const fetchStatusCounts: StatusCountsSource = async (signal) => {
+  const response = await fetch("/api/v1/overview", {
+    signal,
+    method: "GET",
+    cache: "no-store",
+    headers: { accept: "application/json" },
+  });
+  if (!response.ok) throw new Error(await problemOf(response));
+  const body = (await response.json()) as OverviewCounts;
+  const idle = body.idle_runs === undefined ? 0 : count(body.idle_runs);
+  return {
+    working: Math.max(0, count(body.active_runs) - idle),
+    idle,
+    lapsed: count(body.lapsed_runs),
+    abandoned: count(body.abandoned_runs),
+    retired: count(body.retired_runs),
+  };
+};

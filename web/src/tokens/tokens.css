@@ -366,9 +366,8 @@
    * compared by eye, which is most of what P4 is for. */
   --innsegl-font-variant-numeric-tabular: tabular-nums;
   --innsegl-letter-spacing-display: -0.01em;
-  /* The small uppercase label over a metric figure and above a table column.
-   * Uppercase at 12px closes up and stops being scannable; this is the one
-   * place the sheet opens tracking rather than tightening it. */
+  /* A small line set apart from the text under it, opened a little so it
+   * stays scannable at 12px. */
   --innsegl-letter-spacing-label: 0.07em;
 
   /* ═══════════════════════════════════════════════════════════════════════

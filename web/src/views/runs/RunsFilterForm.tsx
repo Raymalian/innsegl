@@ -6,6 +6,9 @@
  *   "Filters: repo, agent type, status, date range, free-text over IDs and
  *    tasks. Filters are URL-encoded so any filtered view is shareable."
  *
+ * The status is not in this form: it is picked in the tabs above the form
+ * (FE-180), which are links into the same address.
+ *
  * ── THE URL IS THE FILTER ──────────────────────────────────────────────────
  *
  * Submitting navigates. There is no filter state that outlives this form: the
@@ -42,15 +45,8 @@
 
 import { useState, type FormEvent } from "react";
 
-import {
-  RUN_STATUSES,
-  emptyRunsFilters,
-  type RunStatus,
-  type RunsFilters,
-} from "../../app/routes";
+import { emptyRunsFilters, type RunsFilters } from "../../app/routes";
 import { navigate } from "../../app/router";
-import { strings as common } from "../../components/common";
-
 import { runsLinkPath } from "./api";
 import { strings } from "./strings";
 import {
@@ -69,7 +65,6 @@ const ID = {
   repo: "runs-filter-repo",
   repoChoices: "runs-filter-repo-choices",
   agentType: "runs-filter-agent-type",
-  status: "runs-filter-status",
   from: "runs-filter-from",
   to: "runs-filter-to",
   search: "runs-filter-search",
@@ -93,15 +88,9 @@ export function endOfDay(day: string): string {
   return day === "" ? "" : `${day}T23:59:59Z`;
 }
 
-/** The Status control's choices. "working" and "idle" are the ledger's
- * active state split by the idle bound, matching the badges; "active" is
- * both, and is offered only when a link asked for it. */
-type StatusChoice = RunStatus | "working" | "idle" | "";
-
 interface Draft {
   repo: string;
   agentType: string;
-  status: StatusChoice;
   from: string;
   to: string;
   search: string;
@@ -111,33 +100,10 @@ function draftOf(filters: RunsFilters): Draft {
   return {
     repo: filters.repo,
     agentType: filters.agentType,
-    status: choiceOf(filters),
     from: dateInputOf(filters.from),
     to: dateInputOf(filters.to),
     search: filters.search,
   };
-}
-
-const isRunStatus = (value: string): value is RunStatus =>
-  (RUN_STATUSES as readonly string[]).includes(value);
-
-const isStatusChoice = (value: string): value is StatusChoice =>
-  value === "working" || value === "idle" || isRunStatus(value);
-
-function choiceOf(filters: RunsFilters): StatusChoice {
-  if (filters.status === "active" && filters.activity) return filters.activity;
-  return filters.status;
-}
-
-/** The status and activity parameters a choice asks the query API for. */
-function filtersOfChoice(choice: StatusChoice): Pick<RunsFilters, "status" | "activity"> {
-  switch (choice) {
-    case "working":
-    case "idle":
-      return { status: "active", activity: choice };
-    default:
-      return { status: choice, activity: "" };
-  }
 }
 
 export interface RunsFilterFormProps {
@@ -155,7 +121,9 @@ export function RunsFilterForm({ filters, repos = [] }: RunsFilterFormProps) {
       runsLinkPath({
         repo: draft.repo,
         agentType: draft.agentType,
-        ...filtersOfChoice(draft.status),
+        // The status is picked in the tabs above; applying keeps it.
+        status: filters.status,
+        activity: filters.activity ?? "",
         search: draft.search,
         from: startOfDay(draft.from),
         to: endOfDay(draft.to),
@@ -218,38 +186,6 @@ export function RunsFilterForm({ filters, repos = [] }: RunsFilterFormProps) {
               setDraft({ ...draft, agentType: event.target.value })
             }
           />
-        </div>
-
-        <div className={filterField}>
-          <label className={filterLabel} htmlFor={ID.status}>
-            {strings.labels.filters.status}
-          </label>
-          <select
-            id={ID.status}
-            name="status"
-            className={filterControl}
-            value={draft.status}
-            onChange={(event) =>
-              setDraft({
-                ...draft,
-                status: isStatusChoice(event.target.value)
-                  ? event.target.value
-                  : "",
-              })
-            }
-          >
-            <option value="">{strings.labels.filters.anyStatus}</option>
-            <option value="working">{common.status.active.label}</option>
-            <option value="idle">{common.idle.label}</option>
-            {draft.status === "active" && (
-              <option value="active">{strings.labels.filters.activeOrIdle}</option>
-            )}
-            {RUN_STATUSES.filter((status) => status !== "active").map((status) => (
-              <option key={status} value={status}>
-                {common.status[status].label}
-              </option>
-            ))}
-          </select>
         </div>
 
         <div className={filterField}>

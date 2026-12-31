@@ -42,7 +42,7 @@
  * request the table issues and the link a reader copies differ only in path.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RUNS_ENDPOINT, type RunPage } from "./api";
@@ -82,7 +82,10 @@ function controlValues(): Record<string, string> {
   return {
     repo: held(strings.labels.filters.repo),
     agentType: held(strings.labels.filters.agentType),
-    status: held(strings.labels.filters.status),
+    status:
+      screen
+        .getByRole("navigation", { name: strings.labels.tabs.region })
+        .querySelector("[aria-current] [data-tab-label]")?.textContent ?? "",
     from: held(strings.labels.filters.from),
     to: held(strings.labels.filters.to),
     search: held(strings.labels.filters.search),
@@ -91,14 +94,17 @@ function controlValues(): Record<string, string> {
 
 /** Fill in every filter the table offers and apply them. */
 function driveTheFilters(): void {
+  // The status first: it is a link above the form, and applying keeps it.
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: strings.labels.tabs.region })).getByRole("link", {
+      name: /^Retired/,
+    }),
+  );
   fireEvent.change(screen.getByLabelText(strings.labels.filters.repo), {
     target: { value: "innsegl.dev/core" },
   });
   fireEvent.change(screen.getByLabelText(strings.labels.filters.agentType), {
     target: { value: "fix-ci" },
-  });
-  fireEvent.change(screen.getByLabelText(strings.labels.filters.status), {
-    target: { value: "retired" },
   });
   fireEvent.change(screen.getByLabelText(strings.labels.filters.from), {
     target: { value: "2026-08-01" },
@@ -168,7 +174,7 @@ describe("FE-010 the runs table's state lives in the URL", () => {
     expect(controlValues()).toEqual({
       repo: "innsegl.dev/core",
       agentType: "fix-ci",
-      status: "retired",
+      status: "Retired",
       from: "2026-08-01",
       to: "2026-08-31",
       search: "task-1481",
@@ -192,7 +198,7 @@ describe("FE-010 the runs table's state lives in the URL", () => {
     expect(one.requests).not.toEqual(two.requests);
     expect(controlValues()).toMatchObject({
       repo: "innsegl.dev/docs",
-      status: "active",
+      status: "Active or idle",
     });
   });
 
@@ -209,46 +215,5 @@ describe("FE-010 the runs table's state lives in the URL", () => {
     expect(issued.slice(RUNS_ENDPOINT.length)).toBe(link.slice(RUNS_PATH.length));
     // And the address bar was not quietly rewritten to make that true.
     expect(here()).toBe(link);
-  });
-});
-
-/*
- * The Status filter matches the badges: Active is a run working now, Idle is
- * an active run that has recorded nothing for the idle bound. Both are the
- * ledger's active state split by the query API's `activity` parameter.
- */
-describe("the status filter splits active runs into Active and Idle", () => {
-  it("asks for working runs when Active is chosen", async () => {
-    const { requests, source } = recordingSource();
-    render(<RunsView source={source} />);
-    await screen.findByRole("table");
-    fireEvent.change(screen.getByLabelText(strings.labels.filters.status), { target: { value: "working" } });
-    fireEvent.click(screen.getByRole("button", { name: strings.labels.filters.apply }));
-    await waitFor(() => expect(here()).not.toBe(RUNS_PATH));
-    const q = new URL(here(), "http://dashboard.invalid").searchParams;
-    expect(q.get("status")).toBe("active");
-    expect(q.get("activity")).toBe("working");
-    await waitFor(() => expect(requests.at(-1)).toContain("activity=working"));
-  });
-
-  it("asks for idle runs when Idle is chosen", async () => {
-    const { source } = recordingSource();
-    render(<RunsView source={source} />);
-    await screen.findByRole("table");
-    fireEvent.change(screen.getByLabelText(strings.labels.filters.status), { target: { value: "idle" } });
-    fireEvent.click(screen.getByRole("button", { name: strings.labels.filters.apply }));
-    await waitFor(() => expect(here()).not.toBe(RUNS_PATH));
-    const q = new URL(here(), "http://dashboard.invalid").searchParams;
-    expect(q.get("status")).toBe("active");
-    expect(q.get("activity")).toBe("idle");
-  });
-
-  it("reads a link that names only the active state as active or idle", async () => {
-    window.history.replaceState(null, "", "/runs?status=active");
-    const { source } = recordingSource();
-    render(<RunsView source={source} />);
-    await screen.findByRole("table");
-    const select = screen.getByLabelText<HTMLSelectElement>(strings.labels.filters.status);
-    expect(select.selectedOptions[0]?.textContent).toBe(strings.labels.filters.activeOrIdle);
   });
 });
