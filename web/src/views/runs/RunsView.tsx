@@ -59,16 +59,20 @@ import { emptyRunsFilters, type Route, type RunsFilters } from "../../app/routes
 
 import {
   fetchRuns,
+  fetchStatusCounts,
   runsLinkPath,
   runsRequestPath,
   type RunPage,
   type RunsSource,
+  type StatusCounts,
+  type StatusCountsSource,
 } from "./api";
 import type { RunProofSource } from "./proofs";
 import { RunBeside } from "./RunBeside";
 import { RunsFilterForm } from "./RunsFilterForm";
 import { RunsPager } from "./RunsPager";
 import { RunsTable } from "./RunsTable";
+import { StatusTabs } from "./StatusTabs";
 import { strings } from "./strings";
 import { heading, note, split, splitList, view } from "./styles";
 
@@ -87,6 +91,9 @@ export interface RunsViewProps {
    * would re-read on every parent render. The default is `fetchRuns`, which
    * is a module constant. */
   readonly source?: RunsSource;
+  /** Where the per-status counts come from (FE-180). Referentially stable,
+   * like `source`. A failed read leaves the tabs without figures. */
+  readonly counts?: StatusCountsSource;
   /** Verifications a caller already holds. This view fetches none — see
    * proofs.ts for why, and for why a retained one has to say so. */
   readonly proofs?: RunProofSource;
@@ -98,6 +105,7 @@ export interface RunsViewProps {
 export function RunsView({
   route: given,
   source = fetchRuns,
+  counts = fetchStatusCounts,
   proofs,
   degraded = false,
 }: RunsViewProps) {
@@ -146,6 +154,27 @@ export function RunsView({
     };
   }, [attempt, request, source]);
 
+  /* The counts are read beside the page, never before it: the list does not
+   * wait for them, and they are read again with each page so the figures and
+   * the rows are of an age. */
+  const [statusCounts, setStatusCounts] = useState<StatusCounts>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let listening = true;
+    counts(controller.signal).then(
+      (read) => {
+        if (listening) setStatusCounts(read);
+      },
+      () => {
+        if (listening) setStatusCounts(undefined);
+      },
+    );
+    return () => {
+      listening = false;
+      controller.abort();
+    };
+  }, [attempt, counts, request]);
+
   /* The rule this file exists for. A result for any other request is not
    * rendered, however recent it is. */
   const shown: Result =
@@ -159,6 +188,7 @@ export function RunsView({
       <section className={view}>
         <h1 className={heading}>{strings.labels.view.heading}</h1>
         <StalenessIndicator />
+        <StatusTabs filters={filters} counts={statusCounts} />
         <RunsFilterForm key={link} filters={filters} repos={[...seenRepos.current].sort()} />
         <p data-testid="runs-note" className={note}>
           {strings.sentences.list.noLiveVerification}
@@ -271,3 +301,5 @@ function Listed({
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export type { StatusCounts } from "./api";

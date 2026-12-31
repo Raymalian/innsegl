@@ -134,3 +134,14 @@ export const besideOpener = `inline-flex min-h-[2rem] min-w-[2rem] shrink-0 item
 export const openRow = "bg-accent-surface";
 /** The task link and the row's control, on one line. */
 export const taskWithOpener = "inline-flex items-center gap-1 whitespace-nowrap";
+
+/* FE-180: the list narrowed by status. */
+export const statusTabs = "flex flex-wrap gap-2";
+export const statusTab = `inline-flex min-h-[2.25rem] items-center gap-2 rounded-pill bg-surface px-3 text-body text-ink-secondary border-line border-solid hover:bg-hover aria-[current]:bg-accent-surface aria-[current]:font-medium aria-[current]:text-accent aria-[current]:border-accent-line ${hairlineWidth} ${focusRing}`;
+export const statusTabCount =
+  "text-micro [font-variant-numeric:var(--innsegl-font-variant-numeric-tabular)]";
+
+/* FE-181: the run's moments, in order, down a rule. */
+export const timeline = `flex flex-col gap-3 list-none p-0 pl-4 border-line-strong border-solid border-0 border-l-[length:var(--innsegl-border-width-hairline)]`;
+export const timelineItem = "flex flex-col gap-0.5";
+export const timelineWhen = "text-micro text-ink-muted [font-variant-numeric:var(--innsegl-font-variant-numeric-tabular)]";

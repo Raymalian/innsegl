@@ -103,14 +103,11 @@ export const statusWithdrawn =
  * independently still drift: one keeps the tracking, the other drops it, and a
  * reader two clicks apart is looking at two products.
  *
- * Uppercase and tracked open rather than merely small: at `text-micro` a label
- * set in sentence case is hard to tell from the value beneath it, and the
- * distinction between the two is the whole job. Muted rather than secondary
- * because muted is the pair contrast-pairs.txt asserts against both the panel
- * and the sunken ground.
+ * Set as written (FE-179): the catalogue holds every label in sentence case
+ * and the style leaves it so. Size and a quieter ink tell a label from the
+ * value beneath it; capitals are not needed for that.
  */
-export const labelText =
-  "text-micro font-semibold uppercase tracking-label text-ink-muted";
+export const labelText = "text-micro font-medium text-ink-secondary";
 
 /**
  * A strip of facts: one outlined panel, its cells divided by hairlines.
@@ -185,10 +182,9 @@ export const table = "w-full border-collapse text-body text-ink";
 /** The table's accessible name. Visible, because doc 06 §6.2 wants the counts
  * a caption carries in front of the eye as well as in the tree. */
 export const tableCaption = "px-cell-x py-cell-y text-left text-micro text-ink-muted";
-/** Small, uppercase, tracked open, on the sunken ground: a column name is a
- * label about the data and not part of it, and the step in ground is what
- * doc 06 §5.4 means by "background steps for structure". Muted rather than
- * secondary because muted-on-sunken is the pair contrast-pairs.txt asserts. */
+/** Small, on the sunken ground: a column name is a label about the data and
+ * not part of it, and the step in ground is what doc 06 §5.4 means by
+ * "background steps for structure". */
 export const columnHeader = `${labelText} bg-sunken px-cell-x py-cell-y text-left align-bottom border-line border-solid ${hairlineBottom}`;
 export const cell = `px-cell-x py-cell-y align-top border-line border-solid ${hairlineBottom}`;
 /** A row header is a heading in the accessibility tree, not in the type scale:

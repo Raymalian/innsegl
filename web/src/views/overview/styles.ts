@@ -47,9 +47,6 @@ export const prose = "max-w-prose leading-prose text-ink-secondary";
 export const summaryGrid = "grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]";
 export const cardGrid = "grid gap-4 sm:grid-cols-2";
 export const cardBase = "flex flex-col gap-1 rounded-md px-5 py-4";
-/** Small, uppercase, tracked open — the same treatment a table column header
- * gets, because it is the same thing: a name for the value under it, and not
- * part of the value. Never the serif: doc 06 §5.2 keeps the serif off labels. */
 /** FE-175: a card's label is plain words at reading size. */
 export const cardLabel = "text-body font-medium";
 /** FE-175: a boxed section of the page, with room inside. */

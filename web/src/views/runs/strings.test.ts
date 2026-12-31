@@ -82,9 +82,11 @@ describe("FE-056 the catalogue is complete and reachable", () => {
   });
 
   it("offers a control for each of doc 06 §3.2's five filters", () => {
-    for (const filter of ["repo", "agentType", "status", "from", "to", "search"]) {
+    for (const filter of ["repo", "agentType", "from", "to", "search"]) {
       expect(Object.keys(strings.labels.filters)).toContain(filter);
     }
+    // The status is the fifth: links above the form (FE-180).
+    expect(strings.labels.tabs.region).toBe("Status");
   });
 });
 

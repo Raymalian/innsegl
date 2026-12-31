@@ -64,12 +64,8 @@ export const statusPill = `${badgeBase} ${hairline} gap-2 px-3 py-1 text-micro $
 
 export const factGrid = "grid grid-cols-2 gap-3 md:grid-cols-4";
 export const factCard = `${hairline} flex flex-col gap-1 rounded-md bg-surface border-line p-3`;
-/* Sentence case, not the shared `labelText`'s uppercase/tracked treatment —
- * the mockup's own fact-card labels ("Identity", "Repository · branch") are
- * plain sentence case, which this page follows over the rest of the
- * product's table/column-header convention (doc06 §5.4 says sentence case
- * "everywhere", and the approved mockup is the one place that reading and
- * `labelText`'s established uppercase disagree). */
+/* Sentence case, as doc 06 §5.4 asks everywhere and the mockup's own
+ * fact-card labels ("Identity", "Repository · branch") show. */
 export const factLabel = `text-micro ${mutedText}`;
 export const factValue = "mt-1 text-body text-ink";
 /* The identity card's chip at the mockup's 12px, so the SPIFFE ID sits on

@@ -95,10 +95,11 @@ describe("RM-331 the runs view", () => {
     ]);
   });
 
-  it("keeps status a select", async () => {
+  it("picks the status from links above the form, not a control in it (FE-180)", async () => {
     render(<RunsView source={source(runPage())} />);
     await screen.findByRole("table");
-    expect(screen.getByLabelText("Status").tagName).toBe("SELECT");
+    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Status" })).toBeInTheDocument();
   });
 
   it("pages plainly: 'Next 200 runs', and no talk of cursors", async () => {
