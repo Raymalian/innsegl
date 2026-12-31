@@ -24,8 +24,22 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
+
+// HoldUnansweredWhile sets the question RecordUnanswered asks of each run
+// before it records one of its calls: GW-023. A tool_call is the run's own
+// activity, and activity newer than a withdrawal makes a run active again
+// (ADR-0052). A call recorded late for a run whose credential was withdrawn
+// in the meantime would bring that run back with no agent behind it. While
+// `held` says so, the run's calls stay stored and are not recorded. A state
+// that cannot be read holds too, and is reported.
+func (r *ToolCallRecorder) HoldUnansweredWhile(held func(ctx context.Context, runID string) (bool, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdUnanswered = held
+}
 
 // RecordUnanswered records every call observed before `before` that has not
 // been recorded, and returns how many it recorded. A call it could not
@@ -37,19 +51,50 @@ func (r *ToolCallRecorder) RecordUnanswered(ctx context.Context, before time.Tim
 	}
 	var due []waiting
 	r.mu.Lock()
+	hold := r.holdUnanswered
 	for key, call := range r.pending {
 		if call.recorded || !call.observedAt.Before(before) {
 			continue
 		}
 		due = append(due, waiting{key: key, call: call})
-		delete(r.pending, key)
-		r.order = removePendingKey(r.order, key)
 	}
 	r.mu.Unlock()
 
-	recorded := 0
 	var failures []error
+	// One answer per run and pass: a run's calls are held or not together.
+	answers := map[string]bool{}
+	heldNow := func(runID string) bool {
+		if hold == nil {
+			return false
+		}
+		if answer, asked := answers[runID]; asked {
+			return answer
+		}
+		answer, err := hold(ctx, runID)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("gateway: run %q: %w", runID, err))
+			answer = true
+		}
+		answers[runID] = answer
+		return answer
+	}
+
+	recorded := 0
 	for _, w := range due {
+		if heldNow(w.key.runID) {
+			continue
+		}
+		// Taken out only now, and only if its result has not just arrived.
+		r.mu.Lock()
+		_, still := r.pending[w.key]
+		if still {
+			delete(r.pending, w.key)
+			r.order = removePendingKey(r.order, w.key)
+		}
+		r.mu.Unlock()
+		if !still {
+			continue
+		}
 		w.call.unanswered = true
 		//nolint:contextcheck // a recording runs on its own bounded clock, as every other recording does
 		err := r.recordAsync(w.key.runID, w.key.toolUseID, w.call, nil, "", false)
@@ -81,6 +126,9 @@ func (r *ToolCallRecorder) RecordUnanswered(ctx context.Context, before time.Tim
 		if ctx.Err() != nil {
 			failures = append(failures, ctx.Err())
 			break
+		}
+		if heldNow(state.RunID) {
+			continue
 		}
 		call := state.pending()
 		call.unanswered = true

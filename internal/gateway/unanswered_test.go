@@ -296,3 +296,79 @@ func TestGW022APassStopsWhenTheGatewayIsClosing(t *testing.T) {
 		t.Errorf("a closing gateway still recorded")
 	}
 }
+
+// GW-023 (PROPOSED for doc 07): a late record must not bring a run back.
+//
+// A tool_call is the run's own activity, and activity newer than a withdrawal
+// makes the run active again (ADR-0052). A call recorded a day late for a run
+// whose credential was withdrawn in the meantime did exactly that: the run
+// showed as active with no agent behind it, and the identity check then
+// reported its missing entry. Such a call is held, stored, until the run is
+// active again or has ended.
+func TestGW023ACallOfAWithdrawnRunIsHeldNotRecorded(t *testing.T) {
+	for _, withStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending set", true: "call store"}[withStore], func(t *testing.T) {
+			calls := &fakeRecordCalls{}
+			cfg := ToolCallRecorderConfig{record: calls.fn}
+			if withStore {
+				store, err := NewCallStateStore(filepath.Join(t.TempDir(), "states"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.CallStates = store
+			}
+			rec := NewToolCallRecorder(cfg)
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw023-withdrawn"), recToolUse("toolu_held", "Bash", `{"command":"held"}`))
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw023-active"), recToolUse("toolu_free", "Bash", `{"command":"free"}`))
+			if withStore {
+				// A restart: only the store holds them.
+				rec = NewToolCallRecorder(cfg)
+			}
+
+			withdrawn := true
+			asked := 0
+			rec.HoldUnansweredWhile(func(_ context.Context, runID string) (bool, error) {
+				asked++
+				return withdrawn && runID == "run-gw023-withdrawn", nil
+			})
+
+			n, err := rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+			if err != nil || n != 1 {
+				t.Fatalf("recorded %d, err %v; want only the active run's call", n, err)
+			}
+			got := calls.snapshot()
+			if len(got) != 1 || got[0].RunID != "run-gw023-active" {
+				t.Fatalf("recorded %+v, want the active run's call alone", got)
+			}
+			if asked == 0 {
+				t.Fatal("the run's state was never asked")
+			}
+
+			// The run is active again, or has ended: its call is recorded.
+			withdrawn = false
+			n, err = rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+			if err != nil || n != 1 {
+				t.Fatalf("once the hold is over: recorded %d, err %v; want 1, nil", n, err)
+			}
+			if got := calls.snapshot(); len(got) != 2 || got[1].RunID != "run-gw023-withdrawn" {
+				t.Fatalf("recorded %+v, want the held call second", got)
+			}
+		})
+	}
+}
+
+func TestGW023ARunWhoseStateCannotBeReadIsHeldAndSaidSo(t *testing.T) {
+	calls := &fakeRecordCalls{}
+	rec := NewToolCallRecorder(ToolCallRecorderConfig{record: calls.fn})
+	rec.OnToolUseContext(WithRunID(context.Background(), recTestRunID), recToolUse("toolu_unknown", "Bash", `{}`))
+	rec.HoldUnansweredWhile(func(context.Context, string) (bool, error) {
+		return false, errors.New("the chain is away")
+	})
+	n, err := rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+	if n != 0 || err == nil || !strings.Contains(err.Error(), "the chain is away") {
+		t.Fatalf("recorded %d, err %v; want 0 and the read failure", n, err)
+	}
+	if rec.PendingCount() != 1 || len(calls.snapshot()) != 0 {
+		t.Errorf("a call was recorded or dropped for a run whose state is unknown")
+	}
+}

@@ -220,6 +220,10 @@ type ToolCallRecorderConfig struct {
 // (HandleResults, fed from ToolCallRecordGuard.Check), recording one
 // `tool_call` per NEW pair. Safe for concurrent use.
 type ToolCallRecorder struct {
+	// holdUnanswered is asked, per run, before RecordUnanswered records one
+	// of its calls (unanswered.go, GW-023). Nil holds nothing. Guarded by mu.
+	holdUnanswered func(ctx context.Context, runID string) (bool, error)
+
 	// work counts the detached recordings and baseline snapshots still
 	// running, for Drain. Guarded by workMu; idle is closed when it is 0.
 	workMu sync.Mutex

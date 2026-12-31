@@ -11,7 +11,9 @@ path. It runs inside the one innsegl process (ADR-0060).
 A tool call is recorded when its result arrives. A call whose result has
 not arrived after 24 hours is recorded without one (ADR-0104). The gateway
 checks for such calls when it starts and every 10 minutes, and logs
-`recorded tool calls whose result never came` with the count.
+`recorded tool calls whose result never came` with the count. A call of a
+run whose credential was withdrawn is held until the run is active again or
+has ended, because a late record would otherwise bring the run back.
 
 The gateway and the commit hook are how agents are recorded and how their
 commits are signed. The MCP wire surface is deprecated (ADR-0077): it is
@@ -133,7 +135,7 @@ As a companion of `serve`, a failure here ends the process with `serve`'s codes.
   (TLS-007 to TLS-009), `internal/client/coretrust_test.go` (TLS-010)
 - `cmd/innsegl/exposure_test.go` (GW-015), `enrol_test.go` (GW-016 to GW-019)
 - `internal/gateway/unrouted_test.go`, `cmd/innsegl/coreunrouted_test.go` (GW-020)
-- `internal/gateway/unanswered_test.go`, `cmd/innsegl/unanswered_test.go` (GW-022)
+- `internal/gateway/unanswered_test.go`, `cmd/innsegl/unanswered_test.go` (GW-022, GW-023)
 - `internal/mcp/gateway_test.go`, `gatewayrecord_test.go` (GID-001 to GID-004, GREC)
 - `test/deploy/gatewaypublish_test.go`, `bindaddress_test.go` (GW-005),
   `gatewaydrain_test.go`
