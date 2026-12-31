@@ -58,7 +58,8 @@ export const heading = "inline-flex items-center gap-2 text-heading font-semibol
 export const summary = `leading-prose ${secondaryText}`;
 export const facts = `${hairline} flex flex-col rounded-md border-line bg-surface`;
 export const factRow = `${hairline} flex flex-col gap-1 border-0 border-t border-line px-4 py-3 first:border-t-0 sm:flex-row sm:gap-4`;
-export const factTerm = "w-full shrink-0 text-micro font-semibold uppercase tracking-label text-ink-muted sm:w-[10rem]";
+/** FE-178: a row's label is plain words at reading size. */
+export const factTerm = "w-full shrink-0 text-body text-ink-secondary sm:w-[10rem]";
 export const factValue = "min-w-0 text-body text-ink [overflow-wrap:anywhere]";
 export const evidence = "flex flex-col gap-2";
 export const evidenceHeading = "text-prose font-semibold text-ink";

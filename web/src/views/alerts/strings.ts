@@ -218,6 +218,13 @@ export const strings = {
     resolvedReason: (reason: string) => `Reason given: ${reason}`,
     recordedLabel: "Recorded",
     runLabel: "Run",
+    /* FE-178: where the alert happened, read from the run it names. */
+    repoLabel: "Repository",
+    agentLabel: "Agent",
+    taskLabel: "Task",
+    noRepos: "None recorded for this run",
+    runPending: "Reading the run",
+    runUnread: "Could not be read",
     noRun: "None. This alert concerns the ledger, not one run.",
     claimLabel: "Ledger claim",
     reasonLabel: "Reason",

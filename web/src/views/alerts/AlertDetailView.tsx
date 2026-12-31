@@ -14,11 +14,54 @@ import { ErrorState } from "../../components/common/ErrorState";
 import { LoadingState } from "../../components/common/LoadingState";
 import { StalenessIndicator } from "../../components/common/StalenessIndicator";
 import { DEFAULT_API_BASE } from "../overview/data";
-import { AlertDetail } from "./AlertDetail";
+import { useEffect, useState } from "react";
+
+import type { RunSummary } from "../overview/types";
+import { AlertDetail, type AlertRun } from "./AlertDetail";
 import { useAlert } from "./data";
 import { strings } from "./strings";
 
+/** How the run an alert names is read: FE-178. Injected so a test never
+ * touches the network. */
+export type FetchAlertRun = (runId: string, signal: AbortSignal) => Promise<RunSummary>;
+
+const fetchAlertRun: FetchAlertRun = async (runId, signal) => {
+  const response = await fetch(`/api/v1/runs/${encodeURIComponent(runId)}`, {
+    signal,
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw new Error(`${response.status}`);
+  return (await response.json()) as RunSummary;
+};
+
+/** The run the alert names. Its own read, beside the alert's: the alert is
+ * shown at once, and a run that cannot be read is said so, not hidden. */
+function useAlertRun(runId: string, read: FetchAlertRun): AlertRun | undefined {
+  const [result, setResult] = useState<{ readonly of: string; readonly run: AlertRun }>();
+  useEffect(() => {
+    if (runId === "") return;
+    const controller = new AbortController();
+    read(runId, controller.signal).then(
+      (run) => {
+        if (controller.signal.aborted) return;
+        const whole =
+          typeof run?.agent_type === "string" &&
+          typeof run.task_ref === "string" &&
+          Array.isArray(run.repos);
+        setResult({ of: runId, run: whole ? { state: "read", run } : { state: "failed" } });
+      },
+      () => {
+        if (!controller.signal.aborted) setResult({ of: runId, run: { state: "failed" } });
+      },
+    );
+    return () => controller.abort();
+  }, [runId, read]);
+  if (runId === "") return undefined;
+  return result?.of === runId ? result.run : { state: "pending" };
+}
+
 export interface AlertDetailViewProps extends ViewProps {
+  readonly fetchRun?: FetchAlertRun;
   readonly apiBase?: string;
   readonly now?: Date;
 }
@@ -27,9 +70,11 @@ export function AlertDetailView({
   route,
   apiBase = DEFAULT_API_BASE,
   now,
+  fetchRun = fetchAlertRun,
 }: AlertDetailViewProps) {
   const eventId = route.view === "alert" ? route.eventId : "";
   const resource = useAlert(apiBase, eventId);
+  const run = useAlertRun(resource.alert?.run_id ?? "", fetchRun);
 
   switch (resource.status) {
     case "loading":
@@ -56,6 +101,7 @@ export function AlertDetailView({
             alert={resource.alert!}
             apiBase={apiBase}
             onResolved={resource.reload}
+            {...(run === undefined ? {} : { run })}
             {...(now === undefined ? {} : { now })}
           />
         </>
