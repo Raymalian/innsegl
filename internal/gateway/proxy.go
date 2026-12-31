@@ -131,6 +131,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// GW-025, #737: the request's body is forwarded while it is read, and
+	// the upstream may reply before the forward has finished with it. By
+	// default net/http closes an HTTP/1 request's body as the reply's first
+	// bytes go out. The forward's next read then fails, the transport
+	// closes the upstream connection for it, and the rest of the reply is
+	// lost. Full duplex leaves the body alone. HTTP/2 is duplex already and
+	// reports that it has nothing to enable, which is why the error is not
+	// one.
+	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+		_ = err // HTTP/2, or a writer with no connection under it: nothing to enable.
+	}
+
 	outReq, err := p.buildRequest(r)
 	if err != nil {
 		writeGatewayError(w, http.StatusBadGateway,
