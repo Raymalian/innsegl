@@ -126,6 +126,7 @@ maintainer ask "why is it like this?"
 | [0101](0101-an-update-admits-a-dependency-update-the-hosting-platform-signed.md) | An update admits a dependency update the hosting platform signed | accepted | 2026-12-29 |
 | [0102](0102-the-installer-hardens-the-core-host.md) | The installer hardens the core host | accepted | 2026-12-30 |
 | [0103](0103-the-runs-table-reads-a-stored-fold-of-the-chain.md) | The runs table reads a stored fold of the chain | accepted | 2026-12-30 |
+| [0104](0104-a-tool-call-whose-result-never-comes-is-recorded-without-one.md) | A tool call whose result never comes is recorded without one | accepted | 2026-12-31 |
 
 ## Open items
 

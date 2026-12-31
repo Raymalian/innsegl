@@ -712,6 +712,9 @@ type runningGateway struct {
 	// the ledger and the body store, and those are closed by closers. Nil
 	// when no recorder is wired.
 	drainRecordings func()
+	// recordUnanswered records the tool calls whose result never came
+	// (GW-022, unanswered.go). Nil when this gateway records no tool calls.
+	recordUnanswered func(context.Context, time.Time) (int, error)
 
 	// closers release every resource openGateway opened beyond the
 	// listener (the mapping store's pool, the ledger connection, the
@@ -737,6 +740,9 @@ func (g *runningGateway) Addr() string { return g.ln.Addr().String() }
 func (g *runningGateway) Serve(ctx context.Context) error {
 	if g.backstop != nil {
 		go g.runBackstop(ctx)
+	}
+	if g.recordUnanswered != nil {
+		go keepUnansweredCallsRecorded(ctx, g.recordUnanswered, unansweredEvery, unansweredAfter, g.log)
 	}
 	if g.dashboardCert != nil {
 		go g.dashboardCert.run(ctx)
@@ -1587,6 +1593,7 @@ func openIdentityStack(
 		recorderConfig.CallStates = states
 	}
 	toolCallRecorder := gateway.NewToolCallRecorder(recorderConfig)
+	running.recordUnanswered = toolCallRecorder.RecordUnanswered
 	// The listener has stopped by the time Close runs, so nothing new is
 	// started while this waits.
 	//nolint:contextcheck // runs as the gateway closes, when the context it was opened with is already done

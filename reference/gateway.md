@@ -8,6 +8,11 @@ witnesses, instead of trusting a harness's own hooks (ADR-0057). It also
 registers and ends runs from that traffic (ADR-0058) and serves the commit
 path. It runs inside the one innsegl process (ADR-0060).
 
+A tool call is recorded when its result arrives. A call whose result has
+not arrived after 24 hours is recorded without one (ADR-0104). The gateway
+checks for such calls when it starts and every 10 minutes, and logs
+`recorded tool calls whose result never came` with the count.
+
 The gateway and the commit hook are how agents are recorded and how their
 commits are signed. The MCP wire surface is deprecated (ADR-0077): it is
 still served, and removed at the next major release.
@@ -128,6 +133,7 @@ As a companion of `serve`, a failure here ends the process with `serve`'s codes.
   (TLS-007 to TLS-009), `internal/client/coretrust_test.go` (TLS-010)
 - `cmd/innsegl/exposure_test.go` (GW-015), `enrol_test.go` (GW-016 to GW-019)
 - `internal/gateway/unrouted_test.go`, `cmd/innsegl/coreunrouted_test.go` (GW-020)
+- `internal/gateway/unanswered_test.go`, `cmd/innsegl/unanswered_test.go` (GW-022)
 - `internal/mcp/gateway_test.go`, `gatewayrecord_test.go` (GID-001 to GID-004, GREC)
 - `test/deploy/gatewaypublish_test.go`, `bindaddress_test.go` (GW-005),
   `gatewaydrain_test.go`
@@ -143,6 +149,7 @@ As a companion of `serve`, a failure here ends the process with `serve`'s codes.
 - [ADR-0081](../docs/adr/0081-the-core-can-serve-a-publicly-trusted-server-certificate-obtained-through-acme-dns-01.md) a public server certificate through ACME DNS-01
 - [ADR-0069](../docs/adr/0069-claude-code-reaches-the-client-as-its-https-proxy.md) the client as proxy
 - [ADR-0077](../docs/adr/0077-the-mcp-wire-surface-is-deprecated.md) the MCP wire surface is deprecated
+- [ADR-0104](../docs/adr/0104-a-tool-call-whose-result-never-comes-is-recorded-without-one.md) a call with no result is still recorded
 
 ## Runbooks
 

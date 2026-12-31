@@ -95,6 +95,13 @@ const DefaultWitnessWindow = 30 * time.Minute
 // §4) of an event in an append-only chain.
 const reasonNoTelemetryWitness = "the harness's own OTLP telemetry recorded no tool_result for this tool call"
 
+// reasonResultNotRecorded is the `reason` for the opposite case: GW-022,
+// ADR-0104. The gateway recorded the call with no result (it was never
+// answered on the wire, or left the bounded pending set first), and the
+// harness's telemetry reports a tool_result for it. The result exists and
+// the ledger does not hold it.
+const reasonResultNotRecorded = "the harness's own OTLP telemetry recorded a tool_result for this tool call, and the gateway recorded it without one"
+
 // ---------------------------------------------------------------------------
 // Findings.
 // ---------------------------------------------------------------------------
@@ -112,6 +119,10 @@ const (
 	// tool_use_id the gateway never relayed. Reported, never appended — see
 	// this file's own package doc comment.
 	WitnessOrphanTelemetry WitnessFindingKind = "orphan_telemetry"
+	// WitnessUnrecordedResult: the gateway recorded this tool_call with no
+	// result, and telemetry reports one. Appended as a
+	// `ledger_drift_detected` (GW-022, ADR-0104).
+	WitnessUnrecordedResult WitnessFindingKind = "unrecorded_result"
 )
 
 // WitnessFinding is one verdict, and the operator-visible half of this pass.
@@ -179,6 +190,13 @@ type WitnessReport struct {
 	// skipped before it is re-judged, exactly commitwatch.go's own
 	// convention.
 	Missing int
+	// Unanswered is how many Checked calls the gateway recorded with no
+	// result and telemetry has no result for either: the two agree, and it
+	// is never a finding (GW-022, ADR-0104).
+	Unanswered int
+	// ResultUnrecorded is how many NEW WitnessUnrecordedResult findings
+	// this cycle produced.
+	ResultUnrecorded int
 	// Orphaned is how many WitnessOrphanTelemetry findings this cycle
 	// reported — including ones reported in an earlier cycle too; this
 	// direction cannot be deduped against the chain (this file's own
@@ -469,6 +487,8 @@ func (r *Reconciler) checkWitness(ctx context.Context, view *ledgerView) Witness
 		tool      string
 		matched   bool
 		blocked   bool // the harness refused it itself; no telemetry is expected
+		// unanswered: the gateway recorded it with no result (GW-022).
+		unanswered bool
 	}
 	var read []readCall
 	runSince := map[string]time.Time{}
@@ -496,7 +516,7 @@ func (r *Reconciler) checkWitness(ctx context.Context, view *ledgerView) Witness
 		relayed[body.ToolUseID] = struct{}{}
 		runSeen[call.runID] = true
 		rc := readCall{call: call, toolUseID: body.ToolUseID, tool: body.Tool,
-			blocked: body.harnessBlocked()}
+			blocked: body.harnessBlocked(), unanswered: !body.ResultObserved}
 		if telemetryExists(cfg.LogDir, body.ToolUseID) {
 			rc.matched = true
 			report.Matched++
@@ -516,6 +536,33 @@ func (r *Reconciler) checkWitness(ctx context.Context, view *ledgerView) Witness
 	// export telemetry, made at or after the first call it corroborated.
 	for _, rc := range read {
 		call := rc.call
+		if rc.unanswered {
+			// GW-022, ADR-0104. No result on either side is agreement. A
+			// result in telemetry alone is one the ledger does not hold.
+			if !rc.matched {
+				report.Unanswered++
+				continue
+			}
+			if _, already := view.drift.subjects[call.eventID]; already {
+				continue
+			}
+			report.ResultUnrecorded++
+			r.appendWitnessAlert(ctx, &report, WitnessFinding{
+				Kind:            WitnessUnrecordedResult,
+				ToolCallEventID: call.eventID,
+				ToolUseID:       rc.toolUseID,
+				RunID:           call.runID,
+				SPIFFEID:        call.spiffeID,
+				ToolName:        rc.tool,
+				Reason:          reasonResultNotRecorded,
+				Detail: fmt.Sprintf(
+					"tool_call %s (tool_use_id %s) was recorded by the gateway with no result, "+
+						"and a telemetry record for it exists: the harness reported a result "+
+						"the ledger does not hold",
+					call.eventID, rc.toolUseID),
+			})
+			continue
+		}
 		if rc.matched || rc.blocked {
 			continue
 		}

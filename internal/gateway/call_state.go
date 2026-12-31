@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,7 +26,19 @@ import (
 type CallStateStore struct {
 	root string
 	mu   sync.Mutex
+	// settled is, per run directory, the modification time it had when every
+	// observation in it was found recorded: unrecorded skips it until that
+	// time changes, so a pass does not read every observation ever stored.
+	settled map[string]time.Time
 }
+
+const (
+	callStatePrefix = ".gateway-call-"
+	callStateSuffix = ".state"
+	// A directory changed this recently may change again within its
+	// timestamp's resolution, so it is not yet marked settled.
+	callStateSettleAfter = time.Minute
+)
 
 type storedCallState struct {
 	RunID, CallID                                        string
@@ -82,7 +95,18 @@ func (s *CallStateStore) loadLocked(runID, callID string) (*storedCallState, err
 	if _, err := s.runDirectory(runID); err != nil {
 		return nil, err
 	}
-	path := s.path(runID, callID)
+	state, err := readCallState(s.path(runID, callID))
+	if err != nil || state == nil {
+		return nil, err
+	}
+	if state.RunID != runID || state.CallID != callID {
+		return nil, errors.New("invalid persisted call observation")
+	}
+	return state, nil
+}
+
+// readCallState reads one stored observation, or nil when there is none.
+func readCallState(path string) (*storedCallState, error) {
 	info, err := os.Lstat(path) // #nosec G703 -- hashed basename within the validated private directory.
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -103,10 +127,76 @@ func (s *CallStateStore) loadLocked(runID, callID string) (*storedCallState, err
 		return nil, err
 	}
 	var state storedCallState
-	if len(raw) > 64<<20 || json.Unmarshal(raw, &state) != nil || state.RunID != runID || state.CallID != callID {
+	if len(raw) > 64<<20 || json.Unmarshal(raw, &state) != nil {
 		return nil, errors.New("invalid persisted call observation")
 	}
 	return &state, nil
+}
+
+// unrecorded returns the stored observations that are not recorded and
+// whose call was observed before `before`: GW-022. An observation it cannot
+// read is reported and does not hide the others.
+func (s *CallStateStore) unrecorded(before time.Time) ([]storedCallState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	runs, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil, fmt.Errorf("listing call observations: %w", err)
+	}
+	if s.settled == nil {
+		s.settled = map[string]time.Time{}
+	}
+	var out []storedCallState
+	var failures []error
+	for _, run := range runs {
+		runID := run.Name()
+		if !run.IsDir() || event.ValidateIdentifier(runID) != nil {
+			continue
+		}
+		dir := filepath.Join(s.root, runID)
+		info, err := os.Lstat(dir) // #nosec G703 -- a directory name that passed the protected identifier grammar.
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		changed := info.ModTime()
+		if at, ok := s.settled[runID]; ok && at.Equal(changed) {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		open := false
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasPrefix(name, callStatePrefix) || !strings.HasSuffix(name, callStateSuffix) {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			state, err := readCallState(path)
+			if err == nil && state != nil && (state.RunID != runID || s.path(runID, state.CallID) != path) {
+				err = errors.New("invalid persisted call observation")
+			}
+			if err != nil {
+				open = true
+				failures = append(failures, fmt.Errorf("run %q: %w", runID, err))
+				continue
+			}
+			if state == nil || state.Recorded {
+				continue
+			}
+			open = true
+			if state.ObservedAt.Before(before) {
+				out = append(out, *state)
+			}
+		}
+		if !open && time.Since(changed) > callStateSettleAfter {
+			s.settled[runID] = changed
+		}
+	}
+	return out, errors.Join(failures...)
 }
 
 func (s *CallStateStore) save(state storedCallState) error {
