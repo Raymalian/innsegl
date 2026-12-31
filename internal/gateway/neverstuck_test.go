@@ -300,3 +300,43 @@ func TestRM313KnowsIsPerAgent(t *testing.T) {
 		t.Fatal("a subagent's own statement is not known")
 	}
 }
+
+// GID-021 (PROPOSED for doc 07), #863: a session that left its repository,
+// seen by a core that restarted since, is registered where its earlier run
+// was. That registration carries the earlier run's branch: a run_registered
+// event with no branch is refused by the ledger, and the refusal blocked the
+// session for good.
+func TestGID021ASessionThatLeftItsRepositoryKeepsItsBranchAcrossARestart(t *testing.T) {
+	f := newIdentityFixture(t)
+	g, _ := neverStuckGuard(t, f, true, &fakeHeaderStatements{})
+	f.sessionWorkspaces.RecordStated("left", "", StatedWorkspace{Cwd: "/w/app", Repo: ptRepo, Branch: "feat/x", Task: "t1"})
+	id := Identification{SessionID: "left", AgentID: mainAgentID}
+	out, ref := hostedCheckRequest(g, identityRequest(t, id, "hello", ""), cgInstA)
+	if ref != nil {
+		t.Fatalf("the first request was refused: %+v", ref)
+	}
+	first := mustRunID(t, out)
+	f.runStates.register(first, RunRegistration{
+		RunID: first, AgentType: "main", TaskID: "t1", Repo: ptRepo, Branch: "feat/x",
+		IdempotencyKey: f.registrar.lastSeen.IdempotencyKey,
+	})
+
+	// The run ends, the core restarts, and the session is now outside any
+	// repository: nothing states one.
+	f.runStates.mu.Lock()
+	f.runStates.states[first] = "abandoned"
+	f.runStates.mu.Unlock()
+	f.sessionWorkspaces = NewSessionWorkspaces(0)
+	g, _ = neverStuckGuard(t, f, true, &fakeHeaderStatements{})
+
+	out, ref = hostedCheckRequest(g, identityRequest(t, id, "and again", ""), cgInstA)
+	if ref != nil {
+		t.Fatalf("the request after the restart was refused: %+v", ref)
+	}
+	if next := mustRunID(t, out); next == "" || next == first {
+		t.Fatalf("run after the restart = %q, want a new run adopting %q", next, first)
+	}
+	if got := f.registrar.lastSeen.Workspace; got.Repo != ptRepo || got.Branch != "feat/x" {
+		t.Errorf("registered under %+v, want the earlier run's repository and branch", got)
+	}
+}

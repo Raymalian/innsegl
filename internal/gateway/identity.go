@@ -737,7 +737,9 @@ func (g *IdentityGuard) recordedWorkspace(ctx context.Context, id Identification
 	if err != nil {
 		return Workspace{}, fmt.Errorf("read run %q's registration for the session's repository: %w", anchor, err)
 	}
-	return Workspace{Repo: reg.Repo, Task: reg.TaskID}, nil
+	// The branch too (#863): run_registered requires one, and a registration
+	// without it is refused by the ledger, which blocked the session.
+	return Workspace{Repo: reg.Repo, Branch: reg.Branch, Task: reg.TaskID}, nil
 }
 
 // errOutOfScope is a run the installation may not register: no repository to
