@@ -26,12 +26,15 @@ export type AlertCause =
   | "identityNotRemoved"
   | "identityMissing"
   | "identityDuplicated"
+  | "resultNotRecorded"
   | "other";
 
 /** internal/reconciler's reasons, verbatim, to their cause. */
 const CAUSE_OF_REASON: Readonly<Record<string, AlertCause>> = {
   "the harness's own OTLP telemetry recorded no tool_result for this tool call":
     "noTelemetryWitness",
+  "the harness's own OTLP telemetry recorded a tool_result for this tool call, and the gateway recorded it without one":
+    "resultNotRecorded",
   "a git commit was made with no signature recorded for it": "commitNotSigned",
   "commit_recorded claims a Rekor entry that the log does not contain": "rekorMismatch",
   "the rekor_entry_uuid this commit_recorded names cannot name any transparency log entry":

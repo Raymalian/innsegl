@@ -95,6 +95,31 @@ describe("FE-174 the identity check's alerts are named", () => {
   });
 });
 
+// GW-022 (PROPOSED for doc 07), ADR-0104: the reconciler's reason, verbatim
+// (internal/reconciler/witness.go).
+const RESULT_MISSED: AlertRecord = {
+  ...DRIFT,
+  event_id: "01a07900-0000-7000-8000-000000000008",
+  chain_position: 57,
+  reason:
+    "the harness's own OTLP telemetry recorded a tool_result for this tool call, and the gateway recorded it without one",
+};
+
+describe("GW-022 a result the ledger does not hold is a named cause", () => {
+  it("names the cause, apart from a call telemetry never reported", () => {
+    expect(alertCause(RESULT_MISSED)).toBe("resultNotRecorded");
+    expect(alertCause(RESULT_MISSED)).not.toBe(alertCause(WITNESS));
+  });
+
+  it("says it in one plain line and explains what to do", () => {
+    expect(alertSummary(RESULT_MISSED)).toBe(strings.alert.reasons.resultNotRecorded);
+    expect(alertSummary(RESULT_MISSED)).not.toMatch(/OTLP|tool_result/);
+    const copy = explain("resultNotRecorded");
+    expect(copy.whatDetail).toMatch(/The call itself is on record/);
+    expect(copy.todoDetail).toMatch(/\.$/);
+  });
+});
+
 describe("RM-330 every alert has a cause, and every cause an explanation", () => {
   it.each([
     [WITNESS, "noTelemetryWitness"],
@@ -118,6 +143,7 @@ describe("RM-330 every alert has a cause, and every cause an explanation", () =>
       "identityNotRemoved",
       "identityMissing",
       "identityDuplicated",
+      "resultNotRecorded",
       "other",
     ] as const;
     const seen = new Set<string>();

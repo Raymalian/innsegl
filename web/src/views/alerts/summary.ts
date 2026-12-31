@@ -33,6 +33,8 @@ const KNOWN_REASONS: Readonly<Record<string, string>> = {
     strings.alert.reasons.otherLogIndex,
   "the harness's own OTLP telemetry recorded no tool_result for this tool call":
     strings.alert.reasons.noTelemetryWitness,
+  "the harness's own OTLP telemetry recorded a tool_result for this tool call, and the gateway recorded it without one":
+    strings.alert.reasons.resultNotRecorded,
   "a git commit was made with no signature recorded for it":
     strings.alert.reasons.commitNotSigned,
 };

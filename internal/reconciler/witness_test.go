@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -407,7 +408,8 @@ func TestWitnessExpectsNoTelemetryForAToolCallTheHarnessBlocked(t *testing.T) {
 			[]map[string]any{{"type": "text", "text": blockedText}}, true, 0},
 		{"error without the prefix", true, "exit status 1: boom", true, 1},
 		{"prefix without is_error", true, blockedText, false, 1},
-		{"result never observed", false, nil, false, 1},
+		// GW-022: neither side saw a result, so there is nothing to disagree on.
+		{"result never observed", false, nil, false, 0},
 		{"unreadable result content", true, 42, true, 1},
 	}
 	for _, tc := range cases {
@@ -434,5 +436,57 @@ func TestWitnessExpectsNoTelemetryForAToolCallTheHarnessBlocked(t *testing.T) {
 				t.Errorf("Appended = %v, want %d alert(s)", report.Appended, tc.wantMissing)
 			}
 		})
+	}
+}
+
+// GW-022 (PROPOSED for doc 07), ADR-0104: a tool_call the gateway recorded
+// with no result. Where telemetry has no result either, the two agree and
+// nothing is raised. Where telemetry does have one, the gateway missed a
+// result the harness produced, and that is the disagreement.
+func TestGW022ACallRecordedWithNoResultIsJudgedByWhatTelemetrySaw(t *testing.T) {
+	const runID = "run-witness-unanswered"
+	c := &clock{at: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)}
+	m := newMemLedger(c.now)
+	seedRun(t, m, runID)
+	logDir := t.TempDir()
+
+	// Proves the run exports telemetry, so its absences are judged.
+	witnessPlantToolCall(t, m, logDir, runID, "toolu_unanswered_ok")
+	witnessPlantTelemetry(t, logDir, "toolu_unanswered_ok", true, c.at)
+	c.at = c.at.Add(time.Minute)
+
+	witnessPlantToolCallResult(t, m, logDir, runID, "toolu_unanswered_agree", false, nil, false)
+	missed := witnessPlantToolCallResult(t, m, logDir, runID, "toolu_unanswered_missed", false, nil, false)
+	witnessPlantTelemetry(t, logDir, "toolu_unanswered_missed", true, c.at)
+	c.at = c.at.Add(3 * witnessTestWindow)
+
+	report := runWitnessPass(t, m, logDir, c, witnessTestWindow)
+	if report.Missing != 0 {
+		t.Errorf("Missing = %d: a call neither side saw a result for was called missing", report.Missing)
+	}
+	if report.Unanswered != 1 {
+		t.Errorf("Unanswered = %d, want 1 (the call both sides agree had no result)", report.Unanswered)
+	}
+	if report.ResultUnrecorded != 1 || len(report.Appended) != 1 {
+		t.Fatalf("ResultUnrecorded = %d, Appended = %v; want one alert for the result the gateway missed",
+			report.ResultUnrecorded, report.Appended)
+	}
+	var finding reconciler.WitnessFinding
+	for _, f := range report.Findings {
+		if f.Kind == reconciler.WitnessUnrecordedResult {
+			finding = f
+		}
+	}
+	if finding.ToolUseID != "toolu_unanswered_missed" || finding.ToolCallEventID != missed[event.FieldEventID] {
+		t.Errorf("finding = %+v, want it to name the call whose result was missed", finding)
+	}
+	if !strings.Contains(finding.Reason, "recorded it without one") {
+		t.Errorf("reason = %q, want it to say the gateway recorded no result", finding.Reason)
+	}
+
+	// Said once: the next pass finds the subject already reported.
+	again := runWitnessPass(t, m, logDir, c, witnessTestWindow)
+	if again.ResultUnrecorded != 0 || len(again.Appended) != 0 {
+		t.Errorf("a second pass reported it again: %+v", again)
 	}
 }

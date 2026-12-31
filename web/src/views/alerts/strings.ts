@@ -64,6 +64,7 @@ export const strings = {
       otherIdentity: "A recorded commit's log entry was signed under a different identity.",
       otherLogIndex: "A recorded commit's log entry sits at a different log index.",
       noTelemetryWitness: "A recorded tool call has no result in the harness's own telemetry.",
+      resultNotRecorded: "A tool call was recorded without its result, and the harness reported one.",
       commitNotSigned: "A commit was made with no signature recorded for it.",
       identityNotRemoved: "A run ended, and its identity entry was not removed.",
       identityMissing: "A run is active, and it has no identity entry.",
@@ -87,6 +88,13 @@ export const strings = {
         "The gateway recorded a tool call, but the harness's own telemetry never reported a result for it. Either the call did not run as recorded, or the harness stopped exporting telemetry.",
       todoDetail:
         "Check whether the harness was exporting telemetry while this run was active. If it was stopped or restarted, that explains the alert and you can resolve every alert like it in this run at once. If telemetry was running, read the run's tool calls before you resolve.",
+    },
+    resultNotRecorded: {
+      title: "Tool calls recorded without their result",
+      whatDetail:
+        "The gateway recorded a tool call with no result, because none reached it in time. The harness's own telemetry reports that the call did produce a result. The call itself is on record. What it returned is not.",
+      todoDetail:
+        "Read the run's tool calls around this one to see what it did. A session that lost its connection, or a call that ran for more than a day, explains the alert. Resolve once you know which.",
     },
     commitNotSigned: {
       title: "Commits with no signature",

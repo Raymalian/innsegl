@@ -108,7 +108,10 @@ type pendingCall struct {
 	observationGap        string
 	recorded              bool
 	replayed              bool
-	observedAt            time.Time
+	// unanswered is set by RecordUnanswered (unanswered.go) on the copy it
+	// records: the call waited past the bound and no result was observed.
+	unanswered bool
+	observedAt time.Time
 	// workingDirectory is the one the request carrying this call stated;
 	// the commit path reads the commit's objects there (LookupPending).
 	workingDirectory string
@@ -848,12 +851,16 @@ func buildToolCallBody(toolUseID string, call pendingCall, result *observedToolR
 		b.ErrorSignal = result.ErrorSignal
 		b.ResultTruncated = result.Truncated
 	} else {
-		if call.observationIncomplete {
+		switch {
+		case call.observationIncomplete:
 			b.Note = "the Responses stream ended before the complete call was observed; recorded with input unknown"
 			if call.observationGap != "" {
 				b.Note = call.observationGap
 			}
-		} else {
+		case call.unanswered:
+			b.Note = "no result for this tool_use was observed after the gateway relayed it at " +
+				call.observedAt.UTC().Format(time.RFC3339) + "; recorded input-only"
+		default:
 			b.Note = "this tool_use was evicted from the gateway's bounded pending set " +
 				"before its result was observed; recorded input-only"
 		}
