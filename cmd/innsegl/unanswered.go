@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,5 +56,37 @@ func keepUnansweredCallsRecorded(ctx context.Context, record func(context.Contex
 		case <-ticker.C:
 			once()
 		}
+	}
+}
+
+// beforeExpiry is how the reaper's announcement of a run it is about to
+// withdraw from (spire.ReaperConfig.BeforeExpiry) reaches the gateway's
+// recorder: GW-024, ADR-0105. Both run in this one process by default
+// (ADR-0056, ADR-0060) and are opened apart, so the gateway leaves its
+// recorder here while it is open. Where the reaper runs in a process of its
+// own, nothing is here, and the calls of a withdrawn run stay held (GW-023).
+var beforeExpiry atomic.Pointer[func(ctx context.Context, runID string)]
+
+// recordBeforeExpiryWith registers the open gateway's recorder, and returns
+// what the gateway calls as it closes.
+func recordBeforeExpiryWith(record func(context.Context, string) (int, error), log *serveLog) (closed func()) {
+	told := func(ctx context.Context, runID string) {
+		n, err := record(ctx, runID)
+		if n > 0 {
+			log.info("recorded a run's waiting tool calls before its withdrawal", "run_id", runID, "calls", n)
+		}
+		if err != nil {
+			log.warn("a run's waiting tool calls were not all recorded before its withdrawal: they stay stored",
+				"run_id", runID, "err", err)
+		}
+	}
+	beforeExpiry.Store(&told)
+	return func() { beforeExpiry.CompareAndSwap(&told, nil) }
+}
+
+// announceRunBeforeExpiry is what the reaper is given as BeforeExpiry.
+func announceRunBeforeExpiry(ctx context.Context, runID string) {
+	if told := beforeExpiry.Load(); told != nil {
+		(*told)(ctx, runID)
 	}
 }

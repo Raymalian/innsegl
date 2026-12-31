@@ -520,6 +520,14 @@ type ReaperConfig struct {
 	// population that could only be judged by a deadline it does not have; see
 	// NewReaper and population.go.
 	Runs RunSource
+
+	// BeforeExpiry, when set, is told which run the reaper is about to
+	// withdraw from, before the withdrawal is recorded (GW-024, ADR-0105).
+	// The gateway records the run's tool calls that still wait for a result
+	// at that moment, so they precede the withdrawal on the chain. It
+	// reports nothing back: the reaper withdraws whatever it did, because an
+	// orphaned identity must expire (IP §6.7).
+	BeforeExpiry func(ctx context.Context, runID string)
 }
 
 // Reaper deletes orphaned run entries and records each expiry.
@@ -529,6 +537,8 @@ type Reaper struct {
 	grace    time.Duration
 	activity ActivitySource
 	runs     RunSource
+	// beforeExpiry is ReaperConfig.BeforeExpiry. Nil: nobody is told.
+	beforeExpiry func(ctx context.Context, runID string)
 }
 
 // NewReaper builds a reaper. Every rejection here is an INVARIANT_VIOLATION: a
@@ -565,6 +575,8 @@ func NewReaper(cfg ReaperConfig) (*Reaper, error) {
 		grace:    cfg.Grace,
 		activity: cfg.Activity,
 		runs:     cfg.Runs,
+
+		beforeExpiry: cfg.BeforeExpiry,
 	}, nil
 }
 
@@ -862,6 +874,11 @@ func (r *Reaper) reap(ctx context.Context, cand Candidate) (Expiry, error) {
 // marker is the ledger event, so a pass that still sees an entry SPIRE has
 // already deleted reaches the same conclusion as one that does not.
 func (r *Reaper) record(ctx context.Context, cand Candidate) (eventID string, appended bool, err error) {
+	// First, before the last activity is read: what is recorded now is part
+	// of the activity the withdrawal is keyed after.
+	if r.beforeExpiry != nil {
+		r.beforeExpiry(ctx, cand.Run.RunID)
+	}
 	position, known, err := r.lastActivityPosition(ctx, cand.Run.RunID)
 	if err != nil {
 		return "", false, r.ledgerError(cand, "reading the last activity of", err)

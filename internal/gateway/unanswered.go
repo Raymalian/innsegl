@@ -45,18 +45,42 @@ func (r *ToolCallRecorder) HoldUnansweredWhile(held func(ctx context.Context, ru
 // been recorded, and returns how many it recorded. A call it could not
 // record stays where the next pass finds it, and is reported in the error.
 func (r *ToolCallRecorder) RecordUnanswered(ctx context.Context, before time.Time) (int, error) {
+	return r.recordUnanswered(ctx, before, "")
+}
+
+// RecordUnansweredOf records every waiting call of one run now, whatever its
+// age: GW-024, ADR-0105. It is for the moment before the run is withdrawn
+// from, which is the last moment its calls can be recorded without the
+// record counting as the run speaking after its withdrawal. The hold of
+// HoldUnansweredWhile does not apply, for that reason.
+func (r *ToolCallRecorder) RecordUnansweredOf(ctx context.Context, runID string) (int, error) {
+	return r.recordUnanswered(ctx, time.Time{}, runID)
+}
+
+// recordUnanswered is both passes. onlyRun empty: every run, calls observed
+// before `before`, the hold applied. onlyRun set: that run, every call.
+func (r *ToolCallRecorder) recordUnanswered(ctx context.Context, before time.Time, onlyRun string) (int, error) {
+	due := func(runID string, observedAt time.Time) bool {
+		if onlyRun != "" {
+			return runID == onlyRun
+		}
+		return observedAt.Before(before)
+	}
 	type waiting struct {
 		key  pendingKey
 		call pendingCall
 	}
-	var due []waiting
+	var waits []waiting
 	r.mu.Lock()
 	hold := r.holdUnanswered
+	if onlyRun != "" {
+		hold = nil
+	}
 	for key, call := range r.pending {
-		if call.recorded || !call.observedAt.Before(before) {
+		if call.recorded || !due(key.runID, call.observedAt) {
 			continue
 		}
-		due = append(due, waiting{key: key, call: call})
+		waits = append(waits, waiting{key: key, call: call})
 	}
 	r.mu.Unlock()
 
@@ -80,7 +104,7 @@ func (r *ToolCallRecorder) RecordUnanswered(ctx context.Context, before time.Tim
 	}
 
 	recorded := 0
-	for _, w := range due {
+	for _, w := range waits {
 		if heldNow(w.key.runID) {
 			continue
 		}
@@ -118,7 +142,7 @@ func (r *ToolCallRecorder) RecordUnanswered(ctx context.Context, before time.Tim
 		return recorded, errors.Join(failures...)
 	}
 
-	left, err := r.states.unrecorded(before)
+	left, err := r.states.unrecorded(due, onlyRun)
 	if err != nil {
 		failures = append(failures, err)
 	}

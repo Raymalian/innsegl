@@ -480,6 +480,9 @@ func openReaper(ctx context.Context, opts reapOptions) (sweeper, func(), error) 
 		Ledger: store,
 		Grace:  opts.grace,
 		Runs:   runs,
+		// GW-024: the gateway in this process, if there is one, records the
+		// run's waiting tool calls first.
+		BeforeExpiry: announceRunBeforeExpiry,
 		// The same store, asked a second question: not "record this expiry"
 		// but "is this run still working?" (#180). Without it the sweep judges
 		// an entry by its age alone, which is what deleted two working agents'
