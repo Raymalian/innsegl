@@ -22,7 +22,7 @@ import { Icon } from "../../components/common/Icon";
 import { IdentifierChip } from "../../components/common/IdentifierChip";
 import { elapsedSince, formatAbsoluteUtc } from "../../components/common/time";
 import type { WebAuthnBrowser } from "../auth/client";
-import type { AlertRecord } from "../overview/types";
+import type { AlertRecord, RunSummary } from "../overview/types";
 import { alertCause, explain } from "./explain";
 import { ResolveForm } from "./ResolveForm";
 import { strings } from "./strings";
@@ -44,8 +44,17 @@ import {
 } from "./styles";
 import { alertSummary, alertTitle } from "./summary";
 
+/** The run the alert names, as far as it has been read: FE-178. */
+export type AlertRun =
+  | { readonly state: "pending" }
+  | { readonly state: "failed" }
+  | { readonly state: "read"; readonly run: RunSummary };
+
 export interface AlertDetailProps {
   readonly alert: AlertRecord;
+  /** Where the alert happened. Absent: nothing was read, and no rows are
+   * added. The alert itself never waits for it. */
+  readonly run?: AlertRun;
   readonly apiBase: string;
   readonly now?: Date;
   /** Called once a resolution is written, so the view reads again. */
@@ -53,7 +62,7 @@ export interface AlertDetailProps {
   readonly browser?: WebAuthnBrowser;
 }
 
-export function AlertDetail({ alert, apiBase, now, onResolved, browser }: AlertDetailProps) {
+export function AlertDetail({ alert, apiBase, now, onResolved, browser, run }: AlertDetailProps) {
   const at = now ?? new Date();
   const ts = new Date(alert.ts);
   const drift = alert.event_type === "ledger_drift_detected";
@@ -87,6 +96,7 @@ export function AlertDetail({ alert, apiBase, now, onResolved, browser }: AlertD
             strings.detail.noRun
           )}
         </Fact>
+        {run === undefined || !alert.run_id ? null : <Where run={run} />}
         {drift ? (
           <>
             <Fact label={strings.detail.reasonLabel}>{alert.reason ?? ""}</Fact>
@@ -149,6 +159,42 @@ export function AlertDetail({ alert, apiBase, now, onResolved, browser }: AlertD
 }
 
 /** What this alert means and what to do about it, by its cause. */
+/** Repository, agent and task of the run the alert names: FE-178. A read
+ * still out, or one that failed, says so in each row (doc 06 P2). */
+function Where({ run }: { readonly run: AlertRun }) {
+  const unread =
+    run.state === "read" ? null : (
+      <span className={mutedText}>
+        {run.state === "pending" ? strings.detail.runPending : strings.detail.runUnread}
+      </span>
+    );
+  return (
+    <>
+      <Fact label={strings.detail.repoLabel}>
+        {run.state !== "read" ? (
+          unread
+        ) : run.run.repos.length === 0 ? (
+          <span className={mutedText}>{strings.detail.noRepos}</span>
+        ) : (
+          <span className="flex flex-col gap-1">
+            {run.run.repos.map((repo) => (
+              <Link key={repo} to={{ view: "repo", repo, from: "", to: "" }} className={link}>
+                {repo}
+              </Link>
+            ))}
+          </span>
+        )}
+      </Fact>
+      <Fact label={strings.detail.agentLabel}>
+        {run.state === "read" ? run.run.agent_type : unread}
+      </Fact>
+      <Fact label={strings.detail.taskLabel}>
+        {run.state === "read" ? run.run.task_ref : unread}
+      </Fact>
+    </>
+  );
+}
+
 function Explanation({ alert }: { readonly alert: AlertRecord }) {
   const whatId = useId();
   const todoId = useId();

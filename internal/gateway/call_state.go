@@ -136,7 +136,7 @@ func readCallState(path string) (*storedCallState, error) {
 // unrecorded returns the stored observations that are not recorded and
 // whose call was observed before `before`: GW-022. An observation it cannot
 // read is reported and does not hide the others.
-func (s *CallStateStore) unrecorded(before time.Time) ([]storedCallState, error) {
+func (s *CallStateStore) unrecorded(due func(runID string, observedAt time.Time) bool, onlyRun string) ([]storedCallState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	runs, err := os.ReadDir(s.root)
@@ -150,7 +150,7 @@ func (s *CallStateStore) unrecorded(before time.Time) ([]storedCallState, error)
 	var failures []error
 	for _, run := range runs {
 		runID := run.Name()
-		if !run.IsDir() || event.ValidateIdentifier(runID) != nil {
+		if !run.IsDir() || event.ValidateIdentifier(runID) != nil || (onlyRun != "" && runID != onlyRun) {
 			continue
 		}
 		dir := filepath.Join(s.root, runID)
@@ -188,7 +188,7 @@ func (s *CallStateStore) unrecorded(before time.Time) ([]storedCallState, error)
 				continue
 			}
 			open = true
-			if state.ObservedAt.Before(before) {
+			if due(runID, state.ObservedAt) {
 				out = append(out, *state)
 			}
 		}

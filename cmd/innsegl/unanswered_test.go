@@ -99,3 +99,45 @@ func TestGW022TheGatewayKeepsUnansweredCallsRecorded(t *testing.T) {
 		t.Fatal("the loop did not stop with its context")
 	}
 }
+
+// GW-024 (PROPOSED for doc 07), ADR-0105: the reaper and the gateway run in
+// one process by default. The reaper's announcement reaches the gateway's
+// recorder while a gateway is open, and nowhere otherwise.
+func TestGW024TheReapersAnnouncementReachesTheOpenGateway(t *testing.T) {
+	out := &lockedBuffer{}
+	log := newServeLog(out)
+
+	// No gateway in this process: the announcement goes nowhere, quietly.
+	announceRunBeforeExpiry(t.Context(), "run-nobody")
+
+	var asked []string
+	fail := false
+	closeGateway := recordBeforeExpiryWith(func(_ context.Context, runID string) (int, error) {
+		asked = append(asked, runID)
+		if fail {
+			return 0, errors.New("the ledger is away")
+		}
+		return 2, nil
+	}, log)
+
+	announceRunBeforeExpiry(t.Context(), "run-closing")
+	if len(asked) != 1 || asked[0] != "run-closing" {
+		t.Fatalf("asked for %v, want run-closing", asked)
+	}
+	if !strings.Contains(out.String(), "recorded a run's waiting tool calls before its withdrawal") ||
+		!strings.Contains(out.String(), "calls=2") || !strings.Contains(out.String(), "run-closing") {
+		t.Errorf("the recording was not said with its run and count:\n%s", out.String())
+	}
+
+	fail = true
+	announceRunBeforeExpiry(t.Context(), "run-failing")
+	if !strings.Contains(out.String(), "level=WARN") || !strings.Contains(out.String(), "run-failing") {
+		t.Errorf("a failure was not a warning naming the run:\n%s", out.String())
+	}
+
+	closeGateway()
+	announceRunBeforeExpiry(t.Context(), "run-after-close")
+	if len(asked) != 2 {
+		t.Errorf("a closed gateway was still asked: %v", asked)
+	}
+}

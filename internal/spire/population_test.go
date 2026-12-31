@@ -597,3 +597,49 @@ func TestActiveRunsSpeaksTheOneRule(t *testing.T) {
 		t.Error("this file's fixture no longer matches internal/ledger's rule")
 	}
 }
+
+// GW-024 (PROPOSED for doc 07), ADR-0105: the reaper says which run it is
+// about to withdraw from, before it records the withdrawal. The gateway uses
+// that moment to record the run's tool calls that are still waiting for a
+// result, so that they land before the withdrawal and not after it.
+func TestGW024TheReaperSaysWhichRunItIsAboutToWithdrawFrom(t *testing.T) {
+	now := time.Now().UTC()
+	f := newUnentriedFixture(t, 5*time.Minute)
+	f.run(t, "run-gone", now.Add(-13*time.Hour))
+	f.run(t, "run-busy", now.Add(-3*time.Second))
+
+	var told []string
+	f.reaper.beforeExpiry = func(_ context.Context, runID string) {
+		told = append(told, runID)
+		for _, rec := range f.chain.records {
+			if rec[event.FieldRunID] == runID && rec[event.FieldEventType] == event.EventTypeRunExpired {
+				t.Errorf("%s was already withdrawn from when the reaper said so", runID)
+			}
+		}
+	}
+
+	report, err := f.reaper.Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	expiredRun(t, report, "run-gone")
+	if len(told) != 1 || told[0] != "run-gone" {
+		t.Fatalf("told of %v, want run-gone alone: a run still working is not announced", told)
+	}
+}
+
+func TestGW024NewReaperCarriesTheAnnouncement(t *testing.T) {
+	called := false
+	r, err := NewReaper(ReaperConfig{
+		Client:       &Client{entries: &stubEntries{}, trustDomain: "innsegl.dev", timeout: time.Second},
+		Ledger:       chainSink{chain: &fakeLedger{}},
+		BeforeExpiry: func(context.Context, string) { called = true },
+	})
+	if err != nil {
+		t.Fatalf("NewReaper: %v", err)
+	}
+	r.beforeExpiry(context.Background(), "run-x")
+	if !called {
+		t.Fatal("the configured announcement was not kept")
+	}
+}

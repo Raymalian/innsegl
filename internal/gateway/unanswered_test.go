@@ -256,7 +256,7 @@ func TestGW022ASettledRunIsNotReadAgainUntilItChanges(t *testing.T) {
 	runDir := filepath.Join(dir, recTestRunID)
 	old := time.Now().Add(-time.Hour)
 	gw022Must(t, os.Chtimes(runDir, old, old))
-	if left, err := store.unrecorded(time.Now().Add(time.Hour)); err != nil || len(left) != 0 {
+	if left, err := store.unrecorded(func(string, time.Time) bool { return true }, ""); err != nil || len(left) != 0 {
 		t.Fatalf("left %d, err %v; want none", len(left), err)
 	}
 	if _, settled := store.settled[recTestRunID]; !settled {
@@ -266,12 +266,12 @@ func TestGW022ASettledRunIsNotReadAgainUntilItChanges(t *testing.T) {
 	bad := filepath.Join(runDir, callStatePrefix+"bad"+callStateSuffix)
 	gw022Must(t, os.WriteFile(bad, []byte("not json"), 0o600))
 	gw022Must(t, os.Chtimes(runDir, old, old))
-	if _, err := store.unrecorded(time.Now().Add(time.Hour)); err != nil {
+	if _, err := store.unrecorded(func(string, time.Time) bool { return true }, ""); err != nil {
 		t.Fatalf("a settled, unchanged run was read again: %v", err)
 	}
 	// Changed: it is read again.
 	gw022Must(t, os.Chtimes(runDir, time.Now(), time.Now()))
-	if _, err := store.unrecorded(time.Now().Add(time.Hour)); err == nil {
+	if _, err := store.unrecorded(func(string, time.Time) bool { return true }, ""); err == nil {
 		t.Fatal("a run that changed was still skipped")
 	}
 }
@@ -294,5 +294,126 @@ func TestGW022APassStopsWhenTheGatewayIsClosing(t *testing.T) {
 	}
 	if len(calls.snapshot()) != 0 {
 		t.Errorf("a closing gateway still recorded")
+	}
+}
+
+// GW-023 (PROPOSED for doc 07): a late record must not bring a run back.
+//
+// A tool_call is the run's own activity, and activity newer than a withdrawal
+// makes the run active again (ADR-0052). A call recorded a day late for a run
+// whose credential was withdrawn in the meantime did exactly that: the run
+// showed as active with no agent behind it, and the identity check then
+// reported its missing entry. Such a call is held, stored, until the run is
+// active again or has ended.
+func TestGW023ACallOfAWithdrawnRunIsHeldNotRecorded(t *testing.T) {
+	for _, withStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending set", true: "call store"}[withStore], func(t *testing.T) {
+			calls := &fakeRecordCalls{}
+			cfg := ToolCallRecorderConfig{record: calls.fn}
+			if withStore {
+				store, err := NewCallStateStore(filepath.Join(t.TempDir(), "states"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.CallStates = store
+			}
+			rec := NewToolCallRecorder(cfg)
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw023-withdrawn"), recToolUse("toolu_held", "Bash", `{"command":"held"}`))
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw023-active"), recToolUse("toolu_free", "Bash", `{"command":"free"}`))
+			if withStore {
+				// A restart: only the store holds them.
+				rec = NewToolCallRecorder(cfg)
+			}
+
+			withdrawn := true
+			asked := 0
+			rec.HoldUnansweredWhile(func(_ context.Context, runID string) (bool, error) {
+				asked++
+				return withdrawn && runID == "run-gw023-withdrawn", nil
+			})
+
+			n, err := rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+			if err != nil || n != 1 {
+				t.Fatalf("recorded %d, err %v; want only the active run's call", n, err)
+			}
+			got := calls.snapshot()
+			if len(got) != 1 || got[0].RunID != "run-gw023-active" {
+				t.Fatalf("recorded %+v, want the active run's call alone", got)
+			}
+			if asked == 0 {
+				t.Fatal("the run's state was never asked")
+			}
+
+			// The run is active again, or has ended: its call is recorded.
+			withdrawn = false
+			n, err = rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+			if err != nil || n != 1 {
+				t.Fatalf("once the hold is over: recorded %d, err %v; want 1, nil", n, err)
+			}
+			if got := calls.snapshot(); len(got) != 2 || got[1].RunID != "run-gw023-withdrawn" {
+				t.Fatalf("recorded %+v, want the held call second", got)
+			}
+		})
+	}
+}
+
+func TestGW023ARunWhoseStateCannotBeReadIsHeldAndSaidSo(t *testing.T) {
+	calls := &fakeRecordCalls{}
+	rec := NewToolCallRecorder(ToolCallRecorderConfig{record: calls.fn})
+	rec.OnToolUseContext(WithRunID(context.Background(), recTestRunID), recToolUse("toolu_unknown", "Bash", `{}`))
+	rec.HoldUnansweredWhile(func(context.Context, string) (bool, error) {
+		return false, errors.New("the chain is away")
+	})
+	n, err := rec.RecordUnanswered(context.Background(), time.Now().Add(time.Hour))
+	if n != 0 || err == nil || !strings.Contains(err.Error(), "the chain is away") {
+		t.Fatalf("recorded %d, err %v; want 0 and the read failure", n, err)
+	}
+	if rec.PendingCount() != 1 || len(calls.snapshot()) != 0 {
+		t.Errorf("a call was recorded or dropped for a run whose state is unknown")
+	}
+}
+
+// GW-024 (PROPOSED for doc 07), ADR-0105: a run about to be withdrawn from
+// has its waiting calls recorded at once, whatever their age, so they land
+// before the withdrawal. Other runs' calls are left alone.
+func TestGW024ARunsWaitingCallsAreRecordedWhenItIsAboutToBeWithdrawnFrom(t *testing.T) {
+	for _, withStore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending set", true: "call store"}[withStore], func(t *testing.T) {
+			calls := &fakeRecordCalls{}
+			cfg := ToolCallRecorderConfig{record: calls.fn}
+			if withStore {
+				store, err := NewCallStateStore(filepath.Join(t.TempDir(), "states"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.CallStates = store
+			}
+			rec := NewToolCallRecorder(cfg)
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw024-closing"), recToolUse("toolu_closing_a", "Bash", `{"command":"a"}`))
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw024-closing"), recToolUse("toolu_closing_b", "Bash", `{"command":"b"}`))
+			rec.OnToolUseContext(WithRunID(context.Background(), "run-gw024-other"), recToolUse("toolu_other", "Bash", `{"command":"other"}`))
+			if withStore {
+				rec = NewToolCallRecorder(cfg) // a restart: only the store holds them
+			}
+			// The hold does not apply: the run is not withdrawn yet, and this
+			// is the last moment its calls can be recorded without reviving it.
+			rec.HoldUnansweredWhile(func(context.Context, string) (bool, error) { return true, nil })
+
+			n, err := rec.RecordUnansweredOf(context.Background(), "run-gw024-closing")
+			if err != nil || n != 2 {
+				t.Fatalf("recorded %d, err %v; want the run's two calls", n, err)
+			}
+			for _, got := range calls.snapshot() {
+				if got.RunID != "run-gw024-closing" {
+					t.Errorf("recorded a call of %s", got.RunID)
+				}
+				if body := unansweredBody(t, got.Body); body.ResultObserved || !strings.Contains(body.Note, "no result") {
+					t.Errorf("body = %+v, want input-only with the note", body)
+				}
+			}
+			if n, err = rec.RecordUnansweredOf(context.Background(), "run-gw024-closing"); err != nil || n != 0 {
+				t.Errorf("a second time: recorded %d, err %v; want 0, nil", n, err)
+			}
+		})
 	}
 }

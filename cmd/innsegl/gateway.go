@@ -1594,6 +1594,15 @@ func openIdentityStack(
 	}
 	toolCallRecorder := gateway.NewToolCallRecorder(recorderConfig)
 	running.recordUnanswered = toolCallRecorder.RecordUnanswered
+	// GW-024: a reaper in this process announces a run before it withdraws
+	// from it, and this recorder records the run's waiting calls then.
+	running.closers = append(running.closers, recordBeforeExpiryWith(toolCallRecorder.RecordUnansweredOf, running.log))
+	// GW-023: a call recorded late must not bring back a run whose
+	// credential was withdrawn. Its calls wait until it is active or ended.
+	toolCallRecorder.HoldUnansweredWhile(func(ctx context.Context, runID string) (bool, error) {
+		state, stateErr := runStates.RunState(ctx, runID)
+		return state == ledger.RunLapsed || state == ledger.RunAbandoned, stateErr
+	})
 	// The listener has stopped by the time Close runs, so nothing new is
 	// started while this waits.
 	//nolint:contextcheck // runs as the gateway closes, when the context it was opened with is already done
