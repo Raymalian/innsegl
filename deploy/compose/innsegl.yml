@@ -992,6 +992,11 @@ services:
       # read per request for /_core/status so `innsegl doctor` reports when
       # the core last backed up. Read-only; nothing is read at start.
       INNSEGL_BACKUP_MARKER: /run/innsegl/backups/.last-run
+      # #868: the commit this deployment was last updated to, as `make update`
+      # writes it ("<commit> env:<checksum>"). Read per request for
+      # /_core/status; nothing is read at start. A path, never the commit: a
+      # commit here would restart this service on every update (ADR-0088).
+      INNSEGL_DEPLOYED_MARKER: /run/innsegl/deployed/deployed-commit
 
       # The hosted shape (#462). The host address the gateway and dashboard are
       # published on, passed in so the process can refuse to start exposed
@@ -1234,6 +1239,8 @@ services:
       - innsegl-trust-backups:/run/innsegl/trust-backups:ro
       # #601, READ-ONLY: the ledger backup service's volume, for its marker.
       - innsegl-backups:/run/innsegl/backups:ro
+      # #868, READ-ONLY: the deployed commit, written by `make update`.
+      - innsegl-deployed:/run/innsegl/deployed:ro
       # doc 05 §2: the scheduled canary's last result. Written here by the
       # sealer companion, read here by /readyz.
       - innsegl-canary-status:/run/innsegl/canary
@@ -2287,6 +2294,13 @@ volumes:
   # configuration.
   # MOUNTED BY: innsegl-backup.
   innsegl-backups:
+
+  # The commit this deployment was last updated to (#868): one small file,
+  # a copy of the host's own update marker, for `innsegl status` to show.
+  # Written by `make update` through a one-off container; no service writes
+  # it. Losing it costs nothing: the next update writes it again.
+  # MOUNTED BY: innsegl-core (ro).
+  innsegl-deployed:
 
   # The outbox (ADR-0095): encrypted dumps waiting for the bucket, the
   # bucket's credentials, and the backup's side of the remote copy's

@@ -50,8 +50,16 @@ case "$1" in
   inspect)
     # The update also asks about each container a step recorded as running;
     # only the question about the core is part of a case's expected calls.
+    # #868: the report of the deployed commit asks for the core's image, to
+    # run its one-off write from. That question is part of no case's calls.
+    case "$3" in *.Image*) echo 'sha256:core'; exit 0 ;; esac
     case "$4" in *-core) echo 'inspect core' >> "$CALLS" ;; esac
     if [ "${CORE_DOWN:-0}" = 1 ]; then echo 'exited restarting=false'; else echo 'running restarting=false'; fi ;;
+  run)
+    # #868: the one-off write of the deployed commit to the core's volume.
+    # Its last argument is what it writes.
+    echo "report deployed ${*: -1}" >> "$CALLS"
+    exit "${REPORT_RC:-0}" ;;
   image) [ "$2" = prune ] || { printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1; } ;;
   *) printf 'Unexpected Docker invocation: %s\n' "$*" >&2; exit 1 ;;
 esac
@@ -96,6 +104,12 @@ failures=0
 check_update() {
   local label="$1" original="$2" final="$3" status="$4" expected="$5" message="$6" rc=0
   shift 6
+  # #868: an update that ends well, or finds nothing to do, last reports the
+  # deployed commit to the core. One that fails reports nothing; a preview
+  # (no expected calls) runs nothing.
+  if [ "${status}" -eq 0 ] && [ -n "${expected}" ]; then
+    expected="${expected}"$'\nreport deployed current'
+  fi
   printf '%s\n' "${original}" > "${marker}"
   : > "${CALLS}"
   [ "${KEEP_STEPS:-0}" = 1 ] || rm -rf "${steps}"
@@ -187,6 +201,10 @@ if grep -q '^updated:' "${top}/output"; then
   echo 'FAIL make update reported a deployment after skipping it' >&2
   failures=$((failures + 1))
 fi
+# #868: what status can show is no reason for an update to stop. A report
+# that fails is said, and the update still ends well with its marker written.
+REPORT_RC=1 check_update 'end well when the deployed commit cannot be reported' prior current 0 \
+  "${sequence}"$'\nsigning after 0' 'the deployed commit was not written for the core to report'
 check_update 'preview without touching the deployment marker or Docker' prior prior 0 '' 'spire-services-up' -n
 check_update 'preview with long flags and a settings override' prior prior 0 '' 'spire-services-up' \
   -n --no-print-directory "COMPOSE_ENV_FILE=${top}/settings.env"
