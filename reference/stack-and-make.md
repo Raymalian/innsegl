@@ -343,6 +343,7 @@ Make variables and environment (defaults in brackets):
 | `BASE` | verify-branch | [`origin/main`] |
 | `INNSEGL_BACKUP_DIR` | innsegl-backup | [`backups`] |
 | `INNSEGL_BACKUP_MARKER` | innsegl-core | the backup service's marker, mounted read-only; `/_core/status` reports it as `ledger_backup` for `innsegl doctor` |
+| `INNSEGL_DEPLOYED_MARKER` | innsegl-core | the commit the deployment was last updated to, on the `innsegl-deployed` volume, mounted read-only; `make update` writes it there after its own marker, and `/_core/status` reports it as `deployed` for `innsegl status`. A failed write is said and does not fail the update |
 | `INNSEGL_TEST_KEEP_STACK` | smoke | `1` keeps the stack |
 | `INNSEGL_DESTROY_TRUST_ROOT` | teardown guard | name a trust volume to really remove |
 

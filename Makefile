@@ -555,6 +555,13 @@ DEPLOY_COMMIT := $(shell git rev-parse --short=12 HEAD 2>/dev/null)$(shell git d
 # (OPS-135). COMPOSE_ENV_FILE is set above, beside CA_CUSTODY.
 DEPLOY_STATE := $(DEPLOY_COMMIT) env:$(shell if [ -f '$(COMPOSE_ENV_FILE)' ]; then cksum < '$(COMPOSE_ENV_FILE)' | cut -d' ' -f1; else echo none; fi)
 DEPLOYED_FILE := .innsegl/deployed-commit$(if $(DEV_OVERLAY),-dev)
+# The marker above is on the host, where no container sees it. DEPLOYED_REPORT
+# copies its content to the volume the core mounts read-only, so `innsegl
+# status` can say which commit the deployment is at (#868). It runs the core's
+# own image, which is already here, with no network. It never fails an update:
+# what status can show is no reason for an update to stop.
+DEPLOYED_VOLUME := $(STACK_PREFIX)-core_innsegl-deployed
+DEPLOYED_REPORT = { img=$$(docker inspect -f '{{.Image}}' $(STACK_PREFIX)-core 2>/dev/null) && [ -n "$$img" ] && docker run --rm --network none --user 0:0 --entrypoint /bin/sh -v $(DEPLOYED_VOLUME):/d "$$img" -c 'printf "%s\n" "$$1" > /d/deployed-commit && chmod 0644 /d/deployed-commit' sh '$(DEPLOY_STATE)' >/dev/null 2>&1 || echo "make update: the deployed commit was not written for the core to report; innsegl status will not show it"; }
 
 # GO_IMAGE_COMMIT stamps the Go image (dev.innsegl.commit): the last commit
 # that touched what that image is built from. Stamped with HEAD instead, every
@@ -941,7 +948,7 @@ update: deploy-gate
 	   [ "$$st" = "running restarting=false" ] || down="$$down $${pair%%=*}"; \
 	 done; \
 	 if [ -z '$(FULL)' ] && [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -z "$$down" ]; then \
-	   echo "make update: already up to date ($(DEPLOY_STATE)); nothing to do"; exit 0; fi; \
+	   $(DEPLOYED_REPORT); echo "make update: already up to date ($(DEPLOY_STATE)); nothing to do"; exit 0; fi; \
 	 [ "$$deployed" = "$(DEPLOY_STATE)" ] && [ -n "$$down" ] && echo "make update: not running:$$down; starting again"; \
 	 echo "make update: deployed $${deployed:-an unrecorded checkout}, checkout is $(DEPLOY_STATE)"; \
 	 $(UPDATE_SIGNING) before; before=$$?; \
@@ -953,6 +960,7 @@ update: deploy-gate
 	 $(call UPDATE_STEP,innsegl,innsegl-here-services,innsegl-here-state) && \
 	 INNSEGL_SIGNING_BEFORE=$$before $(UPDATE_SIGNING) after && \
 	 mkdir -p "$$(dirname '$(DEPLOYED_FILE)')" && echo '$(DEPLOY_STATE)' > '$(DEPLOYED_FILE)' && \
+	 $(DEPLOYED_REPORT) && \
 	 { $(IMAGE_BUNDLE_ENV) scripts/image-bundle.sh prune || true; } && \
 	 { $(IMAGE_REGISTRY_ENV) scripts/image-registry.sh prune || true; } && \
 	 { docker image prune -f --filter label=dev.innsegl.commit >/dev/null 2>&1 || true; } && \

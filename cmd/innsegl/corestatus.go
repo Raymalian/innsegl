@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"innsegl.dev/innsegl/internal/accounts"
@@ -32,7 +34,12 @@ type coreStatus struct {
 	// Source is the commit the core's runtime sources last changed in
 	// (version.Source): what a client compares its own with. Absent from a
 	// core older than this, whose version line holds the same commit.
-	Source       string           `json:"source,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Deployed is the commit the deployment was last updated to (#868), read
+	// from the marker `make update` writes. It moves with every update;
+	// Version and Source move only when the program's own sources change.
+	// Absent from a core that has no marker, or is older than this.
+	Deployed     string           `json:"deployed,omitempty"`
 	Components   []coreComponent  `json:"components"`
 	Installation coreInstallation `json:"installation"`
 	// TrustExpiries is when each CA in use expires (ADR-0073), read from the
@@ -60,6 +67,32 @@ type ledgerBackupStatus struct {
 
 // envBackupMarker is the backup service's marker file, mounted read-only.
 const envBackupMarker = "INNSEGL_BACKUP_MARKER"
+
+// envDeployedMarker is the deployment marker `make update` writes
+// ("<commit> env:<checksum>"), mounted read-only and read per request.
+const envDeployedMarker = "INNSEGL_DEPLOYED_MARKER"
+
+// deployedCommit is what a marker may begin with: an abbreviated or full
+// commit, with git's "-dirty" for a checkout that had changes.
+var deployedCommit = regexp.MustCompile(`^[0-9a-f]{7,40}(-dirty)?$`)
+
+// coreDeployedCommit reads the deployed commit from the marker at path. No
+// path, no file, or a marker that does not begin with a commit is nothing:
+// the answer goes to a terminal, so only a commit is passed on.
+func coreDeployedCommit(path string) string {
+	if path == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path) // the deployment's own marker path, from its environment
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 || !deployedCommit.MatchString(fields[0]) {
+		return ""
+	}
+	return fields[0]
+}
 
 // coreComponent is one part of the core and whether it is up.
 type coreComponent struct {
@@ -108,6 +141,7 @@ func statusHandler(store statusStore, serverCert func() serverCertStatus, log *s
 		out := coreStatus{
 			Version:    version.String(),
 			Source:     version.Source(),
+			Deployed:   coreDeployedCommit(os.Getenv(envDeployedMarker)),
 			Components: coreReadiness(r.Context()),
 			Installation: coreInstallation{ID: inst.ID, Name: inst.Name, Kind: inst.Kind,
 				Status: inst.Status, Organisation: inst.AccountID, Repos: inst.Repos},

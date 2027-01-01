@@ -138,7 +138,14 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		if jerr := json.Unmarshal(body, &st); jerr != nil {
 			line("core", false, "unreadable status: "+jerr.Error())
 		} else {
-			line("core", true, st.Version)
+			// #868: two commits, named apart. The program's moves only when
+			// its own sources change; the deployment's moves with every update.
+			line("core", true, "program "+st.Version)
+			if st.Deployed != "" {
+				fmt.Fprintf(tw, "deployment\t\tat commit %s\n", st.Deployed)
+			} else {
+				fmt.Fprintf(tw, "deployment\t\tnot reported by this core\n")
+			}
 			// CLI-062: the service and the core built from different code.
 			if skew := client.CodeDiffers(clientSource, st.Source, st.Version); skew.Differ {
 				fmt.Fprintf(tw, "versions\tWARN\t%s\n", skew.Line())

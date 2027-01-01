@@ -124,6 +124,14 @@ branch the core's mirror refused as a rewrite
 it is one line per branch, with the reason and what to do. A warning, not an
 outage, so the exit status is unchanged.
 
+`innsegl status` names two commits apart. The `core` line says `program`
+and the build the core's program was made from: that commit moves only when
+the program's own sources change. The `deployment` line says `at commit`
+and the commit the deployment was last updated to, which moves with every
+update; a core that has no such record says `not reported by this core`. So
+an update that changed only the dashboard or a script moves `deployment` and
+leaves `core` as it was.
+
 `innsegl status` prints one line per part of the core: its readiness checks
 (`spire`, `ledger`, `sigstore`) and its scheduled controls. The scheduled
 WORM canary is `worm canary`: `up` with when it last passed, or `DOWN` with
