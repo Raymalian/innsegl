@@ -14,6 +14,9 @@
 #
 # CASES
 #   approve  1. the head of origin/main   -> a signed tag deploy/<commit>, pushed
+#           21. a commit origin already holds an approval of -> nothing is
+#               signed or pushed; exit 0
+#           22. the same, with a different local tag -> origin's replaces it
 #            2. a commit not on origin/main -> refused, no tag
 #            3. no approver key named      -> refused, no tag
 #   check    4. no approvers file          -> passes, and says it is not enforced
@@ -99,6 +102,28 @@ if [ "$rc" = 0 ] && origin_has "$C4" &&
   ok "1. the head of origin/main gets a signed tag, pushed"
 else
   bad "1. the head of origin/main gets a signed tag, pushed" "rc=$rc $out"
+fi
+
+# Measured 2027-01-01: the approval was pushed, the update on the host did not
+# finish, and running the update again signed a second tag under the same
+# name. The push of it was rejected, so the update could not be run again.
+FIRST="$(git -C "$TMP/origin.git" rev-parse "refs/tags/deploy/$C4")"
+as_approver approve --yes
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'already approved' &&
+  [ "$(git -C "$TMP/origin.git" rev-parse "refs/tags/deploy/$C4")" = "$FIRST" ] &&
+  [ "$(git -C "$TMP/mac" rev-parse "refs/tags/deploy/$C4")" = "$FIRST" ]; then
+  ok "21. approving an approved commit again signs nothing and passes"
+else
+  bad "21. approving an approved commit again signs nothing and passes" "rc=$rc $out"
+fi
+# The approver's own copy of the tag is another signing of it, as a failed
+# second push leaves it: origin's is the approval, and replaces it.
+git -C "$TMP/mac" tag -f -a -m "another signing" "deploy/$C4" "$C4" >/dev/null 2>&1
+as_approver approve --yes
+if [ "$rc" = 0 ] && [ "$(git -C "$TMP/mac" rev-parse "refs/tags/deploy/$C4")" = "$FIRST" ]; then
+  ok "22. a local tag that differs from origin's approval is replaced by it"
+else
+  bad "22. a local tag that differs from origin's approval is replaced by it" "rc=$rc $out"
 fi
 
 git -C "$TMP/mac" commit -q --allow-empty -m local-only

@@ -135,7 +135,7 @@ cmd_newest() {
 }
 
 cmd_approve() {
-  local yes=0 commit="" key tag answer agent
+  local yes=0 commit="" key tag answer agent existing
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes) yes=1 ;;
@@ -163,6 +163,18 @@ cmd_approve() {
 
   echo "deploy-approval: approving ${commit:0:12} for deployment"
   git --no-pager log -1 --format='  %h  %s  (%cd)' --date=short "$commit"
+  # An approval origin already holds is the approval: a second signing of it
+  # is a different tag under the same name, and origin rejects the push.
+  existing="$(git ls-remote origin "refs/tags/$tag")" || refuse "could not ask origin for $tag"
+  if [ -n "$existing" ]; then
+    git fetch -q origin "+refs/tags/$tag:refs/tags/$tag" || refuse "could not fetch $tag from origin"
+    [ "$(git cat-file -t "refs/tags/$tag")" = tag ] &&
+      [ "$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" = "$commit" ] ||
+      refuse "origin holds a $tag that does not approve ${commit:0:12}; it has to be removed there first"
+    echo "deploy-approval: ${commit:0:12} is already approved: origin holds $tag, and nothing is signed again"
+    return 0
+  fi
+
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || refuse "no --yes, and no terminal to confirm on"
     printf 'Sign and push %s? [y/N] ' "$tag"

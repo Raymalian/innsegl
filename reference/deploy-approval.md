@@ -26,6 +26,10 @@ innsegl update client
 When the operator's machine cannot reach the host:
 `innsegl update server -approve-only`, then `innsegl-update` on the host.
 
+`innsegl update server` can be run again for a commit that is already
+approved: the approval on `origin` stands, nothing is signed a second time,
+and the update on the host is run.
+
 It works from the checkout, and from anywhere once it has been run there.
 
 ```
