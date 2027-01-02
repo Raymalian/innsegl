@@ -128,6 +128,7 @@ maintainer ask "why is it like this?"
 | [0103](0103-the-runs-table-reads-a-stored-fold-of-the-chain.md) | The runs table reads a stored fold of the chain | accepted | 2026-12-30 |
 | [0104](0104-a-tool-call-whose-result-never-comes-is-recorded-without-one.md) | A tool call whose result never comes is recorded without one | accepted | 2026-12-31 |
 | [0105](0105-a-withdrawn-runs-waiting-calls-are-recorded-before-the-withdrawal.md) | A withdrawn run's waiting calls are recorded before the withdrawal | accepted | 2026-12-31 |
+| [0106](0106-a-result-seen-before-its-call-is-kept-for-the-call.md) | A result seen before its call is kept for the call | accepted | 2027-01-02 |
 
 ## Open items
 
