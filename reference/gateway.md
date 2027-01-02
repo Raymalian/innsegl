@@ -13,6 +13,11 @@ not arrived after 24 hours is recorded without one (ADR-0104). The gateway
 checks for such calls when it starts and every 10 minutes, and logs
 `recorded tool calls whose result never came` with the count.
 
+A call delivered late through the client journal can follow its own result.
+The gateway keeps a result whose call it has never observed, for up to 24
+hours and within a bound, and the journaled call is recorded with it
+(ADR-0106).
+
 A run's waiting calls are recorded just before its credential is withdrawn
 for silence (ADR-0105), and the core logs
 `recorded a run's waiting tool calls before its withdrawal` with the run and
@@ -157,6 +162,7 @@ As a companion of `serve`, a failure here ends the process with `serve`'s codes.
 - [ADR-0069](../docs/adr/0069-claude-code-reaches-the-client-as-its-https-proxy.md) the client as proxy
 - [ADR-0077](../docs/adr/0077-the-mcp-wire-surface-is-deprecated.md) the MCP wire surface is deprecated
 - [ADR-0104](../docs/adr/0104-a-tool-call-whose-result-never-comes-is-recorded-without-one.md) a call with no result is still recorded
+- [ADR-0106](../docs/adr/0106-a-result-seen-before-its-call-is-kept-for-the-call.md) a result seen before its call is kept for the call
 
 ## Runbooks
 

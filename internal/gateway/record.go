@@ -107,7 +107,10 @@ type pendingCall struct {
 	contextIncomplete     bool
 	observationGap        string
 	recorded              bool
-	replayed              bool
+	// resultBeforeCall: paired with a result kept from before the call was
+	// observed (earlyresult.go, GW-026). Said in the recorded body.
+	resultBeforeCall bool
+	replayed         bool
 	// unanswered is set by RecordUnanswered (unanswered.go) on the copy it
 	// records: the call waited past the bound and no result was observed.
 	unanswered bool
@@ -186,6 +189,13 @@ type ToolCallRecorderConfig struct {
 	// MaxPending bounds the pending table. Zero or less means
 	// DefaultMaxPendingToolCalls.
 	MaxPending int
+	// MaxEarlyResults, MaxEarlyResultBytes and EarlyResultFor bound the
+	// results kept for a call not yet observed (earlyresult.go, GW-026).
+	// Zero or less means DefaultMaxEarlyResults, DefaultMaxEarlyResultBytes
+	// and DefaultEarlyResultFor.
+	MaxEarlyResults     int
+	MaxEarlyResultBytes int
+	EarlyResultFor      time.Duration
 	// OnRecordFailure, when set, is called for every recording attempt
 	// this recorder could not complete — an evicted pending tool_use
 	// included. Nil means failures are only counted (FailedRecordings),
@@ -234,6 +244,8 @@ type ToolCallRecorder struct {
 	pending map[pendingKey]pendingCall
 	order   []pendingKey // oldest first; kept in sync with pending's keys.
 	max     int
+	// early is the results kept for a call not yet observed (earlyresult.go).
+	early *earlyResults
 	// baselined holds every run id this recorder has already taken (or
 	// started taking) a baseline snapshot for (#437, RM-274) -- checked and
 	// set together, under mu, by claimBaseline, so the first tool_use this
@@ -282,6 +294,7 @@ func NewToolCallRecorder(cfg ToolCallRecorderConfig) *ToolCallRecorder {
 	return &ToolCallRecorder{
 		pending:     make(map[pendingKey]pendingCall),
 		max:         maxPending,
+		early:       newEarlyResults(cfg.MaxEarlyResults, cfg.MaxEarlyResultBytes, cfg.EarlyResultFor),
 		baselined:   make(map[string]struct{}),
 		snapshots:   cfg.Snapshots,
 		mirrorSnaps: cfg.MirrorSnapshots,
@@ -482,8 +495,22 @@ func (r *ToolCallRecorder) addPending(ctx context.Context, runID, workingDirecto
 		}
 	}
 	r.pending[key] = call
+	// GW-026: a call from the client journal may follow its own result. One
+	// relayed live never does, so only a journaled call takes a kept result.
+	var early *observedToolResult
+	if call.journalEntry != "" && !previouslyObserved && !call.recorded {
+		if res, kept := r.early.take(key, time.Now()); kept {
+			delete(r.pending, key)
+			r.order = removePendingKey(r.order, key)
+			call.resultBeforeCall = true
+			early = &res
+		}
+	}
 	r.mu.Unlock()
 
+	if early != nil {
+		r.scheduleRecord(ctx, runID, t.ID, call, early, "", false)
+	}
 	if evicted && !evictedCall.recorded {
 		r.scheduleRecord(ctx, evictedKey.runID, evictedKey.toolUseID, evictedCall, nil, "", false)
 	}
@@ -588,10 +615,16 @@ func (r *ToolCallRecorder) claimPending(ctx context.Context, runID string, resul
 		call, found := r.pending[key]
 		if !found && r.states != nil {
 			state, err := r.states.load(runID, res.ToolUseID)
-			if err != nil {
+			switch {
+			case err != nil:
 				noteReplayRecordingFailure(ctx)
-			} else if state != nil {
+			case state != nil:
 				call, found = state.pending(), true
+			default:
+				// No call of this id was ever observed on this run: the
+				// result is here first. Kept for a call the client journal
+				// may still deliver (earlyresult.go, GW-026).
+				r.early.remember(key, res, time.Now())
 			}
 		}
 		if !found {
@@ -854,6 +887,9 @@ func buildToolCallBody(toolUseID string, call pendingCall, result *observedToolR
 		b.IsError = result.IsError
 		b.ErrorSignal = result.ErrorSignal
 		b.ResultTruncated = result.Truncated
+		if call.resultBeforeCall {
+			b.Note = resultBeforeCallNote
+		}
 	} else {
 		switch {
 		case call.observationIncomplete:
